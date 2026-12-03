@@ -615,8 +615,8 @@ export function ContactDialog({
               {runsZo ? (
                 <>
                   <p className={s.muted}>
-                    Sign in to Zo, pick one of your Zo agents and name it. Zo Feed connects it, and it says hello in your
-                    Chat.
+                    Sign in to Zo, pick one of your Zo agents and name it. Zo Feed connects it, and it says hello in
+                    your Chat.
                   </p>
                   <div className={s.profileControls}>
                     <Button

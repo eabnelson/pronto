@@ -1,6 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { APP_SETUP_CODE_PREFIX, appConnectionPrompt, type AppConnection, type AppConnections } from "@zo-feed/contracts";
+import {
+  APP_SETUP_CODE_PREFIX,
+  appConnectionPrompt,
+  type AppConnection,
+  type AppConnections,
+} from "@zo-feed/contracts";
 
 export type AppContactActions = (
   action:

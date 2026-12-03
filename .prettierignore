@@ -1,0 +1,5 @@
+# Prose is written and wrapped by hand.
+*.md
+
+# Sample media and its generated indexes.
+apps/web/public/
