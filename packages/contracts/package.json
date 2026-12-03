@@ -1,0 +1,23 @@
+{
+  "name": "@pronto/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./actions": "./src/actions/index.ts",
+    "./projections": "./src/projections/index.ts"
+  },
+  "dependencies": {
+    "@pronto/coordination": "workspace:*",
+    "@pronto/live": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}

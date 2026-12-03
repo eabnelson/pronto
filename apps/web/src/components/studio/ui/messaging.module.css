@@ -1,0 +1,759 @@
+.messaging {
+  --chat-list-width: 400px;
+  --outgoing-bubble: #2c68cc;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--chat-list-width) minmax(0, 1fr);
+  background: var(--canvas);
+}
+.conversations {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.listHeader,
+.chatHeader {
+  height: 76px;
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  padding: 0 16px 0 24px;
+  gap: 12px;
+}
+.listHeader {
+  height: 72px;
+  min-height: 72px;
+  justify-content: space-between;
+}
+.listHeader h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+.search {
+  padding: 0 24px 16px;
+}
+.search label {
+  margin: 0;
+  background: var(--raised);
+  border: 0;
+  min-height: 40px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 15px;
+}
+.list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 12px 12px;
+}
+/* Rows are inset with rounded hover and selected fills, like menu rows. */
+.conversation {
+  border: 0;
+  border-radius: 16px;
+  background: none;
+  width: 100%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  min-height: 76px;
+  padding: 12px;
+}
+.conversation:hover {
+  background: var(--menu-hover);
+}
+.conversation[aria-current="true"] {
+  background: var(--raised);
+}
+.conversation > span:nth-child(2),
+.identity > span:last-child {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.conversation strong,
+.identity strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+}
+.conversation small,
+.identity small {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 21px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.listEmpty {
+  color: var(--muted);
+  text-align: center;
+  padding: 24px;
+  font-size: 14px;
+}
+.chat {
+  --incoming-bubble: #222;
+  --composer-fill: #313131;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  /* Same width as the feed columns, centered in the space beside the list. */
+  width: calc(100% - 40px);
+  max-width: var(--column-width);
+  justify-self: center;
+  margin: 0 24px 0 16px;
+}
+:global([data-theme="light"]) .chat {
+  --incoming-bubble: #efeeeb;
+  --composer-fill: #eae9e6;
+}
+.chat > .chatHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  min-height: 72px;
+  height: auto;
+  padding: 8px 16px;
+}
+.panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--feed-surface);
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  border-radius: 24px 24px 0 0;
+  overflow: hidden;
+}
+.identity {
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  text-align: start;
+  min-width: 0;
+  max-width: 100%;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+.identity strong {
+  font-size: 16px;
+}
+.identity small {
+  font-size: 12px;
+  line-height: 16px;
+}
+.chatOptions,
+.back {
+  width: 36px;
+  height: 36px;
+  justify-self: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  padding: 0;
+}
+.chatOptions {
+  grid-column: -2;
+  display: grid;
+  place-items: center;
+}
+.back {
+  grid-column: 1;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+}
+.timeline {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 24px 24px 12px;
+  display: flex;
+  flex-direction: column;
+}
+.introduction {
+  margin-top: auto;
+  padding: 64px 12px 48px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  text-align: center;
+  flex-direction: column;
+  gap: 2px;
+}
+.introduction > span,
+.introduction p {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+  margin: 0;
+}
+.turn {
+  flex-shrink: 0;
+}
+.turn + .turn {
+  padding-top: 14px;
+}
+.turn[data-continuation="true"] {
+  padding-top: 5px;
+}
+.timestamp {
+  display: block;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  margin: 16px 0 26px;
+}
+.turn:first-child .timestamp {
+  margin-top: 0;
+}
+.messageRow {
+  display: flex;
+  align-items: flex-end;
+}
+.messageBody {
+  max-width: min(86%, 660px);
+  min-width: 0;
+}
+.messageBody {
+  position: relative;
+}
+.outgoing {
+  justify-content: flex-end;
+}
+/* What a chat says in place of a message its author took back. */
+.unsent {
+  margin: 0;
+  padding: 4px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  font-style: italic;
+  line-height: 18px;
+}
+/* The quick reactions: over a message's top corner while the pointer is on it. */
+.reactionBar {
+  position: absolute;
+  inset-block-end: calc(100% - 6px);
+  inset-inline-start: 0;
+  z-index: 2;
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 14%);
+}
+.outgoing .reactionBar {
+  inset-inline: auto 0;
+}
+@media (hover: hover) {
+  .messageBody:hover > .reactionBar,
+  .reactionBar:focus-within {
+    display: flex;
+  }
+}
+.reactionBar button,
+div.menuReactions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.reactionBar button:hover,
+.reactionBar button:focus-visible,
+.reactionBar button[aria-pressed="true"],
+div.menuReactions button[aria-pressed="true"] {
+  background: var(--incoming-bubble);
+  color: var(--text);
+}
+/* The same choices at the top of the message menu, where "more" opens the rest. */
+.menuReactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--line);
+}
+/* Seven across in the menu's width: the six quick reactions and "more". */
+div.menuReactions button {
+  width: 28px;
+  min-width: 28px;
+}
+/* Reactions sit under the bubble, on its side of the chat. */
+.reactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.outgoing .reactions {
+  justify-content: flex-end;
+}
+.reactions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--incoming-bubble);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 18px;
+  cursor: pointer;
+}
+.reactions button[data-mine] {
+  border-color: var(--outgoing-bubble);
+}
+.reactions button span + span {
+  color: var(--muted);
+  font-size: 12px;
+}
+/* "Edited", under a changed message, on its side of the chat. */
+.edited {
+  display: flex;
+  justify-content: flex-start;
+  padding: 7px 4px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.outgoing .edited {
+  justify-content: flex-end;
+}
+/* Editing a message in place. */
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(100%, 460px);
+  min-width: min(320px, 70vw);
+}
+.editor textarea {
+  width: 100%;
+  resize: none;
+  padding: 11px 15px;
+  border: 1px solid var(--outgoing-bubble);
+  border-radius: 18px;
+  background: var(--composer-fill);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  line-height: 22px;
+}
+.editor > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.outgoing .messageBody {
+  max-width: min(80%, 660px);
+}
+.messageExtras {
+  max-width: min(100%, 320px);
+}
+/* A message's later text sits apart from the photo or file before it. */
+.messageBody > * + .bubble {
+  margin-top: 6px;
+}
+/* The message this one answers: a quiet line above the bubble. */
+.quote {
+  display: block;
+  max-width: min(100%, 320px);
+  margin: 0 0 4px;
+  padding: 6px 12px;
+  border: 0;
+  border-inline-start: 3px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--incoming-bubble) 55%, transparent);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: start;
+  cursor: pointer;
+}
+.outgoing .quote {
+  margin-inline-start: auto;
+}
+.quote small {
+  display: block;
+  font-weight: 600;
+}
+.quote span,
+.replying span > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.replying {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 4px 6px;
+  padding: 6px 6px 6px 12px;
+  border-inline-start: 3px solid var(--outgoing-bubble);
+  border-radius: 10px;
+  background: var(--incoming-bubble);
+  font-size: 13px;
+  line-height: 18px;
+}
+.replying > span {
+  flex: 1;
+  min-width: 0;
+}
+.replying small {
+  display: block;
+  color: var(--muted);
+  font-weight: 600;
+}
+.messageExtras:empty {
+  display: none;
+}
+.outgoing .messageExtras {
+  margin-inline-start: auto;
+}
+.messageReference {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+  padding: 12px;
+  background: var(--incoming-bubble);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  color: var(--text);
+  text-align: start;
+}
+.messageReference small {
+  display: block;
+  color: var(--muted);
+}
+.messageReference strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.bubble {
+  --joined-corner: 6px;
+  background: var(--incoming-bubble);
+  padding: 11px 15px;
+  border-radius: 22px;
+  font-size: 15px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  width: fit-content;
+}
+.outgoing .bubble {
+  margin-left: auto;
+  background: var(--outgoing-bubble);
+  color: white;
+  border-radius: 24px;
+}
+[data-continuation="true"] .messageRow:not(.outgoing) .bubble {
+  border-start-start-radius: var(--joined-corner);
+}
+[data-continues="true"] .messageRow:not(.outgoing) .bubble {
+  border-end-start-radius: var(--joined-corner);
+}
+[data-continuation="true"] .outgoing .bubble {
+  border-start-end-radius: var(--joined-corner);
+}
+[data-continues="true"] .outgoing .bubble {
+  border-end-end-radius: var(--joined-corner);
+}
+/* Bubble-shaped placeholders, alternating sides like a conversation. */
+.loadingTurns {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 24px;
+  animation: loadingPulse 1.6s ease-in-out infinite;
+}
+.skeletonBubble {
+  display: block;
+  height: 40px;
+  max-width: min(78%, 660px);
+  border-radius: 20px;
+  background: var(--incoming-bubble);
+}
+/* A Message someone asked to see, such as a search result: marked until the eye has found it. */
+.turn[data-highlighted="true"] .messageBody {
+  border-radius: 20px;
+  outline: 2px solid var(--text);
+  outline-offset: 4px;
+  animation: foundMessage 2.4s ease-out forwards;
+}
+@keyframes foundMessage {
+  70% {
+    outline-color: var(--text);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}
+@keyframes loadingPulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loadingTurns,
+  .turn[data-highlighted="true"] .messageBody {
+    animation: none;
+  }
+}
+.composer {
+  flex-shrink: 0;
+  padding: 12px 24px 20px;
+}
+.attachButton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  width: 44px;
+  flex: 0 0 44px;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.attachButton:hover {
+  color: var(--text);
+}
+.messageField {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: flex-end;
+  gap: 4px;
+  min-height: 56px;
+  padding: 6px 8px 6px 6px;
+  background: var(--composer-fill);
+  border-radius: 28px;
+}
+.messageField:not(:has(.attachButton)) {
+  padding-left: 18px;
+}
+.messageField textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 144px;
+  resize: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
+  color: var(--text);
+  padding: 11px 0;
+  font: inherit;
+  font-size: 15px;
+  line-height: 22px;
+}
+.messageField textarea::placeholder {
+  color: var(--muted);
+}
+.send {
+  border: 0;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--outgoing-bubble);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 4px 0;
+}
+/* Like Threads, the send control appears once there is something to send;
+   while a send is in flight or posting is not allowed it stays, dimmed. */
+.sendEmpty {
+  display: none;
+}
+.send:disabled {
+  opacity: 0.35;
+}
+@media (max-width: 1200px) and (min-width: 1001px) {
+  .messaging {
+    --chat-list-width: 340px;
+  }
+}
+/* Beside the list, the chat is centered in the window like the feeds' column, when there's room. */
+@media (min-width: 1001px) {
+  .chat {
+    --chat-offset: max(16px, calc(50vw - var(--column-width) / 2 - var(--rail-width) - var(--chat-list-width)));
+    justify-self: start;
+    width: min(var(--column-width), calc(100% - var(--chat-offset) - 24px));
+    margin: 0 0 0 var(--chat-offset);
+  }
+}
+/* One pane at a time below 1000px. */
+@media (max-width: 1000px) {
+  .messaging {
+    display: flex;
+  }
+  .conversations,
+  .chat {
+    width: 100%;
+  }
+  .conversations {
+    border: 0;
+  }
+  .messaging[data-chat-open="true"] .conversations,
+  .messaging[data-chat-open="false"] .chat {
+    display: none;
+  }
+  .chatHeader .back {
+    display: flex;
+  }
+  .chat > .chatHeader {
+    grid-template-columns: 36px minmax(0, 1fr) 36px;
+  }
+  .identity {
+    grid-column: 2;
+  }
+}
+/* Mid-width: one pane at a time in the feed column, like Threads. */
+@media (max-width: 1000px) and (min-width: 701px) {
+  .messaging {
+    --card-inset: max(16px, calc((100% - var(--column-width)) / 2));
+    position: relative;
+    padding: 0 var(--card-inset);
+  }
+  .messaging[data-chat-open="false"] {
+    padding-top: 72px;
+  }
+  .chat {
+    margin: 0;
+  }
+  .conversations {
+    background: var(--feed-surface);
+    border: 1px solid var(--line);
+    border-bottom: 0;
+    border-radius: 24px 24px 0 0;
+    overflow: hidden;
+  }
+  .listHeader {
+    position: absolute;
+    top: 0;
+    left: var(--card-inset);
+    right: var(--card-inset);
+    padding: 0 0 0 8px;
+  }
+  .search {
+    padding-top: 16px;
+  }
+}
+@media (max-width: 700px) {
+  .messageField textarea {
+    font-size: 16px;
+  }
+  .chat {
+    margin: 0;
+    max-width: none;
+  }
+  .panel {
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+  .list {
+    padding: 0 8px 8px;
+  }
+  .chat > .chatHeader {
+    padding-inline: 12px;
+  }
+  .listHeader {
+    height: 60px;
+    min-height: 60px;
+    padding: 0 16px;
+  }
+  .search {
+    padding: 0 16px 12px;
+  }
+  .conversation {
+    padding: 10px 8px;
+    min-height: 72px;
+  }
+  .timeline {
+    padding: 16px 16px 8px;
+  }
+  .composer {
+    padding: 10px 12px 12px;
+  }
+  .introduction {
+    padding-top: 40px;
+    padding-bottom: 32px;
+  }
+}
+/* Unread replies, at the end of a chat row. */
+.conversation > span:nth-child(2) {
+  flex: 1;
+}
+.unread {
+  margin-left: auto;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--canvas);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 22px;
+  text-align: center;
+  flex-shrink: 0;
+}
+/* Shown in place of the composer: an earlier thread, or a chat that can't be sent to. */
+.notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 20px;
+}

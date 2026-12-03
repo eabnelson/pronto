@@ -1,0 +1,17 @@
+node_modules/
+.next/
+.turbo/
+coverage/
+dist/
+*.tsbuildinfo
+next-env.d.ts
+.vercel/
+.DS_Store
+npm-debug.log*
+.env*
+!.env.example
+# Signing keys and certificates never belong in the tree.
+*.p8
+*.p12
+*.pem
+*.cer

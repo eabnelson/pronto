@@ -1,0 +1,54 @@
+.spacePicker {
+  display: grid;
+  position: relative;
+  gap: 8px;
+}
+.spacePicker > label {
+  font-weight: 600;
+}
+.tagInput {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.tagInput:focus-within {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+.tagInput input {
+  width: auto;
+  flex: 1;
+  min-width: 140px;
+  border: 0;
+  outline: 0;
+  padding: 4px 0;
+  background: transparent;
+}
+.tagInput > span {
+  color: var(--link);
+}
+.tagInput button {
+  display: inline-flex;
+  flex-shrink: 0;
+  border: 0;
+  padding: 2px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.spaceOptions {
+  margin: 0;
+  max-height: 220px;
+  overflow: auto;
+  box-shadow: 0 8px 24px #0002;
+}
+.noMatches {
+  padding: 8px 10px;
+  color: var(--muted);
+}

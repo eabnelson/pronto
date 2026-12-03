@@ -1,0 +1,6 @@
+[
+  { "id": "landscape", "label": "Landscape", "width": 4, "height": 3 },
+  { "id": "square", "label": "Square", "width": 1, "height": 1 },
+  { "id": "portrait", "label": "Portrait", "width": 3, "height": 4 },
+  { "id": "tall", "label": "Tall", "width": 9, "height": 16 }
+]

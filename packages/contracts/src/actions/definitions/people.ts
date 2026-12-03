@@ -1,0 +1,175 @@
+import {
+  personAccessRevokeInputSchema,
+  personAccessSetInputSchema,
+  personClaimInviteInputSchema,
+  personCreateInputSchema,
+  personIdentifierAssignInputSchema,
+  personIdentifierReassignInputSchema,
+  personIdentifierRemoveInputSchema,
+  personLinkInputSchema,
+  personListInputSchema,
+  personMergeInputSchema,
+  personReadInputSchema,
+  personUpdateInputSchema,
+} from "../schemas";
+import { defineActions } from "./define";
+
+/** People: a Studio's Contacts, their identifiers and their access. */
+export const PEOPLE_ACTIONS = defineActions({
+  "person.list": {
+    description:
+      "List People and their current Space View/Edit access. The Owner sees the complete directory; other people see only relationships in their accessible Spaces, without private identifiers. Set includeRelationships to include the Space relationship graph.",
+    input: personListInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "read",
+    approval: "never",
+    idempotency: "none",
+    audit: "standard",
+    role: "owner",
+  },
+  "person.read": {
+    description: "Read one Studio-local person, identifiers, and canonical access without revealing raw identifiers.",
+    input: personReadInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "read",
+    approval: "never",
+    idempotency: "none",
+    audit: "standard",
+    role: "owner",
+  },
+  "person.create": {
+    description:
+      "Create a Studio-local person, with the owner's own name, an optional photo, and phone numbers or emails, without notifying or requiring that person to sign in.",
+    input: personCreateInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    approval: "never",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.update": {
+    description:
+      "Update the owner's own name, photo or tag for one Contact; the name and photo show in the owner's Studio before the Contact's own. Tags are unique per Studio: tag sets the Contact's @tag in the owner's Studio, and its earlier tag keeps resolving there.",
+    input: personUpdateInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    approval: "never",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.identifier.assign": {
+    description: "Assign an encrypted email, phone number, or provider identifier to one Studio-local person.",
+    input: personIdentifierAssignInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    approval: "never",
+    // Only for a Contact who already has Space access: whoever proves that email or phone number signs in
+    // to that access.
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.claim.invite": {
+    description:
+      "Send one person a one-time link, in their direct conversation with this Studio's channel, that lets them verify their iMessage identifier and connect it to their account. The link is never returned to the caller.",
+    input: personClaimInviteInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    approval: "never",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.identifier.remove": {
+    description: "Archive an owner-managed identifier from one Studio-local person.",
+    input: personIdentifierRemoveInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    approval: "never",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.identifier.reveal": {
+    description:
+      "Show the Studio owner the full phone number or email behind one of a Contact's masked identifiers, so they can check it. Only the owner, in the Pronto app; agents and AI clients are refused. Audited; the value is never stored.",
+    // The same Contact and identifier to name; the value comes back, never stored.
+    input: personIdentifierRemoveInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "read",
+    approval: "never",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.identifier.reassign": {
+    description: "Transfer an owner-managed identifier between Studio-local people. An agent asks the Person first.",
+    input: personIdentifierReassignInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    approval: "ask",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.merge": {
+    description:
+      "Merge one Studio-local person into another canonical person. This cannot be undone, so an agent asks the Person first.",
+    input: personMergeInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "destructive",
+    approval: "ask",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.link": {
+    description:
+      "Link one Studio-local person (a Contact) to someone's Pronto account, named by the email (payload.email) or phone number in international format (payload.phone) they sign in with; pass one. The account gets that person's Space access, and the person shows as linked by the owner rather than verified until they prove a matching email or phone. An agent asks the Person first, since this shares with someone new.",
+    input: personLinkInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    // Linking hands the Contact's Space access to that account.
+    approval: "ask",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.archive": {
+    description:
+      "Archive a Studio-local person and disable their projected Studio access. This cannot be undone, so an agent asks the Person first.",
+    input: personReadInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "destructive",
+    approval: "ask",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+  },
+  "person.access.set": {
+    description:
+      "Grant or update collaborator or viewer access for one Studio-local person. An agent asks the Person first when this adds someone or raises their role; lowering a role does not ask.",
+    input: personAccessSetInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "write",
+    approval: "ask",
+    agentTrust: "share",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+    ownerOnlyInSpace: true,
+  },
+  "person.access.revoke": {
+    description: "Revoke one Studio-local person's canonical Space access.",
+    input: personAccessRevokeInputSchema,
+    resource: { kind: "studio", locator: "studio" },
+    effect: "destructive",
+    approval: "never",
+    idempotency: "required",
+    audit: "security",
+    role: "owner",
+    ownerOnlyInSpace: true,
+  },
+});
