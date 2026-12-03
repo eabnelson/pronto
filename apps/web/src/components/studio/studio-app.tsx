@@ -147,7 +147,6 @@ import { Menu, type MenuItem } from "./ui/menu";
 import { AgentSetupPost } from "./ui/agent-setup-post";
 import { MentionActors, PostCard, QuotedPost, type PostAction } from "./ui/post-card";
 import { PostLikesDialog } from "./ui/post-likes-dialog";
-import { PostSendDialog } from "./ui/post-send-dialog";
 import { ProfileLinks } from "./ui/profile-links";
 import { SpaceApps } from "./ui/space-apps";
 import { ArtifactPostDrawer, ArtifactSheetControls } from "./ui/artifact-sheet";
@@ -418,7 +417,6 @@ export function StudioApp({
     [spaceEditor, setSpaceEditor] = useState<CloudActor | "new" | null>(null);
   // The post an open item came from, shown under it on phones, and the viewer's reload count.
   const [viewerSource, setViewerSource] = useState<{ artifactId: string; post: CloudPost } | null>(null);
-  const [postToSend, setPostToSend] = useState<CloudPost | null>(null);
   const [likesPostId, setLikesPostId] = useState<string | null>(null);
   const [postToMove, setPostToMove] = useState<CloudPost | null>(null);
   const [viewerReloads, setViewerReloads] = useState(0);
@@ -1994,14 +1992,6 @@ export function StudioApp({
       openPost(post);
       return;
     }
-    if (action === "quote") {
-      compose(undefined, post);
-      return;
-    }
-    if (action === "send") {
-      setPostToSend(post);
-      return;
-    }
     if (action === "reply") {
       compose(post);
       return;
@@ -3390,26 +3380,6 @@ export function StudioApp({
                       if (view === "thread") await loadThread();
                     })
                   }
-                />
-              )}
-              {postToSend && (
-                <PostSendDialog
-                  key={postToSend.id}
-                  post={postToSend}
-                  demo={!!client.demo}
-                  load={chatContacts}
-                  onClose={() => setPostToSend(null)}
-                  onCopied={() => setToast("Link copied.")}
-                  onSend={async (chatId, text, clientId) => {
-                    await actions(
-                      "chat.send",
-                      { chatId, text, clientId, references: [{ kind: "post", id: postToSend.id }], artifactIds: [] },
-                      clientId,
-                    );
-                    setToast("Post sent.");
-                    void refresh({ background: true });
-                    if (view === "thread") void loadThread();
-                  }}
                 />
               )}
               {viewer && viewer.id === nav.location.artifactId && isVisualMedia(viewer) && (

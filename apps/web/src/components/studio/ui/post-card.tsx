@@ -78,7 +78,7 @@ export function ActivityText({
   );
 }
 
-export type PostAction = "open" | "reply" | "quote" | "like" | "likes" | "send" | "share" | "edit" | "hide" | "mute";
+export type PostAction = "open" | "reply" | "like" | "likes" | "share" | "edit" | "hide" | "mute";
 const actionCount = new Intl.NumberFormat(undefined, { notation: "compact" });
 export function PostCard({
   post,
@@ -250,11 +250,6 @@ export function PostCard({
                   items={[
                     ...(canEdit ? [{ label: "Edit post", onSelect: () => action("edit") }] : []),
                     {
-                      label: "Repost",
-                      icon: "repost",
-                      onSelect: () => action("quote"),
-                    },
-                    {
                       label: "Copy link",
                       icon: "link",
                       onSelect: () => action("share"),
@@ -406,14 +401,6 @@ export function PostCard({
                     >
                       <Icon name="reply" size={20} />
                       {post.replies > 0 && <span>{actionCount.format(post.replies)}</span>}
-                    </button>
-                    <button aria-label={countedAction("Repost", post.reposts ?? 0)} onClick={() => action("quote")}>
-                      <Icon name="repost" size={20} />
-                      {!!post.reposts && <span>{actionCount.format(post.reposts)}</span>}
-                    </button>
-                    <button aria-label={countedAction("Send", post.sends ?? 0)} onClick={() => action("send")}>
-                      <Icon name="send" size={20} />
-                      {!!post.sends && <span>{actionCount.format(post.sends)}</span>}
                     </button>
                   </>
                 )}
