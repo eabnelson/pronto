@@ -1,5 +1,5 @@
 /**
- * Where Pronto for Mac is published (ADR 0061). The DMG and Sparkle's appcast
+ * Where Zo Feed for Mac is published (ADR 0061). The DMG and Sparkle's appcast
  * live in the downloads bucket (R2, `downloads.pronto.ooo`), never behind a
  * Vercel function; `pronto.ooo/download` and the app's feed URL redirect there
  * (`next.config.ts`), so the host can change without an app update.
@@ -7,7 +7,7 @@
 export const PRONTO_DOWNLOADS_ORIGIN = "https://downloads.pronto.ooo";
 
 /** The newest DMG, replaced by each release. Old releases keep their own key. */
-export const PRONTO_MAC_LATEST_DMG_KEY = "mac/Pronto.dmg";
+export const PRONTO_MAC_LATEST_DMG_KEY = "mac/Zo Feed.dmg";
 /** Sparkle's feed, signed with the release's EdDSA key. */
 export const PRONTO_MAC_APPCAST_KEY = "mac/appcast.xml";
 
@@ -22,9 +22,9 @@ export const PRONTO_MAC_DOWNLOAD_HOSTS = "(?:www\\.)?pronto\\.ooo";
 
 /** Each build's DMG, immutable once published. */
 export function prontoMacReleaseKey(build: number, version: string): string {
-  if (!Number.isSafeInteger(build) || build < 1) throw new Error("invalid Pronto for Mac build");
-  if (!/^\d+\.\d+\.\d+$/u.test(version)) throw new Error("invalid Pronto for Mac version");
-  return `mac/releases/${build}/Pronto-${version}.dmg`;
+  if (!Number.isSafeInteger(build) || build < 1) throw new Error("invalid Zo Feed for Mac build");
+  if (!/^\d+\.\d+\.\d+$/u.test(version)) throw new Error("invalid Zo Feed for Mac version");
+  return `mac/releases/${build}/Zo Feed-${version}.dmg`;
 }
 
 export interface ProntoMacAppcastItem {
@@ -66,10 +66,10 @@ export function prontoMacAppcast(item: ProntoMacAppcastItem): string {
   return `<?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:pronto="https://pronto.ooo/xml-namespaces/appcast">
   <channel>
-    <title>Pronto</title>
+    <title>Zo Feed</title>
     <link>https://pronto.ooo${PRONTO_MAC_FEED_PATH}</link>
     <item>
-      <title>Pronto ${item.version}</title>
+      <title>Zo Feed ${item.version}</title>
       <pubDate>${item.publishedAt.toUTCString()}</pubDate>
       <sparkle:version>${item.build}</sparkle:version>
       <sparkle:shortVersionString>${item.version}</sparkle:shortVersionString>

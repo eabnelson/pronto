@@ -25,7 +25,7 @@ import {
   postBodySchema,
   type CloudTagStudio,
   type PostPart,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 import { WORKSPACE_MESSAGE } from "../embedded/protocol";
 import { ComposerMedia, PendingComposerMedia } from "./ui/composer-media";
@@ -59,7 +59,7 @@ import type {
   CloudImageCandidate,
   CloudNotification,
   SpaceNotificationLevel,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import {
   cloudAccountProfileMissing,
   cloudAccountProfileShown,
@@ -67,9 +67,9 @@ import {
   cloudStudioFilterIncludes,
   isMessageNotification,
   studioMessageSearchResults,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { useStudioFilter } from "./use-studio-filter";
-import { feedTopics, groupFeedPosts, type SpaceTopic } from "@pronto/contracts";
+import { feedTopics, groupFeedPosts, type SpaceTopic } from "@zo-feed/contracts";
 import { Icon } from "./icons";
 import { ArtifactViewer, type AppAccess } from "./artifact-viewer";
 import { MediaViewer, isVisualMedia } from "./ui/media-viewer";
@@ -589,7 +589,7 @@ export function StudioApp({
     },
     [actions],
   );
-  // Pronto runs the Zo install (ticket 06), through the same transport the demo answers.
+  // Zo Feed runs the Zo install (ticket 06), through the same transport the demo answers.
   const zoSetup = useMemo(() => zoSetupApi(client.request, initial.studioId), [client, initial.studioId]);
   const {
     chatContacts,
@@ -1775,7 +1775,7 @@ export function StudioApp({
       render: () => (
         <ChoiceList
           title="Theme"
-          description="Pronto follows this on this device."
+          description="Zo Feed follows this on this device."
           name="theme"
           value={theme}
           onChange={writeTheme}

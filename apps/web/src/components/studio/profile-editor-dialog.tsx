@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import type { CloudActor, CloudImageCandidate } from "@pronto/contracts";
+import type { CloudActor, CloudImageCandidate } from "@zo-feed/contracts";
 import { AgentAccount, type AgentContactActions } from "./ui/agent-contact-fields";
 import { Dialog } from "./ui/dialog";
 import { useZoInstallationSection } from "./ui/zo-agent-setup";

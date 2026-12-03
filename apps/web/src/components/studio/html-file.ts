@@ -1,6 +1,6 @@
 /**
  * An HTML file opened from a post renders as a page, as the iOS app does. It
- * never runs on Pronto's cookie-bearing origin (render.ts serves it as a
+ * never runs on Zo Feed's cookie-bearing origin (render.ts serves it as a
  * download): the viewer reads its text and shows it in an opaque-origin frame
  * under the same policy and sandbox as an App's inline preview. Its own scripts,
  * styles and `data:`/`blob:` media work; nothing loads from the network, forms

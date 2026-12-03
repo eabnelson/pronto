@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* Opt in to dark styling via a .dark ancestor rather than the OS preference.
-   Pronto ships only a light theme, so following prefers-color-scheme fired
+   Zo Feed ships only a light theme, so following prefers-color-scheme fired
    shadcn's dark: utilities with no dark theme behind them. */
 @custom-variant dark (&:where(.dark, .dark *));
 

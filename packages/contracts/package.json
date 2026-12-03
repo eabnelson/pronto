@@ -1,5 +1,5 @@
 {
-  "name": "@pronto/contracts",
+  "name": "@zo-feed/contracts",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -9,8 +9,8 @@
     "./projections": "./src/projections/index.ts"
   },
   "dependencies": {
-    "@pronto/coordination": "workspace:*",
-    "@pronto/live": "workspace:*",
+    "@zo-feed/coordination": "workspace:*",
+    "@zo-feed/live": "workspace:*",
     "zod": "4.6.7"
   },
   "devDependencies": {

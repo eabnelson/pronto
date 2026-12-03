@@ -1,4 +1,4 @@
-import type { CloudFeedState } from "@pronto/contracts";
+import type { CloudFeedState } from "@zo-feed/contracts";
 
 /**
  * Combines a fresh first page from a poll with the pages already loaded below

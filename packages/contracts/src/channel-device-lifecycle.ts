@@ -330,7 +330,7 @@ export const CHANNEL_HOST_OBSERVED_STATES = [
 
 /**
  * The update steps the host's own maintenance updater reported. That updater
- * was removed when Pronto for Mac took over updates through Sparkle, so the
+ * was removed when Zo Feed for Mac took over updates through Sparkle, so the
  * server refuses them and nothing enters them any more. They stay in the
  * table because older rows may still hold one: every state moves to any
  * observed state, so such a row leaves on the host's next health report.

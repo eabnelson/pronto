@@ -57,7 +57,7 @@ export const STUDIO_APP_ACTIONS = defineAppActions({
     spaceAccess: "owner",
   },
   "cloud.bootstrap": {
-    description: "Use Pronto to bootstrap an authorized cloud resource.",
+    description: "Use Zo Feed to bootstrap an authorized cloud resource.",
     input: cloudActionSchemas["cloud.bootstrap"],
     resource: { kind: "studio", locator: "studio" },
     effect: "write",

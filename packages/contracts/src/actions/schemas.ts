@@ -1,10 +1,10 @@
-import { widgetGuestNamesSchema } from "@pronto/live";
+import { widgetGuestNamesSchema } from "@zo-feed/live";
 import { nativeWidgetDefinitionSchema } from "../native-widgets";
 import { z } from "zod";
 import { spaceCategoriesSchema } from "../space-topics";
-import { appArtifactContentSchema, appArtifactUpdateContentSchema } from "@pronto/live";
+import { appArtifactContentSchema, appArtifactUpdateContentSchema } from "@zo-feed/live";
 
-export { appArtifactContentSchema, appArtifactUpdateContentSchema } from "@pronto/live";
+export { appArtifactContentSchema, appArtifactUpdateContentSchema } from "@zo-feed/live";
 
 import {
   channelBindingActivationSchema,
@@ -249,7 +249,7 @@ export const personMergeInputSchema = z
   .strict();
 
 /**
- * Links a Contact to someone's Pronto account, named by the email or
+ * Links a Contact to someone's Zo Feed account, named by the email or
  * phone number they sign in with. The link shows as made by the owner, not
  * verified, and gives the account the Contact's Space access.
  */
@@ -694,7 +694,7 @@ export const spaceCreateInputSchema = z
       .object({
         name: z.string().trim().min(1).max(120),
         categories: spaceCategoriesSchema.optional(),
-        /** Omit to let Pronto choose one from the Space's name. */
+        /** Omit to let Zo Feed choose one from the Space's name. */
         emoji: spaceEmojiSchema.optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
       })

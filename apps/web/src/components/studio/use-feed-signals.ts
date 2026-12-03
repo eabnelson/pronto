@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef } from "react";
-import type { CloudPost } from "@pronto/contracts";
+import type { CloudPost } from "@zo-feed/contracts";
 import type { StudioActions } from "./use-studio-actions";
 
 /** Visibility is batched and deduplicated per mounted reader, never per poll. */

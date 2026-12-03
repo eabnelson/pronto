@@ -1,7 +1,7 @@
 "use client";
 import type { AppContactActions } from "../use-app-contact";
 import { useEffect, useState } from "react";
-import { cloudAgentStatusLabel, type CloudActor, type PeopleGraph } from "@pronto/contracts";
+import { cloudAgentStatusLabel, type CloudActor, type PeopleGraph } from "@zo-feed/contracts";
 import { IdentityBadge } from "./identity-badge";
 import { Dialog } from "./dialog";
 import { AgentTagList, Avatar, Button, profileTabs, Tabs } from "./primitives";

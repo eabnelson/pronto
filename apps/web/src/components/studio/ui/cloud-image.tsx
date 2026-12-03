@@ -1,5 +1,5 @@
 "use client";
-import { cloudImageSrcSet, type CloudImageSources } from "@pronto/contracts";
+import { cloudImageSrcSet, type CloudImageSources } from "@zo-feed/contracts";
 import { useEffect, useState, type CSSProperties } from "react";
 
 /** Swap in a read's newer URLs only this close to the held ones expiring. */

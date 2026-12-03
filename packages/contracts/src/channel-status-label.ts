@@ -1,5 +1,5 @@
 /**
- * A channel's status in Connections, in the same words on web, iOS and Pronto
+ * A channel's status in Connections, in the same words on web, iOS and Zo Feed
  * for Mac. `apps/ios/scripts/generate-status-words.ts` writes them into the
  * shared Swift package (`ChannelStatusLabel.swift` in ProntoKit), and
  * `check:ios` fails when the Swift copy drifts.

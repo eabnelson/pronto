@@ -17,7 +17,7 @@ import {
   type CloudQuotedPost,
   type CloudAttachment,
   type CloudResolvedReference,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { Avatar } from "./primitives";
 import { Menu } from "./menu";
 import { VerificationBadge } from "./verification-badge";

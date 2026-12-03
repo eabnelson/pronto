@@ -1,7 +1,7 @@
 "use client";
 import { VerificationBadge } from "./verification-badge";
 import { useEffect, useRef, useState } from "react";
-import type { CloudActor, PeopleGraph } from "@pronto/contracts";
+import type { CloudActor, PeopleGraph } from "@zo-feed/contracts";
 import { Dialog } from "./dialog";
 import { IdentityBadge } from "./identity-badge";
 import s from "../studio-app.module.css";

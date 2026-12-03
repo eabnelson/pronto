@@ -6,7 +6,7 @@ import {
   cloudModelLabel,
   type AgentTrust,
   type CloudFeedState,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import s from "../studio-app.module.css";
 import { ListPlaceholder } from "./loading-placeholder";
 

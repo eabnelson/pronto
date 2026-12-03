@@ -9,7 +9,7 @@ import { defineActions } from "./define";
 /** Schedules. */
 export const SCHEDULE_ACTIONS = defineActions({
   "schedule.list": {
-    description: "Use Pronto to list an authorized schedule resource.",
+    description: "Use Zo Feed to list an authorized schedule resource.",
     input: scheduleListInputSchema,
     resource: { kind: "schedule", locator: "studio" },
     effect: "read",
@@ -41,7 +41,7 @@ export const SCHEDULE_ACTIONS = defineActions({
     role: "owner",
   },
   "schedule.run": {
-    description: "Use Pronto to run an authorized schedule resource.",
+    description: "Use Zo Feed to run an authorized schedule resource.",
     input: scheduleRunInputSchema,
     resource: { kind: "schedule", locator: "studio" },
     effect: "write",

@@ -6,7 +6,7 @@ import {
   type ApprovalRequestState,
   type CloudActor,
   type CloudNotification,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 import { Icon, type Glyph } from "../icons";
 import { TOAST_DURATION_MS, visibleToasts, type ToastItem } from "../notification-toasts";

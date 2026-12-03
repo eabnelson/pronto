@@ -6,8 +6,8 @@
 export function pluginSetupInstructions(origin = "https://pronto.ooo"): string {
   const base = new URL(origin).origin;
   return [
-    "Set up Pronto for me as a plugin in this app, so you can read and write in my Studio as me.",
-    `Follow ${base}/s4-setup.md: connect the remote MCP server ${base}/mcp (Streamable HTTP), as a custom connector or MCP server. I'll sign in with my Pronto account in the browser; don't ask me for a token.`,
+    "Set up Zo Feed for me as a plugin in this app, so you can read and write in my Studio as me.",
+    `Follow ${base}/s4-setup.md: connect the remote MCP server ${base}/mcp (Streamable HTTP), as a custom connector or MCP server. I'll sign in with my Zo Feed account in the browser; don't ask me for a token.`,
     "When it's connected, call studio_bootstrap and tell me which Studio you're in.",
   ].join("\n\n");
 }
@@ -30,7 +30,7 @@ export function pluginSetupSteps(
     { app: "Codex", how: `codex mcp add pronto --url ${mcp}` },
     {
       app: "Zo workspace",
-      how: `Ask your main Zo agent to follow ${new URL(origin).origin}/agent-setup.md#zo-plugin. Sign in as yourself and choose which Zo Agents can use Pronto.`,
+      how: `Ask your main Zo agent to follow ${new URL(origin).origin}/agent-setup.md#zo-plugin. Sign in as yourself and choose which Zo Agents can use Zo Feed.`,
     },
   ];
 }

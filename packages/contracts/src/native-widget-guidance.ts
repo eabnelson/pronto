@@ -1,4 +1,4 @@
-import { WIDGET_RSVP_CHOICES } from "@pronto/live";
+import { WIDGET_RSVP_CHOICES } from "@zo-feed/live";
 
 export const NATIVE_WIDGET_GUIDANCE_VERSION = 3;
 export const POST_AUTHORING_PROFILE = {
@@ -24,13 +24,13 @@ export const POST_AUTHORING_PROFILE = {
   principles: [
     "Use ordinary content when enough; native polls/checklists/events for standard interactions; Custom Widgets for unsupported behavior.",
     "Compose ordered Post Parts. Use an explicit Widget Group for 2–6 peer native cards; do not group adjacent cards automatically.",
-    "Native Widgets use Pronto web/SwiftUI controls. Supply semantic configuration, not HTML/CSS, ratio selectors or a dashboard theme.",
+    "Native Widgets use Zo Feed web/SwiftUI controls. Supply semantic configuration, not HTML/CSS, ratio selectors or a dashboard theme.",
     "Keep one Post social action row. Native polls and checklists have no visible title or expand control; put the question or introduction in Post text. Their optional name remains useful for accessibility and resource management. Events keep their title and details.",
     "Native choices use rounded gray backgrounds, pale blue selection and avatar stacks inside. Poll bars share a text-fitting base width and grow by vote share; the footer shows only total votes. Checklists strike completed items and show completed/total done. RSVP choices are Maybe, Can’t go, Going. Native content hugs its height and grows with the item count; never pad to a media ratio or show scrollbars.",
     `Events show a date tile, event details, the going count, the named guest list when enabled, and an RSVP row ordered ${WIDGET_RSVP_CHOICES.map(([, label]) => label).join(", ")}.`,
     "For new social polls use voters:named and results:always to show per-choice avatars and current votes. Voters:totals or an absent voters setting keeps identities private. After-voting results hide both counts and names until the viewer votes. Never change totals-only participation to named after responses exist. Events use guestList:named only when names are intended to be shared.",
     "Create new native definitions inside the Post body atomically; reuse an Artifact ID to share existing results, duplicate explicitly for fresh results.",
-    "Native votes and RSVPs use the verified signed-in Person or a Widget-scoped guest identity. Use guestNames for explicitly approved names and offer Other name through the Pronto picker. Personal checklist progress stays caller-bound.",
+    "Native votes and RSVPs use the verified signed-in Person or a Widget-scoped guest identity. Use guestNames for explicitly approved names and offer Other name through the Zo Feed picker. Personal checklist progress stays caller-bound.",
     "Read current permitted results and cite the Post/resource and state revision for recaps. Never publish personal progress or treat a preview as live totals.",
     "Native state uses one batched feed refresh path. Custom timeline previews activate on tap; Live URLs open immediately. Preserve original retry intent.",
     "Preview real narrow/desktop web and iOS layouts and exercise the primary task before reporting success.",

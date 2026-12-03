@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import type { CloudActor, CloudResolvedReference, StudioMessageSearchResult } from "@pronto/contracts";
+import type { CloudActor, CloudResolvedReference, StudioMessageSearchResult } from "@zo-feed/contracts";
 import { Dialog } from "./dialog";
 import { MessageSearchResults, SearchResults } from "./search-results";
 import s from "../studio-app.module.css";

@@ -1,4 +1,4 @@
-import { APP_DATA_RUNTIME_CONTRACT } from "@pronto/live";
+import { APP_DATA_RUNTIME_CONTRACT } from "@zo-feed/live";
 
 import {
   artifactContentOutputSchema,
@@ -31,7 +31,7 @@ import { defineActions } from "./define";
 /** Artifacts: content, versions, uploads, links and access. */
 export const ARTIFACT_ACTIONS = defineActions({
   "artifact.create": {
-    description: `Create structured text, structured JSON, an HTTPS bookmark, a completed two-phase upload, or a Widget in an authorized Space. For a standard checklist, poll, or event use kind native_widget with its typed definition. Use kind app for a Custom Widget with mobile-friendly HTML, CSS and JavaScript. For either kind return shareUrl when sharing and attach its Widget reference inline when requested. Give it a concise, specific name that reflects its content or purpose. Apps publish immediately and return liveUrl, the App's page on Pronto, which is also its shareUrl. A new Widget is public (anyone with the link, no account) in a public Space or a channel conversation's Space and private elsewhere; pass access "authenticated" to keep it private, and use artifact.access.update to make one public; use an App when it is the clearest representation of the requested result. Before authoring or updating an inline Widget, fetch /api/widgets/guidance for the versioned frame, platform design, runtime, data and preview contract, plus maintained examples. ${APP_DATA_RUNTIME_CONTRACT}`,
+    description: `Create structured text, structured JSON, an HTTPS bookmark, a completed two-phase upload, or a Widget in an authorized Space. For a standard checklist, poll, or event use kind native_widget with its typed definition. Use kind app for a Custom Widget with mobile-friendly HTML, CSS and JavaScript. For either kind return shareUrl when sharing and attach its Widget reference inline when requested. Give it a concise, specific name that reflects its content or purpose. Apps publish immediately and return liveUrl, the App's page on Zo Feed, which is also its shareUrl. A new Widget is public (anyone with the link, no account) in a public Space or a channel conversation's Space and private elsewhere; pass access "authenticated" to keep it private, and use artifact.access.update to make one public; use an App when it is the clearest representation of the requested result. Before authoring or updating an inline Widget, fetch /api/widgets/guidance for the versioned frame, platform design, runtime, data and preview contract, plus maintained examples. ${APP_DATA_RUNTIME_CONTRACT}`,
     input: artifactCreateInputSchema,
     resource: { kind: "artifact", locator: "resourceId" },
     effect: "write",
@@ -183,7 +183,7 @@ export const ARTIFACT_ACTIONS = defineActions({
     role: "viewer",
   },
   "artifact.delete": {
-    description: "Use Pronto to delete an authorized artifact resource.",
+    description: "Use Zo Feed to delete an authorized artifact resource.",
     input: versionedMutationInputSchema,
     resource: { kind: "artifact", locator: "resourceId" },
     // A soft delete, so a write. The nightly maintenance job removes the Artifact for good 30 days later.
@@ -195,7 +195,7 @@ export const ARTIFACT_ACTIONS = defineActions({
   },
   "artifact.link.create": {
     description:
-      "Publish one authorized Artifact at its stable Live URL; an App's is its page on Pronto. The link keeps the App's own public or private access; publishing a link never grants additional access.",
+      "Publish one authorized Artifact at its stable Live URL; an App's is its page on Zo Feed. The link keeps the App's own public or private access; publishing a link never grants additional access.",
     input: artifactLinkCreateInputSchema,
     resource: { kind: "artifact", locator: "resourceId" },
     effect: "write",

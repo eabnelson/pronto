@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CloudActor, CloudChatMessage, CloudResolvedReference, PostPart } from "@pronto/contracts";
+import type { CloudActor, CloudChatMessage, CloudResolvedReference, PostPart } from "@zo-feed/contracts";
 import { ReferenceBadge } from "./ui/add-picker";
 import { useChats } from "./use-chats";
 import type { StudioActions } from "./use-studio-actions";

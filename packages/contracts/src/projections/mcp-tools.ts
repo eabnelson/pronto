@@ -11,7 +11,7 @@ import { toMcpToolName } from "./manifest";
 // Permissions, not tool lists, decide what each can do: every call re-enters
 // the canonical dispatcher with the caller's current grants. Only two things
 // change the list, and neither is role or Studio selection:
-// - the UI tools are listed only where the client can draw Pronto's UI;
+// - the UI tools are listed only where the client can draw Zo Feed's UI;
 // - the Mention tools are listed only with an Agent credential.
 
 export const EVERYDAY_TOOL_NAMES = [
@@ -40,7 +40,7 @@ const SHARED_TOOL_NAMES = [
   "update_notification_settings",
 ] as const;
 
-/** Only useful where the client draws Pronto's views and composer. */
+/** Only useful where the client draws Zo Feed's views and composer. */
 const UI_TOOL_NAMES = ["open_studio_panel", "compose_post", "suggest_space", "autocomplete_references"] as const;
 
 export const STUDIO_TOOL_NAMES = [...SHARED_TOOL_NAMES, ...UI_TOOL_NAMES] as const;
@@ -264,7 +264,7 @@ export const STUDIO_TOOLS = [
   tool(
     "invoke_action",
     "Run a Studio action",
-    "Run one authorized Studio action by name with input matching its schema from describe_action. studioId is supplied for you. If the result reports awaiting_approval, nothing has changed: tell the person in plain words what is waiting (the error message has it) and give them its approvalUrl, where they choose Allow in Pronto. Do not call again until they say they have answered; calling again does not approve it. Then call once more with the same input and idempotencyKey to finish it and get its result. If it reports user_action_required, tell the person what the message says they need to do. A change in a Space returns postId, the Post that tells the Space's people about it.",
+    "Run one authorized Studio action by name with input matching its schema from describe_action. studioId is supplied for you. If the result reports awaiting_approval, nothing has changed: tell the person in plain words what is waiting (the error message has it) and give them its approvalUrl, where they choose Allow in Zo Feed. Do not call again until they say they have answered; calling again does not approve it. Then call once more with the same input and idempotencyKey to finish it and get its result. If it reports user_action_required, tell the person what the message says they need to do. A change in a Space returns postId, the Post that tells the Space's people about it.",
     {
       action: { type: "string", description: "Action name from describe_action." },
       input: { type: "object", description: "Action input matching the described schema, without studioId." },
@@ -281,7 +281,7 @@ export const STUDIO_TOOLS = [
   tool(
     "post_to_space",
     "Post to a Space",
-    "Post to a Space you can post in, or reply to a Post, and show the Post. Send text alone, or body:{version:1,parts} with the same Post Parts as cloud_post_create: text, image, video, link, file, native_widget (a new poll, checklist or event definition), custom_widget and widget_group; fetch studio-four://posting for an example of each. Pass parentId to reply in that Post's thread and Space. With afterPostId the reply requires that Post to still be newest. Otherwise pass spaceId when you know the Space. Without either, hosts that support form elicitation ask the person to choose, with Pronto's suggestion preselected; other callers get the suggestion and the Spaces to choose from, so choose (or ask) and call again with spaceId.",
+    "Post to a Space you can post in, or reply to a Post, and show the Post. Send text alone, or body:{version:1,parts} with the same Post Parts as cloud_post_create: text, image, video, link, file, native_widget (a new poll, checklist or event definition), custom_widget and widget_group; fetch studio-four://posting for an example of each. Pass parentId to reply in that Post's thread and Space. With afterPostId the reply requires that Post to still be newest. Otherwise pass spaceId when you know the Space. Without either, hosts that support form elicitation ask the person to choose, with Zo Feed's suggestion preselected; other callers get the suggestion and the Spaces to choose from, so choose (or ask) and call again with spaceId.",
     {
       studioId: STUDIO_ID,
       spaceId: SPACE_ID,
@@ -348,7 +348,7 @@ export const STUDIO_TOOLS = [
     "open_studio_panel",
     // Thread entrypoint titles describe the view, apart from the plugin name.
     "Workspace",
-    "Open the full Pronto web workspace beside the conversation to use Apps, edit and organize work, and share selected context with chat. Browser sign-in may be required. Accepts empty arguments or a Studio and Space.",
+    "Open the full Zo Feed web workspace beside the conversation to use Apps, edit and organize work, and share selected context with chat. Browser sign-in may be required. Accepts empty arguments or a Studio and Space.",
     { studioId: { type: "string" }, spaceId: { type: "string" } },
     [],
     { readOnly: true },
@@ -371,7 +371,7 @@ export const STUDIO_TOOLS = [
   ),
   tool(
     "autocomplete_references",
-    "Find Pronto Spaces, Contacts and Artifacts",
+    "Find Zo Feed Spaces, Contacts and Artifacts",
     "Autocomplete for the host's composer: find accessible Spaces, Contacts and Artifacts as the person types. Results say which Studio each is in. References are reauthorized when read.",
     { query: { type: "string", maxLength: 200 } },
     ["query"],

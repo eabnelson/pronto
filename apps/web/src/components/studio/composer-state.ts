@@ -1,4 +1,4 @@
-import type { CloudAttachment, CloudPost, CloudResolvedReference, PostPart } from "@pronto/contracts";
+import type { CloudAttachment, CloudPost, CloudResolvedReference, PostPart } from "@zo-feed/contracts";
 import type { MentionTag } from "./ui/mentions";
 import { pendingFileId } from "./ui/post-parts-editor";
 import type { PostProgress } from "./upload-progress";

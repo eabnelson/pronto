@@ -21,7 +21,7 @@ export const SPACE_ACTIONS = defineActions({
     role: "viewer",
   },
   "space.read": {
-    description: "Use Pronto to read an authorized space resource.",
+    description: "Use Zo Feed to read an authorized space resource.",
     input: resourceInputSchema,
     resource: { kind: "space", locator: "resourceId" },
     effect: "read",

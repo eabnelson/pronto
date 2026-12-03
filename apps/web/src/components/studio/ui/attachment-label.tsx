@@ -1,4 +1,4 @@
-import type { CloudAttachment } from "@pronto/contracts";
+import type { CloudAttachment } from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import { IdentityBadge } from "./identity-badge";
 import { artifactType } from "./artifact-type";

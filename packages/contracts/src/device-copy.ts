@@ -20,11 +20,11 @@ import type { OverviewDevice, OverviewDeviceAction, OverviewDeviceSetting } from
  */
 export const DEVICE_COPY = {
   heading: "Devices",
-  description: "The machines that stay on for you: each Mac that runs Pronto, with its channels and Agents.",
+  description: "The machines that stay on for you: each Mac that runs Zo Feed, with its channels and Agents.",
   loading: "Loading your Devices…",
   unavailable: "Your Devices couldn’t be loaded right now.",
-  empty: "No Devices yet. Download Pronto on a Mac to turn on iMessage, WhatsApp or Slack, or to run an Agent there.",
-  download: "Download Pronto",
+  empty: "No Devices yet. Download Zo Feed on a Mac to turn on iMessage, WhatsApp or Slack, or to run an Agent there.",
+  download: "Download Zo Feed",
   retry: "Try again",
 
   online: "Online",
@@ -32,16 +32,16 @@ export const DEVICE_COPY = {
   notSeen: "Not seen yet",
   statusUnknown: "Status unavailable",
   needsAttention: "Needs attention",
-  needsUpdate: "Needs a Pronto update",
-  version: "Pronto {version}",
+  needsUpdate: "Needs a Zo Feed update",
+  version: "Zo Feed {version}",
   upToDate: "Up to date",
   updateAvailable: "Update available",
   update: "Update",
-  updateReady: "Pronto {version} is ready for {name}. It installs by itself when nothing there is busy.",
+  updateReady: "Zo Feed {version} is ready for {name}. It installs by itself when nothing there is busy.",
   updating: "Updating {name}…",
-  updateNeedsPermission: "Pronto {version} needs a new macOS permission on {name}.",
-  updateNeedsRelink: "Pronto {version} needs an account linked again on {name}.",
-  updateNeedsOwner: "Pronto {version} needs you at {name} to finish updating.",
+  updateNeedsPermission: "Zo Feed {version} needs a new macOS permission on {name}.",
+  updateNeedsRelink: "Zo Feed {version} needs an account linked again on {name}.",
+  updateNeedsOwner: "Zo Feed {version} needs you at {name} to finish updating.",
   lastSeen: "Last seen {when}",
   lastSeenNow: "Seen just now",
 
@@ -50,8 +50,8 @@ export const DEVICE_COPY = {
   noChannels: "No channels on this Mac.",
   noAgents: "No Agents on this Mac.",
   agentOffline: "Offline",
-  /** After what runs an Agent that this machine runs by itself, never added in Pronto for Mac. */
-  agentNotManaged: "Not run by Pronto",
+  /** After what runs an Agent that this machine runs by itself, never added in Zo Feed for Mac. */
+  agentNotManaged: "Not run by Zo Feed",
   agentSettings: "{name} settings",
   openContact: "Open {name}",
   options: "{name} options",
@@ -65,14 +65,14 @@ export const DEVICE_COPY = {
   accessContained: "Contained",
   /** Under the access control: what each choice lets a run use, for whom, and what a waiting request leaves on the Mac. */
   accessDetail:
-    "Contained runs use Pronto and the web. Full access also gives every request this Agent answers your shell and files on {name}: yours, and those of anyone who can use it, including people in a connected group chat. While a request waits on someone's answer, its model session stays in the CLI's history on {name} for up to 7 days, where full-access runs can read it.",
+    "Contained runs use Zo Feed and the web. Full access also gives every request this Agent answers your shell and files on {name}: yours, and those of anyone who can use it, including people in a connected group chat. While a request waits on someone's answer, its model session stays in the CLI's history on {name} for up to 7 days, where full-access runs can read it.",
   /** Full access was asked for from here; the Agent stays contained until its Owner turns it on at the Mac. */
-  accessNeedsMac: "Still contained. Turn on full access in Pronto on {name} to finish.",
+  accessNeedsMac: "Still contained. Turn on full access in Zo Feed on {name} to finish.",
   runsOn: "Runs on {name}",
 
-  viewOnlyMachine: "This machine doesn’t run Pronto for Mac, so it’s shown here and managed on the machine itself.",
-  viewOnlyOldPronto: "This Mac’s Pronto is from before Devices. Update Pronto on it to manage it from here.",
-  openOnMac: "Open Pronto on this Mac",
+  viewOnlyMachine: "This machine doesn’t run Zo Feed for Mac, so it’s shown here and managed on the machine itself.",
+  viewOnlyOldPronto: "This Mac’s Zo Feed is from before Devices. Update Zo Feed on it to manage it from here.",
+  openOnMac: "Open Zo Feed on this Mac",
   openOnMacDetail: "Linking an account and granting macOS permissions happen on the Mac’s own screen.",
 
   tagAndAgents: "Tag and Agents",
@@ -100,18 +100,18 @@ export const DEVICE_COPY = {
   removeQuestion: "Remove {name}?",
   removeDetail:
     "{name} stops running your channels and Agents, and people who message its channels get no reply. " +
-    "To use it again, set it up again in Pronto for Mac.",
+    "To use it again, set it up again in Zo Feed for Mac.",
   removeDetailNoAgents:
     "{name} stops running your channels, and people who message them get no reply. " +
-    "To use it again, set it up again in Pronto for Mac.",
+    "To use it again, set it up again in Zo Feed for Mac.",
   // For a Device with a sign-in recorded on it (`signInRecorded`): removing it ends that sign-in, and the
   // access token the machine holds lasts ten minutes at most (ADR 0084). Not said of any other Device.
   removeDetailSignedOut:
     "{name} stops running your channels and Agents, and people who message its channels get no reply. " +
-    "Pronto is signed out on it within ten minutes. To use it again, sign in and set it up again in Pronto for Mac.",
+    "Zo Feed is signed out on it within ten minutes. To use it again, sign in and set it up again in Zo Feed for Mac.",
   removeDetailNoAgentsSignedOut:
     "{name} stops running your channels, and people who message them get no reply. " +
-    "Pronto is signed out on it within ten minutes. To use it again, sign in and set it up again in Pronto for Mac.",
+    "Zo Feed is signed out on it within ten minutes. To use it again, sign in and set it up again in Zo Feed for Mac.",
   removeContacts: "Also delete its Agents’ Contacts",
   removeContactsDetail: "Their Posts stay. Left off, the Contacts stay in your Studio and stop answering.",
   removeConfirm: "Remove",
@@ -136,17 +136,17 @@ export const DEVICE_FAILURE_COPY = {
   action_in_progress: "That is already under way on {name}.",
   agent_launch_failed: "{name} couldn’t start it.",
   launch_agent_unavailable: "{name} couldn’t restart its channels.",
-  launch_agent_not_running: "{name} restarted its channels, but they didn’t come back. Open Pronto on this Mac.",
-  full_disk_access_required: "Pronto needs Full Disk Access on {name}. Open Pronto on this Mac.",
-  update_not_supported: "Update Pronto on {name} to do this from here.",
-  update_needs_owner: "This update needs you at {name}. Open Pronto on this Mac.",
-  update_app_not_running: "Pronto isn’t open on {name}. Open Pronto on this Mac.",
+  launch_agent_not_running: "{name} restarted its channels, but they didn’t come back. Open Zo Feed on this Mac.",
+  full_disk_access_required: "Zo Feed needs Full Disk Access on {name}. Open Zo Feed on this Mac.",
+  update_not_supported: "Update Zo Feed on {name} to do this from here.",
+  update_needs_owner: "This update needs you at {name}. Open Zo Feed on this Mac.",
+  update_app_not_running: "Zo Feed isn’t open on {name}. Open Zo Feed on this Mac.",
   update_setup_open: "A setup is open on {name}. Finish it there, then update.",
   update_download_failed: "{name} couldn’t download the update. It still runs the version it had.",
   update_install_failed: "{name} couldn’t install the update. It still runs the version it had.",
-  full_access_needs_mac: "Still contained. Turn on full access in Pronto on {name} to finish.",
-  setting_not_supported: "Update Pronto on {name} to do this from here.",
-  action_not_supported: "Update Pronto on {name} to do this from here.",
+  full_access_needs_mac: "Still contained. Turn on full access in Zo Feed on {name} to finish.",
+  setting_not_supported: "Update Zo Feed on {name} to do this from here.",
+  action_not_supported: "Update Zo Feed on {name} to do this from here.",
   other: "{name} couldn’t do that.",
 } as const;
 
@@ -164,13 +164,13 @@ export const DEVICE_RESULT_COPY = {
 export const DEVICE_CHECK_COPY = {
   ok: "Working",
   paused: "Paused",
-  host_stopped: "Pronto isn’t running its channels. Open Pronto on this Mac.",
-  full_disk_access_required: "Needs Full Disk Access. Open Pronto on this Mac.",
-  credential_store_inaccessible: "The Keychain is locked. Open Pronto on this Mac.",
+  host_stopped: "Zo Feed isn’t running its channels. Open Zo Feed on this Mac.",
+  full_disk_access_required: "Needs Full Disk Access. Open Zo Feed on this Mac.",
+  credential_store_inaccessible: "The Keychain is locked. Open Zo Feed on this Mac.",
   runtime_command_missing: "Its CLI wasn’t found on this Mac.",
-  agent_revoked: "Its access was removed. Open Pronto on this Mac to connect it again.",
-  credential_missing: "Its credential is missing. Open Pronto on this Mac to connect it again.",
-  other: "Needs attention. Open Pronto on this Mac.",
+  agent_revoked: "Its access was removed. Open Zo Feed on this Mac to connect it again.",
+  credential_missing: "Its credential is missing. Open Zo Feed on this Mac to connect it again.",
+  other: "Needs attention. Open Zo Feed on this Mac.",
   thisDevice: "This Mac",
 } as const;
 
@@ -210,7 +210,7 @@ export function deviceAgentStatusLabel(agent: Pick<DeviceAgent, "state" | "reaso
 export const DEVICE_RUNTIME_NAMES: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex" };
 
 /**
- * Whether Pronto runs this Agent on this Device, so its model, access, Pause
+ * Whether Zo Feed runs this Agent on this Device, so its model, access, Pause
  * and Restart are offered. An Agent the machine runs by itself is shown under
  * its Device and takes no settings (`management: "view_only"`).
  */
@@ -326,7 +326,7 @@ export function deviceOffersUpdate(state: DeviceUpdateState): boolean {
   return state.kind === "available" || state.kind === "failed";
 }
 
-/** The Device's version, and whether it is current when that is known: "Pronto 0.1.512 · Up to date". */
+/** The Device's version, and whether it is current when that is known: "Zo Feed 0.1.512 · Up to date". */
 export function deviceVersionLine(device: Pick<OverviewDevice, "prontoVersion" | "release">): string | undefined {
   if (!device.prontoVersion) return undefined;
   const version = fillDeviceCopy(DEVICE_COPY.version, { version: device.prontoVersion });
@@ -340,10 +340,10 @@ export function deviceStatusLine(device: OverviewDevice): string {
 }
 
 /**
- * What removing a Device does, for its confirmation. It says Pronto is signed
+ * What removing a Device does, for its confirmation. It says Zo Feed is signed
  * out on the machine only when a sign-in is recorded on it (`signInRecorded`):
  * a Device set up before sign-ins were recorded stays signed in until its
- * helper records it. `runsAgents`: Pronto runs Agents on it, which stop too.
+ * helper records it. `runsAgents`: Zo Feed runs Agents on it, which stop too.
  */
 export function deviceRemovalDetail(
   device: Pick<OverviewDevice, "name" | "signInRecorded">,

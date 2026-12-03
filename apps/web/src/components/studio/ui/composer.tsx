@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
-import type { CloudActor } from "@pronto/contracts";
+import type { CloudActor } from "@zo-feed/contracts";
 import { Dialog } from "./dialog";
 import { Avatar } from "./primitives";
 import { isSendShortcut, pastedImages } from "./composer-input";

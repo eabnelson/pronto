@@ -1,4 +1,4 @@
-import type { CloudDraftData, CloudDraftFile, PostPart } from "@pronto/contracts";
+import type { CloudDraftData, CloudDraftFile, PostPart } from "@zo-feed/contracts";
 import type { StudioActions } from "../use-studio-actions";
 import type { StudioClient } from "../studio-client";
 import { pendingFileId } from "./post-parts-editor";

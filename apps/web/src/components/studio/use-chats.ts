@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CloudChat, CloudChatHistory, CloudChatMemberId } from "@pronto/contracts";
+import type { CloudChat, CloudChatHistory, CloudChatMemberId } from "@zo-feed/contracts";
 import { POLL_LIVE_MS, sendTyping, useLiveHints, useLiveTyping } from "./live-hints";
 import { pollBackoff, startPolling } from "./poll-activity";
 import type { StudioActions } from "./use-studio-actions";

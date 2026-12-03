@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { channelProviderLabel, cloudPostViaLogo, cloudPostViaText, type CloudPost } from "@pronto/contracts";
+import { channelProviderLabel, cloudPostViaLogo, cloudPostViaText, type CloudPost } from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import { IdentityBadge } from "./identity-badge";
 import { Dialog } from "./dialog";

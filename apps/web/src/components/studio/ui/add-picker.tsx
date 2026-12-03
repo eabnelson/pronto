@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { spaceCategories, type CloudActor, type CloudResolvedReference } from "@pronto/contracts";
+import { spaceCategories, type CloudActor, type CloudResolvedReference } from "@zo-feed/contracts";
 import { Icon, type Glyph } from "../icons";
 import { artifactType } from "./artifact-type";
 import { Dialog } from "./dialog";

@@ -1,6 +1,6 @@
 "use client";
 import { Fragment, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import type { CloudAttachment, PostBody, PostPart } from "@pronto/contracts";
+import type { CloudAttachment, PostBody, PostPart } from "@zo-feed/contracts";
 import { AttachmentGallery } from "./attachments";
 import { PostMarkdown } from "./post-card";
 import { TextLinkPreviews, linksInText, withoutPreviewedLinks } from "./link-preview";
@@ -107,7 +107,7 @@ export function OrderedPostBody({
             ) : "artifactId" in part ? (
               card(part.artifactId)
             ) : (
-              <p>Update Pronto to view this content.</p>
+              <p>Update Zo Feed to view this content.</p>
             )}
           </div>
         );

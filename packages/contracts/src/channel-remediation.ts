@@ -3,7 +3,7 @@ export const CHANNEL_REMEDIATIONS = {
     actor: "owner",
     automaticAction: undefined,
     instruction:
-      "Grant Full Disk Access to Pronto in System Settings. A denial seen while running doctor from another copy of the helper is attributed to that copy, not to the host.",
+      "Grant Full Disk Access to Zo Feed in System Settings. A denial seen while running doctor from another copy of the helper is attributed to that copy, not to the host.",
   },
   sign_in_messages: {
     actor: "owner",
@@ -43,12 +43,12 @@ export const CHANNEL_REMEDIATIONS = {
   restart_bridge: {
     actor: "host",
     automaticAction: "restart_launch_agent",
-    instruction: "Restart the Pronto iMessage host.",
+    instruction: "Restart the Zo Feed iMessage host.",
   },
   restart_launch_agent: {
     actor: "host",
     automaticAction: "restart_launch_agent",
-    instruction: "Restart the Pronto iMessage host.",
+    instruction: "Restart the Zo Feed iMessage host.",
   },
   install_qualified_bridge: {
     actor: "setup",
@@ -69,7 +69,7 @@ export const CHANNEL_REMEDIATIONS = {
     actor: "setup",
     automaticAction: undefined,
     instruction:
-      "Reinstall Pronto from pronto.ooo so its helper is signed again; an unsigned or differently signed copy loses Full Disk Access at every update.",
+      "Reinstall Zo Feed from pronto.ooo so its helper is signed again; an unsigned or differently signed copy loses Full Disk Access at every update.",
   },
   repair_messages_database: {
     actor: "setup",
@@ -96,7 +96,7 @@ export const CHANNEL_REMEDIATIONS = {
     automaticAction: undefined,
     instruction:
       "Enable this device for a Studio and choose its @tag: ask your agent to invoke " +
-      '`channel.settings.update` through the Pronto plugin with scope "studio_binding".',
+      '`channel.settings.update` through the Zo Feed plugin with scope "studio_binding".',
   },
   review_binding_handle: {
     actor: "owner",

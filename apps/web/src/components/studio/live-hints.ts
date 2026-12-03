@@ -28,7 +28,7 @@ export type LiveHint = { type: "chat"; chatId: string } | { type: "thread"; root
 /**
  * The name a thread goes by in a hint and in a view: its root Post's id, with
  * anything a hint's id can't hold replaced (a generated entry's `history:…`).
- * The same as Pronto's `threadHintId` (`@pronto/coordination`), which this app
+ * The same as Zo Feed's `threadHintId` (`@zo-feed/coordination`), which this app
  * doesn't load, and iOS's `LiveHint.threadId`.
  */
 export function threadHintId(rootId: string): string {

@@ -1,6 +1,6 @@
 /**
  * What a channel's row says in Connections on web and iOS and in the hub of
- * Pronto for Mac (pronto-hub ticket 18), word for word.
+ * Zo Feed for Mac (pronto-hub ticket 18), word for word.
  * `apps/ios/scripts/generate-status-words.ts` writes every string here into
  * the shared Swift package (`ChannelCopy.swift` in ProntoKit), and `check:ios`
  * fails when the Swift copy drifts. `{tags}` and `{name}` are filled by
@@ -28,14 +28,14 @@ export const CHANNEL_COPY = {
   repliesWhenMentioned: "Replies when mentioned",
   alwaysOn: "Always on",
   notOn: "Not on yet",
-  download: "Download Pronto to turn this on",
-  /** The Owner already has a Mac with Pronto: the channel is turned on there. */
-  turnOnInMac: "Turn on in Pronto for Mac",
+  download: "Download Zo Feed to turn this on",
+  /** The Owner already has a Mac with Zo Feed: the channel is turned on there. */
+  turnOnInMac: "Turn on in Zo Feed for Mac",
   none: "No channels yet.",
-  closing: "Pronto for Mac runs these channels on your Mac.",
+  closing: "Zo Feed for Mac runs these channels on your Mac.",
 } as const;
 
-/** The arrow between Agents in the order they answer: "Pronto → Claude → This Mac". */
+/** The arrow between Agents in the order they answer: "Zo Feed → Claude → This Mac". */
 export const CHANNEL_ANSWER_ARROW = " → ";
 
 interface AnswerAgent {
@@ -99,7 +99,7 @@ export function channelAnswerLines(
   ];
 }
 
-/** A summary row's value as plain text: "Pronto → Claude → This Mac", or "Nobody answers yet". */
+/** A summary row's value as plain text: "Zo Feed → Claude → This Mac", or "Nobody answers yet". */
 export function channelAnswersText(line: Pick<ChannelAnswerLine, "answers">): string {
   return line.answers.length === 0 ? CHANNEL_COPY.nobodyAnswers : line.answers.join(CHANNEL_ANSWER_ARROW);
 }

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { spaceCategories, type CloudActor, type CloudAskableAgent } from "@pronto/contracts";
+import { spaceCategories, type CloudActor, type CloudAskableAgent } from "@zo-feed/contracts";
 import s from "../studio-app.module.css";
 
 const MENTION_TOKEN = /(^|[^A-Za-z0-9_@])@([A-Za-z0-9_]{0,40})$/u;

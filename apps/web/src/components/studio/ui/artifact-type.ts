@@ -1,4 +1,4 @@
-import type { CloudAttachment } from "@pronto/contracts";
+import type { CloudAttachment } from "@zo-feed/contracts";
 import type { Glyph } from "../icons";
 
 type ArtifactType = { icon: Glyph; label: string };

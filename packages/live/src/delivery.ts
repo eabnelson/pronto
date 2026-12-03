@@ -107,7 +107,7 @@ export interface LiveDeliveryAdapter {
   ) => Promise<LiveObject | null>;
   readonly authorize?: (request: Request, artifact: LiveArtifact) => Promise<boolean>;
   /**
-   * Trades the ticket Pronto put in a frame's URL for a grant the App document
+   * Trades the ticket Zo Feed put in a frame's URL for a grant the App document
    * keeps (ADR 0082). Undefined when the ticket is not valid for this App now.
    */
   readonly exchangeTicket?: (ticket: string, artifact: LiveArtifact) => Promise<string | undefined>;

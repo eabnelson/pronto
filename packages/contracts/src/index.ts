@@ -1,7 +1,7 @@
 export * from "./version";
 export * from "./post-authoring-guidance";
 export * from "./agent-mention-limits";
-export { APP_DESIGN_GUIDANCE } from "@pronto/live";
+export { APP_DESIGN_GUIDANCE } from "@zo-feed/live";
 export * from "./actions/index";
 export * from "./projections/index";
 export * from "./channel-attestation";

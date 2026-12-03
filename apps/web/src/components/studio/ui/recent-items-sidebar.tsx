@@ -1,6 +1,6 @@
 "use client";
 
-import { cloudActorDisplayName, type CloudActor } from "@pronto/contracts";
+import { cloudActorDisplayName, type CloudActor } from "@zo-feed/contracts";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../icons";

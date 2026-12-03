@@ -1,4 +1,4 @@
-// Single source of truth for every Pronto release/version constant.
+// Single source of truth for every Zo Feed release/version constant.
 // Derived manifests (plugin and marketplace manifests) are generated from
 // these values by apps/web/scripts/generate-release-artifacts.ts.
 
@@ -14,7 +14,7 @@ export const ACTION_CATALOG_VERSION = "2026-10-26.1";
 export const PLUGIN_VERSION = "0.6.8" as const;
 export const MARKETPLACE_VERSION = "1.0.9" as const;
 
-// Pronto for Mac: true once its first release has published the DMG that
+// Zo Feed for Mac: true once its first release has published the DMG that
 // https://pronto.ooo/download redirects to. Until then web and iOS Connections
 // show a note instead of the Download rows; `studio.overview.get`
 // reports it as `prontoMacAvailable`, so flipping it needs no iOS release.

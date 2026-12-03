@@ -1,6 +1,6 @@
 "use client";
-import type { CloudActor, CloudImageCandidate } from "@pronto/contracts";
-import { SPACE_LINK_LIMIT, spaceCategories } from "@pronto/contracts";
+import type { CloudActor, CloudImageCandidate } from "@zo-feed/contracts";
+import { SPACE_LINK_LIMIT, spaceCategories } from "@zo-feed/contracts";
 import { Dialog } from "./ui/dialog";
 import { IdentityFields } from "./ui/identity-fields";
 import { SelectMenu } from "./ui/select-menu";

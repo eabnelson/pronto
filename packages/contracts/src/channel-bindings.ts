@@ -5,7 +5,7 @@ import { channelCrossAccountFencingSchema } from "./channel-device-lifecycle";
 export const CHANNEL_ADMISSION_MAX_MESSAGE_BYTES = 32_000;
 export const CHANNEL_ADMISSION_MAX_PARTICIPANTS = 100;
 /**
- * The largest prompt Pronto accepts when a Channel Host hands a turn to
+ * The largest prompt Zo Feed accepts when a Channel Host hands a turn to
  * a mapped always-on Agent (`POST /api/channel/v1/events/:id/agents`,
  * operation `handoff`). The host keeps every handoff prompt within it.
  */

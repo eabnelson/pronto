@@ -1,4 +1,4 @@
-import type { CloudAvatarColor, CloudAvatarIcon } from "@pronto/contracts";
+import type { CloudAvatarColor, CloudAvatarIcon } from "@zo-feed/contracts";
 
 export const avatarIconLabels: Record<CloudAvatarIcon, string> = {
   square: "Space",

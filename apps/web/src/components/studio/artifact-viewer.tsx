@@ -1,10 +1,10 @@
 "use client";
 import { WidgetConversionReview } from "./ui/widget-conversion-review";
 import { NativeWidget } from "./ui/native-widget";
-import type { NativeWidgetSnapshot } from "@pronto/contracts";
-import { type MediaPresentation } from "@pronto/live";
+import type { NativeWidgetSnapshot } from "@zo-feed/contracts";
+import { type MediaPresentation } from "@zo-feed/live";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { CloudAttachment, CloudImageSources } from "@pronto/contracts";
+import type { CloudAttachment, CloudImageSources } from "@zo-feed/contracts";
 import { CloudImage } from "./ui/cloud-image";
 import { Markdown } from "./ui/markdown";
 import { IdentityBadge } from "./ui/identity-badge";
@@ -52,7 +52,7 @@ export function ArtifactViewer({
   onAccess?: ((access: AppAccess) => void) | undefined;
   /**
    * Inside another site, such as an agent host, Apps open as links: ADR 0018
-   * lets only Pronto's own pages run an App.
+   * lets only Zo Feed's own pages run an App.
    */
   appsAsLinks?: boolean;
   showFullSizeLink?: boolean;
@@ -151,7 +151,7 @@ function ArtifactBody({
             <small>{type.label}</small>
           </div>
         </div>
-        <p className={s.bio}>Apps run in Pronto. Open this one in a new window to use it.</p>
+        <p className={s.bio}>Apps run in Zo Feed. Open this one in a new window to use it.</p>
         <div className={s.dialogFooter}>
           {actions}
           <a className={`${s.button} ${s.primary}`} href={artifact.url} target="_blank" rel="noreferrer">
@@ -371,7 +371,7 @@ function HtmlFile({ artifact, name }: { artifact: CloudAttachment; name: string 
     <iframe
       className={s.appFrame}
       title={name}
-      // Scripts only, as an App's inline preview: no same origin (Pronto's cookies,
+      // Scripts only, as an App's inline preview: no same origin (Zo Feed's cookies,
       // storage and this window stay out of reach), no forms, popups or top navigation.
       sandbox="allow-scripts"
       srcDoc={sandboxedHtmlDocument(source)}

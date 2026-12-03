@@ -2,14 +2,14 @@ import { SignJWT, jwtVerify } from "jose";
 import { z } from "zod";
 
 /**
- * People's sockets on the live worker: what Pronto and the worker agree on.
+ * People's sockets on the live worker: what Zo Feed and the worker agree on.
  *
- * An open web or iOS app holds one hibernating WebSocket there. Pronto sends
+ * An open web or iOS app holds one hibernating WebSocket there. Zo Feed sends
  * it hints with no content ("this Chat changed"), and the app then reads
  * through its usual, authorized action. Push is a hint and pull is the truth
  * (ADR 0053), so a hint that is lost, late or repeated costs one read.
  *
- * The socket is opened with a short-lived token Pronto signs for a signed-in
+ * The socket is opened with a short-lived token Zo Feed signs for a signed-in
  * session. The worker verifies it by itself, so connecting and staying
  * connected reach no database.
  */
@@ -52,7 +52,7 @@ export type LiveHint = z.infer<typeof liveHintSchema>;
 /**
  * The name a thread goes by in a hint and in a view: its root Post's id, with
  * anything a hint's id can't hold replaced. Most ids pass unchanged; a
- * generated entry's (`history:…`) has a colon. Pronto and both apps name a
+ * generated entry's (`history:…`) has a colon. Zo Feed and both apps name a
  * thread the same way, so the hint finds the sockets viewing it. Two threads
  * that come out alike cost a viewer one extra read and tell nobody anything:
  * who hears of a thread is decided before it is named.
@@ -67,9 +67,9 @@ export const PEOPLE_SOCKET_VIEW_LIMIT = 8;
 export const PEOPLE_ANNOUNCEMENT_LIMIT = 40;
 
 /**
- * What Pronto sends the worker after a commit: each hint with the one person
+ * What Zo Feed sends the worker after a commit: each hint with the one person
  * it is for. `viewers` narrows it to that person's sockets viewing the hint's
- * subject. Pronto decides who may hear of a change; a socket's own frames can
+ * subject. Zo Feed decides who may hear of a change; a socket's own frames can
  * only narrow what it gets.
  */
 export const peopleAnnouncementSchema = z
@@ -122,14 +122,14 @@ export type PeopleTypingFrame = z.infer<typeof peopleTypingFrameSchema>;
 
 /**
  * One typing frame passed from the typist's object to one receiver's object
- * inside the worker, signed with the coordination secret like Pronto's own
+ * inside the worker, signed with the coordination secret like Zo Feed's own
  * requests (path `/people/typing`).
  */
 export const peopleTypingRelaySchema = z.object({ to: opaqueId, chatId, from: memberId }).strict();
 export type PeopleTypingRelay = z.infer<typeof peopleTypingRelaySchema>;
 
 /**
- * The worker asks Pronto who may see a person typing in a Chat, once per
+ * The worker asks Zo Feed who may see a person typing in a Chat, once per
  * Chat while that person's object is awake (`/api/coordination/chat-typing`,
  * signed). `chatId` is the Chat as the typist knows it.
  */
@@ -137,7 +137,7 @@ export const chatTypingLookupSchema = z.object({ environment: z.string(), princi
 export type ChatTypingLookup = z.infer<typeof chatTypingLookupSchema>;
 
 /**
- * Pronto's answer: the Chat's other people, each with the id they know the
+ * Zo Feed's answer: the Chat's other people, each with the id they know the
  * Chat by. Empty when the typist isn't a member of it, or it has nobody else
  * with an app (a Chat with an Agent).
  */

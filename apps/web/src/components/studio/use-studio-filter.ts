@@ -5,7 +5,7 @@ import {
   cloudStudioFilterValid,
   type CloudActor,
   type CloudStudioFilter,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 /** The address's Studio filter, `?studio=own` or `?studio=<Studio id>`; `space` is taken. */
 export const STUDIO_FILTER_PARAM = "studio";

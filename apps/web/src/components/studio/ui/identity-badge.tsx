@@ -5,7 +5,7 @@ import {
   isSingleEmoji,
   parseCloudIconAvatar,
   parseCloudTextAvatar,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { Icon, type Glyph } from "../icons";
 import { avatarColors } from "./avatar-options";
 import s from "../studio-app.module.css";

@@ -1,7 +1,7 @@
 "use client";
 import type { ReactNode } from "react";
 import { ProntoLogo } from "../../pronto/pronto-logo";
-import { cloudActorDisplayName, type CloudActor } from "@pronto/contracts";
+import { cloudActorDisplayName, type CloudActor } from "@zo-feed/contracts";
 import { testFlightUrl } from "@/src/shared/testflight";
 import { Icon, type Glyph } from "../icons";
 import { Avatar, Brand } from "./primitives";

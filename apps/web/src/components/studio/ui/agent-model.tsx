@@ -1,4 +1,4 @@
-import { cloudAgentAbout, cloudAgentModelLogo, type CloudAgentModel } from "@pronto/contracts";
+import { cloudAgentAbout, cloudAgentModelLogo, type CloudAgentModel } from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import s from "../studio-app.module.css";
 
@@ -6,7 +6,7 @@ const MAKERS = { claude: "Claude", openai: "OpenAI" } as const;
 
 /**
  * An agent's line after its @handle, where a person's shows nothing more
- * (ADR 0029): the model it runs, with its maker's mark when Pronto knows
+ * (ADR 0029): the model it runs, with its maker's mark when Zo Feed knows
  * it ("[Claude] Opus"), else what it's for, else nothing.
  */
 export function AgentModel({

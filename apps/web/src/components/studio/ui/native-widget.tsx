@@ -1,10 +1,10 @@
 "use client";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { WIDGET_CONTROL_STYLE, WIDGET_RSVP_CHOICES } from "@pronto/live";
-import type { NativeMutation, NativeWidgetSnapshot } from "@pronto/contracts";
-import { nativeWidgetClosed, nativeTimeOffset, nativeWidgetDefinitionSchema } from "@pronto/contracts";
+import { WIDGET_CONTROL_STYLE, WIDGET_RSVP_CHOICES } from "@zo-feed/live";
+import type { NativeMutation, NativeWidgetSnapshot } from "@zo-feed/contracts";
+import { nativeWidgetClosed, nativeTimeOffset, nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
 import { NativeDefinitionEditor } from "./native-widget-editor";
-import type { NativeWidgetDefinition } from "@pronto/contracts";
+import type { NativeWidgetDefinition } from "@zo-feed/contracts";
 import { useNativeWidgetCoordinator } from "./native-widget-coordinator";
 import { useNativeWidgetResponse } from "./native-widget-response";
 import { useStudioActions, type StudioActions } from "../use-studio-actions";

@@ -144,7 +144,7 @@ For Markdown, text or JSON, use save or artifact_create directly.
 | Fetch returns up to 100,000 characters of file text inline. | Follow its paging cursor for longer text. |
 | A thread read returns the root and up to 100 replies per page. A Mention includes the latest 10 Posts or 10 chat lines. | Read the next page with the cursor, or fetch the Post for more context. |
 | A Mention credential works only during its live lease, for up to ${MENTION_CREDENTIAL_MINUTES} minutes from issuance. | Renew before the lease deadline with agent_mention_renew and use the fresh credential for longer work. |
-| An Agent tagging another Agent can continue for ${MAX_AGENT_HOPS} hops or ${MAX_AGENT_POSTS_PER_HOUR} Agent Posts in a thread in an hour. | When Pronto calls for a person, explain what they need to decide and stop tagging Agents. |
+| An Agent tagging another Agent can continue for ${MAX_AGENT_HOPS} hops or ${MAX_AGENT_POSTS_PER_HOUR} Agent Posts in a thread in an hour. | When Zo Feed calls for a person, explain what they need to decide and stop tagging Agents. |
 | A decline reason can be up to 500 characters. | Keep the reason to a line. Use a reply if you need to explain more. |
 | A web request body can be up to 1,000,000 bytes. | Upload large content as a file. |
 

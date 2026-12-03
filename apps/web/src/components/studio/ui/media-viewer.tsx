@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import type { CloudAttachment } from "@pronto/contracts";
+import type { CloudAttachment } from "@zo-feed/contracts";
 import { Dialog } from "./dialog";
 import { CloudImage } from "./cloud-image";
 import { Icon } from "../icons";

@@ -1,4 +1,4 @@
-import type { CloudActor, CloudAttachment, CloudPost, CloudResolvedReference } from "@pronto/contracts";
+import type { CloudActor, CloudAttachment, CloudPost, CloudResolvedReference } from "@zo-feed/contracts";
 import media from "../../../../public/demo/pronto/media.json";
 import { LANDING_SPACES } from "../landing-spaces";
 import { SAVOR_RECIPES_URL, SAVOR_WEBSITE_URL } from "./savor";
@@ -6,7 +6,7 @@ import { person, christine, clara, john, dad, mom, dev, jules, priya, dot, muse,
 export { agent, agents, person, people, christine, clara, john, dad, mom, dev, jules, priya } from "./people";
 
 // Activity, membership and finances are invented. Savor assets/recipes, approved car photos and club branding are real sources.
-export const studioName = "Pronto";
+export const studioName = "Zo Feed";
 /** A made-up podcast episode, shared with the tracking a copied link carries. */
 export const DEMO_EPISODE_URL =
   "https://podcasts.example.test/episode/0a1B2c3D4e5F6g7H?si=o-6AbCdEfGhIjKlMnOpQ&utm_source=copy-link";

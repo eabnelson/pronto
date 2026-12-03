@@ -18,10 +18,10 @@ export function agentSetupLinkUrl(token: string, origin = PRONTO_ORIGIN): string
  */
 export function agentSetupInstructions(url: string): string {
   return [
-    "Set yourself up as my always-on Agent on Pronto.",
+    "Set yourself up as my always-on Agent on Zo Feed.",
     `Open this setup link, read the guide and follow it: ${url}`,
     "If you're already set up as my Agent and something isn't working, this fixes you: redeem the link, put the new credential in place of the old one, and keep your settings and saved cursor. Otherwise choose your name and a profile image if you can.",
-    "The link works once, within an hour. Keep the Agent credential you get private. If you can't stay connected, set up the Pronto plugin for me instead, as the guide explains.",
+    "The link works once, within an hour. Keep the Agent credential you get private. If you can't stay connected, set up the Zo Feed plugin for me instead, as the guide explains.",
   ].join("\n\n");
 }
 
@@ -36,7 +36,7 @@ export function agentConnectedThroughLabel(clientName: string): string {
  * this Agent, which replaces what connected before.
  */
 export function agentReconnectGuidance(agentName: string, clientName: string): string {
-  return `To connect again, reconnect Pronto in ${clientName}, choose “Connect as one of your Agents instead” and pick ${agentName}. Whatever connected before stops working.`;
+  return `To connect again, reconnect Zo Feed in ${clientName}, choose “Connect as one of your Agents instead” and pick ${agentName}. Whatever connected before stops working.`;
 }
 
 /** A setup link as `cloud.agent.setup` returns it: its address is shown only this once. */

@@ -29,7 +29,7 @@ const MODELS = [
   { id: "zo:anthropic/claude-sonnet-5-5", label: "Sonnet 5.5" },
 ];
 const INSTALL: readonly ZoSetupStep[] = ["check", "prepare", "deploy", "verify"];
-/** Where Continue to Zo goes in the demo, and the callback it names: Pronto's own pages. */
+/** Where Continue to Zo goes in the demo, and the callback it names: Zo Feed's own pages. */
 export const DEMO_SIGN_IN_URL = "/oauth/done?result=signed_in";
 const DEMO_REDIRECT_URI = "https://pronto.ooo/api/oauth/callback";
 
@@ -57,7 +57,7 @@ export function createDemoZoSetup(input: {
     return row;
   };
   const view = (row: Row): ZoSetupView => {
-    // Continue to Zo opens Pronto's own "Signed in to Zo" page in the demo: nothing reaches Zo, and the next read approves.
+    // Continue to Zo opens Zo Feed's own "Signed in to Zo" page in the demo: nothing reaches Zo, and the next read approves.
     if (row.signingIn)
       return {
         state: "signing_in",

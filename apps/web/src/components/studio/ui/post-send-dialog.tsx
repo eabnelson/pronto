@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { widgetSharePath, type CloudPost } from "@pronto/contracts";
+import { widgetSharePath, type CloudPost } from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import { Dialog } from "./dialog";
 import { IdentityBadge } from "./identity-badge";

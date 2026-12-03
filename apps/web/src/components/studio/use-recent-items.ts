@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { z } from "zod";
-import type { CloudActor } from "@pronto/contracts";
+import type { CloudActor } from "@zo-feed/contracts";
 
 const day = 24 * 60 * 60_000;
 const itemSchema = z.discriminatedUnion("kind", [

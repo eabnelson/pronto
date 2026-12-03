@@ -17,7 +17,7 @@ import {
   type CloudActor,
   type CloudAvatarColor,
   type CloudImageCandidate,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { Icon, type Glyph } from "../icons";
 import { IdentityBadge } from "./identity-badge";
 import { avatarColors, avatarIconLabels } from "./avatar-options";

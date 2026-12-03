@@ -1,6 +1,6 @@
 "use client";
 import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
-import type { NativeWidgetSnapshot } from "@pronto/contracts";
+import type { NativeWidgetSnapshot } from "@zo-feed/contracts";
 import { onPollWake, pollingPaused } from "../poll-activity";
 import { useStudioActions, type StudioActions } from "../use-studio-actions";
 import { subscribeToWidgetChanges } from "../widget-changes";

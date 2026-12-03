@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import { cloudAccountProfileMissing, type CloudAccountProfile, type CloudActor } from "@pronto/contracts";
+import { cloudAccountProfileMissing, type CloudAccountProfile, type CloudActor } from "@zo-feed/contracts";
 import { Dialog } from "./dialog";
 import { IdentityBadge } from "./identity-badge";
 import { acceptsPhoto, PHOTO_OPEN_ERROR, PHOTO_TYPE_ERROR, squarePhoto } from "./square-photo";

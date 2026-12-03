@@ -6,7 +6,7 @@ import {
   type OverviewDevice,
   type OverviewDeviceAction,
   type OverviewDeviceSetting,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 /**
  * The demo's Devices as the server would keep them (ADR 0065): the same
@@ -92,7 +92,7 @@ export function createDemoDevices(initial: readonly OverviewDevice[], now: () =>
     },
 
     /**
-     * Removes the Mac; a view-only machine stays. Returns the Agents Pronto ran there, for the caller to
+     * Removes the Mac; a view-only machine stays. Returns the Agents Zo Feed ran there, for the caller to
      * delete their Contacts; one that ran there by itself was never the Device's.
      */
     remove(hostId: unknown): readonly string[] {
@@ -107,7 +107,7 @@ export function createDemoDevices(initial: readonly OverviewDevice[], now: () =>
       if (!parsed.success) throw new Error("That setting can't be changed here.");
       if (device.management !== "managed")
         throw new Error(
-          "This Mac's Pronto is too old to take settings from here. Update Pronto on that Mac, then try again.",
+          "This Mac's Zo Feed is too old to take settings from here. Update Zo Feed on that Mac, then try again.",
         );
       const setting = parsed.data;
       const missing = () => new Error("This Device doesn't run that Channel or Agent.");

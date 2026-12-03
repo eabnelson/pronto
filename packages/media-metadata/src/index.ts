@@ -1,6 +1,6 @@
 /**
  * Removing the location, and other camera metadata, from photos and movies
- * without re-encoding them. One implementation for every place Pronto
+ * without re-encoding them. One implementation for every place Zo Feed
  * handles an upload: the web app before it sends a file, the Channel Host
  * before it imports an attachment, and the server when an upload completes.
  * No dependencies; works on bytes in browsers, Bun and Node.

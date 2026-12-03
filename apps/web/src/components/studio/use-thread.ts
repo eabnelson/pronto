@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ThreadPostEntry } from "@pronto/contracts";
+import type { ThreadPostEntry } from "@zo-feed/contracts";
 import { POLL_LIVE_MS, threadHintId, useLiveHints } from "./live-hints";
 import { pollBackoff, startPolling } from "./poll-activity";
 import { keepsContent } from "./read-failure";

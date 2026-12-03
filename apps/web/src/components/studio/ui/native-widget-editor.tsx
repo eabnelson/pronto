@@ -1,6 +1,6 @@
 "use client";
 import { Select } from "./select";
-import type { NativeWidgetDefinition } from "@pronto/contracts";
+import type { NativeWidgetDefinition } from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import { NativeEventTime } from "./native-event-time";
 import e from "./native-widget-editor.module.css";

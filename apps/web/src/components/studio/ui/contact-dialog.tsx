@@ -1,7 +1,7 @@
 "use client";
 import Image from "next/image";
 import { useEffect, useRef, useState } from "react";
-import { cloudAvatarImageUrl, type CloudActor, type PeopleGraph } from "@pronto/contracts";
+import { cloudAvatarImageUrl, type CloudActor, type PeopleGraph } from "@zo-feed/contracts";
 import { Dialog } from "./dialog";
 import { ToastStack } from "./notifications";
 import type { ToastItem } from "../notification-toasts";
@@ -180,10 +180,10 @@ export function ContactDialog({
   /** The prompt copied, and whether it reached the clipboard; shown until Done. */
   const [prompt, setPrompt] = useState<{ path: CopiedAgentSetupPathId; text: string; copied: boolean } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  /** Add contact → Agent → Zo: Pronto runs the install (ticket 06); the Agent's Contact once it made one. */
+  /** Add contact → Agent → Zo: Zo Feed runs the install (ticket 06); the Agent's Contact once it made one. */
   const [zo, setZo] = useState<{ contactId: string | null } | null>(null);
   const zoApi = agentActions?.zo;
-  /** Editing a Zo Agent: Repair and Remove when Pronto installed it. */
+  /** Editing a Zo Agent: Repair and Remove when Zo Feed installed it. */
   const [zoReads, setZoReads] = useState(0);
   const zoInstallation = useZoInstallationSection({
     api: zoApi,
@@ -296,7 +296,7 @@ export function ContactDialog({
    * approval); the apps that connect through OAuth (Muse, ChatGPT dots, Other)
    * make its pending connection, so their consent connects them as this Agent.
    * The agent chooses its own name, image and role when it sets up. Zo copies
-   * nothing: Pronto runs its install (Sign in to Zo).
+   * nothing: Zo Feed runs its install (Sign in to Zo).
    */
   const copyAgentInstructions = async () => {
     if (!agentPath || agentPath === "zo" || saving) return;
@@ -403,7 +403,7 @@ export function ContactDialog({
   );
   const chosenPath = AGENT_SETUP_PATHS.find((path) => path.id === agentPath);
   const offersMacDownload = agentPath === "claude-code" || agentPath === "codex";
-  // The Zo path runs Pronto's own install instead of copying a prompt.
+  // The Zo path runs Zo Feed's own install instead of copying a prompt.
   const runsZo = agentPath === "zo";
   return (
     <Dialog
@@ -615,7 +615,7 @@ export function ContactDialog({
               {runsZo ? (
                 <>
                   <p className={s.muted}>
-                    Sign in to Zo, pick one of your Zo agents and name it. Pronto connects it, and it says hello in your
+                    Sign in to Zo, pick one of your Zo agents and name it. Zo Feed connects it, and it says hello in your
                     Chat.
                   </p>
                   <div className={s.profileControls}>
@@ -633,7 +633,7 @@ export function ContactDialog({
                 </>
               ) : (
                 <>
-                  {/* Claude Code or Codex on a Mac: Pronto for Mac adds it in one click, so the download comes first (ADR 0065). */}
+                  {/* Claude Code or Codex on a Mac: Zo Feed for Mac adds it in one click, so the download comes first (ADR 0065). */}
                   {offersMacDownload && (
                     <>
                       <p className={s.muted}>{MAC_AGENT_DOWNLOAD.note}</p>
@@ -725,7 +725,7 @@ export function ContactDialog({
                 ? "This App can create Posts only in the Spaces you choose. Give the copied instructions to a coding agent working on your app."
                 : isAgent
                   ? "Adding this contact shares nothing. Choose its access in a space’s Permissions."
-                  : "Only you see what you add here. People you add by email or phone can sign in to Pronto after verifying their account. Saving a Contact does not share a Space; choose what they can see from a Space’s Permissions."}
+                  : "Only you see what you add here. People you add by email or phone can sign in to Zo Feed after verifying their account. Saving a Contact does not share a Space; choose what they can see from a Space’s Permissions."}
           </p>
           {person && agentAccount && agentActions?.setup && (
             <AgentAccount
@@ -747,7 +747,7 @@ export function ContactDialog({
               }
             />
           )}
-          {/* Where it runs: its model and access, when a Device Pronto manages runs it (ADR 0065). */}
+          {/* Where it runs: its model and access, when a Device Zo Feed manages runs it (ADR 0065). */}
           {person && agentAccount?.credential && agentActions?.device && (
             <ContactDeviceSettings actions={agentActions.device} agentId={agentAccount.id} />
           )}

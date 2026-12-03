@@ -34,7 +34,7 @@ import {
   type OverviewDevice,
   type OverviewDeviceAction,
   type OverviewDeviceSetting,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { Icon, type Glyph } from "../icons";
 import { pollBackoff, startPolling } from "../poll-activity";
 import { Menu } from "./menu";
@@ -110,7 +110,7 @@ function refusal(failure: unknown, fallback: string): string {
  * The Owner's Devices, kept fresh while the screen is open. `initial` is what
  * the overview already loaded; after that the lighter hosts view is read on
  * the app's polling rules. Every write goes to `channel.settings.update`, the
- * same record iOS and Pronto for Mac edit, and is followed by a read.
+ * same record iOS and Zo Feed for Mac edit, and is followed by a read.
  */
 export function useDevices(
   actions: Actions,
@@ -243,7 +243,7 @@ export function DevicesSection({
   onAgent,
 }: {
   api: DevicesApi;
-  /** Whether Pronto for Mac has a release to download yet. */
+  /** Whether Zo Feed for Mac has a release to download yet. */
   prontoMacAvailable: boolean;
   /** Opens the tag-and-Agents editor for one of this Studio's channels; null when it isn't in this Studio. */
   editChannel: (connectionId: string) => (() => void) | null;
@@ -389,7 +389,7 @@ function DeviceCard({
   const healthLines =
     device.healthCheck?.status === "done" ? deviceCheckLines(device.healthCheck.result, device, deviceChannelName) : [];
   const removing = flow.kind === "confirmingRemoval" || flow.kind === "removing" || flow.kind === "removeFailed";
-  // Only the Agents Pronto runs here are this Device's to stop, or to delete with it.
+  // Only the Agents Zo Feed runs here are this Device's to stop, or to delete with it.
   const ownAgents = device.agents.filter((agent) => deviceAgentManaged(device, agent));
   return (
     <article
@@ -618,7 +618,7 @@ function DeviceCard({
           const label = deviceAgentStatusLabel(agent);
           const facts = [
             deviceAgentRunsLine(agent),
-            // It runs on this Mac by itself: Pronto shows it and doesn't manage it.
+            // It runs on this Mac by itself: Zo Feed shows it and doesn't manage it.
             managed && !runs ? DEVICE_COPY.agentNotManaged : undefined,
           ].filter((fact): fact is string => fact !== undefined);
           const identity = (
@@ -1053,7 +1053,7 @@ export function DeviceAgentSettings({
 /**
  * The Agent's model and access on its Edit contact page, for an Agent a
  * managed Device runs: the same settings as in the Devices list. Renders
- * nothing for an Agent that runs somewhere Pronto doesn't manage.
+ * nothing for an Agent that runs somewhere Zo Feed doesn't manage.
  */
 export function ContactDeviceSettings({ actions, agentId }: { actions: Actions; agentId: string }) {
   const api = useDevices(actions, { enabled: true, initial: { kind: "loading" } });

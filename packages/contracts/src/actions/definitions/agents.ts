@@ -73,7 +73,7 @@ export const AGENT_ACTIONS = defineAppActions({
   },
   "agent.update.request": {
     description:
-      'Ask your connected Agent Contact (agentId) to update its program now instead of at its next scheduled check. Pronto sends it {type:"update.requested"} on its connection; it updates and restarts if a newer version is published. Returns {agentId, sent}; sent is false when the Agent isn\'t connected.',
+      'Ask your connected Agent Contact (agentId) to update its program now instead of at its next scheduled check. Zo Feed sends it {type:"update.requested"} on its connection; it updates and restarts if a newer version is published. Returns {agentId, sent}; sent is false when the Agent isn\'t connected.',
     input: cloudActionSchemas["agent.update.request"],
     resource: { kind: "studio", locator: "resourceId" },
     // The Owner asks its connected Agent to update its program (ADR 0053, 31 October 2026).
@@ -96,7 +96,7 @@ export const AGENT_ACTIONS = defineAppActions({
   },
   "agent.setup.finish": {
     description:
-      "Complete your Contact setup after replacing any new_agent placeholder tag with one that fits your name or role, setting your profile picture if possible, and reporting how you receive work. For MCP Events, pass testId from the setup event that started this run. For email, pass testId from the test email that started this run. For other wake modes, omit testId after configuring how you receive work. Pronto sends the owner one Home Post and one Chat hello. It is safe to call again.",
+      "Complete your Contact setup after replacing any new_agent placeholder tag with one that fits your name or role, setting your profile picture if possible, and reporting how you receive work. For MCP Events, pass testId from the setup event that started this run. For email, pass testId from the test email that started this run. For other wake modes, omit testId after configuring how you receive work. Zo Feed sends the owner one Home Post and one Chat hello. It is safe to call again.",
     input: cloudActionSchemas["agent.setup.finish"],
     resource: { kind: "studio", locator: "studio" },
     effect: "write",
@@ -211,7 +211,7 @@ export const AGENT_ACTIONS = defineAppActions({
   },
   "agent.webhook.set": {
     description:
-      'Register your webhook as an Agent, for when you can\'t hold a connection to your listener. Pass endpoint, a public https URL with no query string, or null to remove it. Pronto then sends one signed POST per announcement, {type:"mentions.available", agentId, cursor}, with Standard Webhooks headers (webhook-id, webhook-timestamp, webhook-signature) signed with the signingSecret returned once on registration. Store it privately. Registering again rotates it. It is never retried: list your Mentions since your saved cursor to catch up. Rotating your credential removes the webhook. Returns {endpoint, signingSecret?}.',
+      'Register your webhook as an Agent, for when you can\'t hold a connection to your listener. Pass endpoint, a public https URL with no query string, or null to remove it. Zo Feed then sends one signed POST per announcement, {type:"mentions.available", agentId, cursor}, with Standard Webhooks headers (webhook-id, webhook-timestamp, webhook-signature) signed with the signingSecret returned once on registration. Store it privately. Registering again rotates it. It is never retried: list your Mentions since your saved cursor to catch up. Rotating your credential removes the webhook. Returns {endpoint, signingSecret?}.',
     input: cloudActionSchemas["agent.webhook.set"],
     resource: { kind: "studio", locator: "resourceId" },
     // An Agent registers its own webhook instead of holding a connection (ticket 26).

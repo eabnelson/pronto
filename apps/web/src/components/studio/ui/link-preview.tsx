@@ -7,12 +7,12 @@ import { Icon } from "../icons";
 import { linkPreviewFallback, type LinkPreviewMetadata } from "../../../shared/link-preview";
 import { linksInText, shortLink, withoutPreviewedLinks } from "../../../shared/post-text";
 import s from "../studio-app.module.css";
-import type { CloudAttachment, CloudQuotedPost } from "@pronto/contracts";
+import type { CloudAttachment, CloudQuotedPost } from "@zo-feed/contracts";
 import { WidgetHost } from "./widget-host";
 export type LinkPreviewFixture = Omit<LinkPreviewMetadata, "url"> & {
   sharedPost?: CloudQuotedPost;
   widget?: CloudAttachment;
-  /** Set when the link opens something in Pronto the viewer can see. */
+  /** Set when the link opens something in Zo Feed the viewer can see. */
   artifact?: { id: string; kind: string; avatarUrl: string | null; icon: string | null };
 };
 export { linksInText, withoutPreviewedLinks };
@@ -26,7 +26,7 @@ type LinkPreviewProps = {
   title?: string;
   fixture?: LinkPreviewFixture | undefined;
   onOpen?: (() => void) | undefined;
-  /** Opens a Pronto item in place instead of in a new tab. */
+  /** Opens a Zo Feed item in place instead of in a new tab. */
   onArtifact?: ((artifact: { id: string; name: string }) => void) | undefined;
 };
 export function LinkPreview(props: LinkPreviewProps) {

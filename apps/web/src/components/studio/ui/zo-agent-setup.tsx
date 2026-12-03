@@ -110,7 +110,7 @@ export function flowFromView(view: ZoSetupView, current?: ZoSetupFlow): ZoSetupF
 /**
  * The Owner's own default agent, preselected while it isn't connected. Once it
  * is, nothing is: whichever agent happened to be listed next isn't a choice
- * Pronto should make for them.
+ * Zo Feed should make for them.
  */
 export function defaultPick(options: ZoSetupOptions): ZoPick | null {
   const agent = options.agents.find((item) => item.isDefault && !item.connected);
@@ -433,7 +433,7 @@ export function ZoAgentSetup({
       );
     },
     signInAgain: () => {
-      // Zo signed Pronto in as something that can't install: end that sign-in and start a new one.
+      // Zo signed Zo Feed in as something that can't install: end that sign-in and start a new one.
       const now = current.current;
       if (now.kind !== "picking" || busy) return;
       void run(async () => {
@@ -665,7 +665,7 @@ export function ZoSetupPanel({
                       className={s.input}
                       value={flow.pick.name}
                       maxLength={200}
-                      placeholder="Pronto helper"
+                      placeholder="Zo Feed helper"
                       onChange={(event) =>
                         actions.pick({
                           kind: "new",
@@ -747,7 +747,7 @@ export function ZoSetupPanel({
         <section className={s.field} aria-label="Name your Agent">
           <h3 className={s.sectionLabel}>Name your Agent</h3>
           <p className={s.muted}>
-            This is how {flow.pick.name || "your Zo agent"} shows in Pronto. People tag it and message it by this name.
+            This is how {flow.pick.name || "your Zo agent"} shows in Zo Feed. People tag it and message it by this name.
           </p>
           <div className={s.identityAvatar}>
             <IdentityBadge value={flow.photo} name={flow.name.trim() || "Zo"} seed={flow.setupId} size={72} round />
@@ -870,7 +870,7 @@ export function ZoSetupPanel({
         <section className={s.field} aria-label="Removed from Zo">
           <h3 className={s.sectionLabel}>{flow.setup.agent.name} was removed from Zo</h3>
           <p role="status">
-            Pronto removed everything it made in Zo and {flow.setup.agent.name}’s access stopped working. Its Contact
+            Zo Feed removed everything it made in Zo and {flow.setup.agent.name}’s access stopped working. Its Contact
             stays until you delete it.
           </p>
           <div className={s.dialogFooter}>
@@ -887,7 +887,7 @@ export function ZoSetupPanel({
 /**
  * The Zo section for an Agent's Edit contact, wherever it opens (Contacts or
  * the Agent's profile), as iOS's `AgentAccountSection` reads it: its
- * installation when Pronto installed it, read again after a Repair or Remove,
+ * installation when Zo Feed installed it, read again after a Repair or Remove,
  * else undefined, so the Agent's usual setup controls show instead.
  */
 export function useZoInstallationSection({
@@ -958,7 +958,7 @@ export function useZoInstallationSection({
 /**
  * A Zo Agent's installation on its Edit contact: how it stands, and Repair
  * and Remove, each through a fresh Zo sign-in. Nothing shows for an Agent
- * that wasn't installed from Pronto.
+ * that wasn't installed from Zo Feed.
  */
 export function ZoInstallationSection({
   api,
@@ -1027,7 +1027,7 @@ export function ZoInstallationSection({
         (confirming ? (
           <div role="group" aria-label="Remove from Zo">
             <p>
-              Remove {name} from Zo? Pronto removes everything it made there and {name} stops working. Its Contact
+              Remove {name} from Zo? Zo Feed removes everything it made there and {name} stops working. Its Contact
               stays.
             </p>
             <div className={s.profileControls}>
@@ -1055,7 +1055,7 @@ export function ZoInstallationSection({
         ))}
       {settled && (
         <p className={s.muted}>
-          Repair and removal each ask you to sign in to Zo again. Pronto keeps no Zo access between them.
+          Repair and removal each ask you to sign in to Zo again. Zo Feed keeps no Zo access between them.
         </p>
       )}
     </section>

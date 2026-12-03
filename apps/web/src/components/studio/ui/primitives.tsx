@@ -8,7 +8,7 @@ import {
   type CloudAgentModel,
   cloudAgentStatusLabel,
   cloudSharedSpaceLabel,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { IdentityBadge } from "./identity-badge";
 import { AgentHandleLine, AgentModel } from "./agent-model";
 import { VerificationBadge } from "./verification-badge";

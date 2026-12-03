@@ -1,4 +1,4 @@
-import { isRange, planCleaning, type ByteSource, type Part } from "@pronto/media-metadata";
+import { isRange, planCleaning, type ByteSource, type Part } from "@zo-feed/media-metadata";
 
 import { heicAsJpeg, isHeicFile } from "./heic-file";
 
@@ -18,7 +18,7 @@ function declaredJpeg(file: Pick<File, "name" | "type">): boolean {
 
 /**
  * The file as it should be uploaded, or kept in a private draft, with no GPS
- * location (see @pronto/media-metadata). HEIC photos become JPEG copies
+ * location (see @zo-feed/media-metadata). HEIC photos become JPEG copies
  * (see heicAsJpeg) and JPEGs lose all their metadata, or are refused with
  * photoMetadataError. Other photos and movies lose their location without
  * being re-encoded, built from slices of the original so a large one is

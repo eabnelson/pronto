@@ -16,7 +16,7 @@ import {
   type CloudMessageQuote,
   type CloudMessageReaction,
   type CloudResolvedReference,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import { Avatar, Button, IconButton, SearchField } from "./primitives";
 import { Dialog } from "./dialog";

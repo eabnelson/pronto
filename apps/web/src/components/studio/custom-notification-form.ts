@@ -8,7 +8,7 @@ import {
   type CustomNotificationApp,
   type CustomNotificationAudience,
   type CustomNotificationTrigger,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 type AppCondition = Extract<CustomNotificationTrigger, { kind: "app_condition" }>;
 export type AppOperator = AppCondition["operator"];

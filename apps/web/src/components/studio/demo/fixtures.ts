@@ -15,14 +15,14 @@ import {
   type CloudPost,
   type CloudFeedState,
   type PeopleGraph,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import {
   nativeWidgetDefinitionSchema,
   spaceCategories,
   type NativeWidgetSnapshot,
   type OverviewDevice,
   type PostBody,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 import * as stories from "./stories";
 import { tagsInText } from "../../../shared/post-text";
@@ -115,7 +115,7 @@ export const DEMO_CHANNELS: readonly {
 export const DEMO_DEVICE_ID = "demo-mac";
 /**
  * The demo Studio's Devices (ADR 0065, pronto-hub ticket 18): its one Mac,
- * running both demo channels, an Agent Pronto runs there with a setting in
+ * running both demo channels, an Agent Zo Feed runs there with a setting in
  * each apply status, and an Agent that runs on that Mac by itself (shown
  * there, view-only); and one view-only machine known only from what its Agent
  * reports. Web and iOS render Devices from these (pronto-hub ticket 11).
@@ -138,7 +138,7 @@ export function demoDevices(
       management: "managed",
       status: "active",
       prontoVersion: "0.1.18001",
-      // Its Owner signed in on it: removing it says Pronto is signed out there.
+      // Its Owner signed in on it: removing it says Zo Feed is signed out there.
       signInRecorded: true,
       presence: { connected: true, lastSeenAt: ago(1) },
       // An update is waiting for it: Update installs it there.
@@ -153,7 +153,7 @@ export function demoDevices(
           : {}),
       })),
       agents: [
-        // Pronto runs Dot here: its model is applied, and its access change failed, with Try again.
+        // Zo Feed runs Dot here: its model is applied, and its access change failed, with Try again.
         {
           id: agents.dot.id,
           name: agents.dot.name,

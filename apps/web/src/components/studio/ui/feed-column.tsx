@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, type ReactNode } from "react";
-import { groupFeedPosts, type ThreadPostEntry, type SpaceTopic } from "@pronto/contracts";
+import { groupFeedPosts, type ThreadPostEntry, type SpaceTopic } from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import { useStudioFeed, readStudioFeed } from "../use-studio-feed";
 import { useStudioClient } from "../studio-client";

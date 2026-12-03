@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { cloudChatId, type CloudActor, type CloudAttachment, type CloudResolvedReference } from "@pronto/contracts";
+import { cloudChatId, type CloudActor, type CloudAttachment, type CloudResolvedReference } from "@zo-feed/contracts";
 import { useChats } from "../use-chats";
 import type { StudioActions } from "../use-studio-actions";
 import { TextLinkPreviews } from "./link-preview";

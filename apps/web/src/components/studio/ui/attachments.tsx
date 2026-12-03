@@ -3,7 +3,7 @@ import { CloudImage } from "./cloud-image";
 import { NativeWidget } from "./native-widget";
 import { WidgetHost } from "./widget-host";
 import { InlineVideo } from "./inline-video";
-import type { CloudAttachment } from "@pronto/contracts";
+import type { CloudAttachment } from "@zo-feed/contracts";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { MediaViewer, isVisualMedia } from "./media-viewer";

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { widgetDataMutationSchema } from "@pronto/live";
+import { widgetDataMutationSchema } from "@zo-feed/live";
 
 const identifier = z
   .string()

@@ -1,5 +1,5 @@
 /**
- * Pronto's Apple Developer Team ID. Pronto.app's helper is signed with it and
+ * Zo Feed's Apple Developer Team ID. Zo Feed.app's helper is signed with it and
  * its own identifier (`ooo.pronto.app.host`), and macOS TCC keys the helper's
  * Full Disk Access and Automation grants on that identity, so
  * `pronto channels doctor` checks the helper against it.

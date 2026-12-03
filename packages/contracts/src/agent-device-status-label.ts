@@ -1,6 +1,6 @@
 /**
  * What a Device says about an Agent it runs, in the same words on web, iOS and
- * Pronto for Mac (ADR 0065). These are the states only the Device knows; while
+ * Zo Feed for Mac (ADR 0065). These are the states only the Device knows; while
  * the Agent is connected its status is `cloudAgentStatusLabel`, as everywhere
  * else. `apps/ios/scripts/generate-status-words.ts` writes them into the
  * shared Swift package (`AgentDeviceStatusLabel.swift` in ProntoKit), and

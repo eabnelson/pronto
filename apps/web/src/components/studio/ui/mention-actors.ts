@@ -1,6 +1,6 @@
 "use client";
 import { createContext } from "react";
-import { cloudTagStudioHint, type CloudActor, type CloudPost } from "@pronto/contracts";
+import { cloudTagStudioHint, type CloudActor, type CloudPost } from "@zo-feed/contracts";
 
 /** Contacts and Spaces this viewer knows, keyed by lowercased handle. */
 export const MentionActors = createContext<ReadonlyMap<string, CloudActor>>(new Map());

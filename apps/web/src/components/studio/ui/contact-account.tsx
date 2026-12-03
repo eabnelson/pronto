@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import type { PeopleGraph } from "@pronto/contracts";
+import type { PeopleGraph } from "@zo-feed/contracts";
 import { Dialog } from "./dialog";
 import { Button } from "./primitives";
 import { Icon } from "../icons";
@@ -156,7 +156,7 @@ export function LinkAccountButton({
     <>
       <div className={s.contactLinkRow}>
         <span className={s.muted}>
-          No Pronto account yet. Theirs links when they sign in with a phone number or email you have for them.
+          No Zo Feed account yet. Theirs links when they sign in with a phone number or email you have for them.
         </span>
         <Button
           onClick={() => {

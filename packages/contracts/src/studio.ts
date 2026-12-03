@@ -9,7 +9,7 @@ import {
 } from "./native-widgets";
 import { z } from "zod";
 import { draftDataSchema, draftFileSchema, draftKeySchema, draftSourceSchema } from "./drafts";
-import { widgetMigrationSchema, mediaShapeSchema, type MediaPresentation } from "@pronto/live";
+import { widgetMigrationSchema, mediaShapeSchema, type MediaPresentation } from "@zo-feed/live";
 import { spaceCategoriesSchema, spaceLinksSchema, type SpaceTopic } from "./space-topics";
 import { personPhotoSchema } from "./actions/schemas";
 import { tagInputSchema } from "./tags";
@@ -682,7 +682,7 @@ export const cloudActionSchemas = {
       explicitCompletion: z.literal(true).optional(),
     })
     .strict(),
-  /** Ask Pronto to prove the Agent can be woken by MCP Events or its own inbox. */
+  /** Ask Zo Feed to prove the Agent can be woken by MCP Events or its own inbox. */
   "agent.setup.test": z.object({ studioId: id, email: z.email().max(254).optional() }).strict(),
   "agent.setup.finish": z.object({ studioId: id, testId: z.uuid().optional() }).strict(),
   /** Cancel this owner's Agent Contact's pending setup link. */
@@ -1104,7 +1104,7 @@ export interface CloudAgentCredential {
   /** Present on hosted Contacts created with explicit setup completion. */
   setupCompleted?: boolean;
   /**
-   * How the Agent is woken (ADR 0059): what Pronto sees (a held listener,
+   * How the Agent is woken (ADR 0059): what Zo Feed sees (a held listener,
    * a live MCP Events subscription or a webhook), else what it said with
    * agent.runtime.set; null until either. Absent from older servers.
    */
@@ -1246,7 +1246,7 @@ function capitalize(word: string): string {
  * no inferred model when a runtime has not reported one.
  */
 export interface CloudAgentModel {
-  /** "anthropic" or "openai" for the models Pronto knows; others as reported, or null. */
+  /** "anthropic" or "openai" for the models Zo Feed knows; others as reported, or null. */
   provider: string | null;
   /** "Opus", "GPT-6 Astra": the model as people say it, else the raw id. */
   label: string;
@@ -1792,9 +1792,9 @@ export interface CloudStudioLink {
   label: string;
   status: "connected" | "attention_required";
 }
-/** The first post someone sees before any agent works in Pronto for them. */
+/** The first post someone sees before any agent works in Zo Feed for them. */
 export interface CloudAgentSetup {
-  /** Copied into any agent; it connects Pronto and helps name the Studio. */
+  /** Copied into any agent; it connects Zo Feed and helps name the Studio. */
   prompt: string;
   /** What a Studio holds and does, the same list on web and iOS. */
   capabilities: string[];

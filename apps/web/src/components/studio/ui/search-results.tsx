@@ -1,5 +1,5 @@
 "use client";
-import type { CloudActor, CloudResolvedReference, StudioMessageSearchResult } from "@pronto/contracts";
+import type { CloudActor, CloudResolvedReference, StudioMessageSearchResult } from "@zo-feed/contracts";
 import { ReferenceBadge, referenceKindLabel } from "./add-picker";
 import { CloudImage } from "./cloud-image";
 import { Avatar } from "./primitives";

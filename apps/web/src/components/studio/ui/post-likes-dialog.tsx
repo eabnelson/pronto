@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { postLikesPageSchema, type PostLikesPage } from "@pronto/contracts";
+import { postLikesPageSchema, type PostLikesPage } from "@zo-feed/contracts";
 import type { StudioActions } from "../use-studio-actions";
 import s from "../studio-app.module.css";
 import { Dialog } from "./dialog";

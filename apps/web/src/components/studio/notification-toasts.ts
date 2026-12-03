@@ -5,7 +5,7 @@ import {
   type ActivityNotificationTarget,
   type CloudActor,
   type CloudNotification,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 /** One visible toast: a notification, several combined, or a short confirmation. */
 export interface ToastItem {

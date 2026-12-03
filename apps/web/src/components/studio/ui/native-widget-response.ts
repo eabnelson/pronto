@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { nativeWidgetClosed, type NativeMutation, type NativeWidgetSnapshot } from "@pronto/contracts";
+import { nativeWidgetClosed, type NativeMutation, type NativeWidgetSnapshot } from "@zo-feed/contracts";
 import type { StudioActions } from "../use-studio-actions";
 
 type Intent = {

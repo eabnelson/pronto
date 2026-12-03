@@ -43,7 +43,7 @@ export interface StudioActionDefinition<TInput extends z.ZodType = z.ZodType, TO
   readonly audit: AuditSensitivity;
 }
 
-/** Agent products Pronto can name when one acts through MCP or the `pronto` command. */
+/** Agent products Zo Feed can name when one acts through MCP or the `pronto` command. */
 export const AGENT_CLIENTS = {
   "claude-code": "Claude Code",
   codex: "Codex",
@@ -100,7 +100,7 @@ export interface ActionExecutionContext {
   readonly agentKey?: string;
   /**
    * The Person decided an agent's request in their agent app's own
-   * confirmation prompt (MCP elicitation), not in Pronto (ADR 0022).
+   * confirmation prompt (MCP elicitation), not in Zo Feed (ADR 0022).
    * Recorded in the audit only; set only by the MCP adapter from an
    * elicitation answer on the request it asked.
    */

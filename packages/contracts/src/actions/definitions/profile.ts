@@ -86,7 +86,7 @@ export const PROFILE_ACTIONS = defineActions({
     role: "owner",
   },
   "profile.get": {
-    description: "Use Pronto to get an authorized profile resource.",
+    description: "Use Zo Feed to get an authorized profile resource.",
     input: profileInputSchema,
     output: profileOutputSchema,
     resource: { kind: "profile", locator: "profile" },
@@ -141,7 +141,7 @@ export const PROFILE_ACTIONS = defineActions({
     role: "owner",
   },
   "profile.preferences.update": {
-    description: "Use Pronto to update an authorized profile preferences resource.",
+    description: "Use Zo Feed to update an authorized profile preferences resource.",
     input: profilePreferencesInputSchema,
     resource: { kind: "profile", locator: "profile" },
     effect: "write",
@@ -164,7 +164,7 @@ export const PROFILE_ACTIONS = defineActions({
   },
   "profile.beta_invite.list": {
     description:
-      "List beta invite codes, use limits, usage, and expiration. Available only to the Pronto beta administrator.",
+      "List beta invite codes, use limits, usage, and expiration. Available only to the Zo Feed beta administrator.",
     input: betaInviteListInputSchema,
     resource: { kind: "profile", locator: "profile" },
     effect: "read",

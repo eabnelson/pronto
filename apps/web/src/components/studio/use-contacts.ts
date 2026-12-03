@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useMemo } from "react";
-import type { PeopleGraph } from "@pronto/contracts";
+import type { PeopleGraph } from "@zo-feed/contracts";
 import type { ChatContact } from "./ui/messaging";
 import type { ContactActions, ContactIdentifier } from "./ui/contact-dialog";
 import type { AgentContactActions } from "./ui/agent-contact-fields";

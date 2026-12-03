@@ -14,7 +14,7 @@ import { defineActions } from "./define";
 /** A Studio: orientation, overview, settings and its agent's instructions. */
 export const STUDIO_ACTIONS = defineActions({
   "studio.list_accessible": {
-    description: "Use Pronto to list accessible an authorized studio resource.",
+    description: "Use Zo Feed to list accessible an authorized studio resource.",
     input: profileInputSchema,
     resource: { kind: "studio", locator: "profile" },
     effect: "read",
@@ -36,7 +36,7 @@ export const STUDIO_ACTIONS = defineActions({
     role: "viewer",
   },
   "studio.orientation.get": {
-    description: "Use Pronto to get an authorized studio orientation resource.",
+    description: "Use Zo Feed to get an authorized studio orientation resource.",
     input: studioInputSchema,
     resource: { kind: "studio", locator: "studio" },
     effect: "read",
@@ -47,7 +47,7 @@ export const STUDIO_ACTIONS = defineActions({
   },
   "studio.overview.get": {
     description:
-      "Use Pronto to read the owner-only Studio overview aggregate: summary counts, recent activity, people, standalone Spaces with Artifacts, effective access, channels, and connections. To show the owner the activity feed in a browser, send them the /home URL on their Pronto domain.",
+      "Use Zo Feed to read the owner-only Studio overview aggregate: summary counts, recent activity, people, standalone Spaces with Artifacts, effective access, channels, and connections. To show the owner the activity feed in a browser, send them the /home URL on their Zo Feed domain.",
     input: studioInputSchema,
     output: studioOverviewOutputSchema,
     resource: { kind: "studio", locator: "studio" },
@@ -81,7 +81,7 @@ export const STUDIO_ACTIONS = defineActions({
     role: "viewer",
   },
   "studio.create": {
-    description: "Use Pronto to create an authorized studio resource.",
+    description: "Use Zo Feed to create an authorized studio resource.",
     input: studioCreateInputSchema,
     resource: { kind: "studio", locator: "profile" },
     effect: "write",

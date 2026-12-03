@@ -1,5 +1,5 @@
 /**
- * The Pronto icon set: Hugeicons, by glyph name. The web's `Icon` and the
+ * The Zo Feed icon set: Hugeicons, by glyph name. The web's `Icon` and the
  * iOS app's generated asset catalog (apps/ios/scripts/generate-glyphs.ts) both
  * read this map, so a glyph looks the same on every surface.
  *

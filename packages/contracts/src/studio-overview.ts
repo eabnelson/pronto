@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { hostPresenceObservationSchema, type HostPresenceObservation } from "@pronto/coordination";
+import { hostPresenceObservationSchema, type HostPresenceObservation } from "@zo-feed/coordination";
 
 import {
   CHANNEL_HOST_LIFECYCLE_STATES,
@@ -237,7 +237,7 @@ export interface OverviewDeviceAction {
   readonly result?: DeviceActionResult | undefined;
 }
 
-/** How a Device's Pronto compares with the newest published release (pronto-hub ticket 13). */
+/** How a Device's Zo Feed compares with the newest published release (pronto-hub ticket 13). */
 export interface OverviewDeviceRelease {
   readonly latestVersion: string;
   /** Whether it runs the newest release. False: an update is waiting for it. */
@@ -247,9 +247,9 @@ export interface OverviewDeviceRelease {
 }
 
 /**
- * A machine signed in to Pronto that runs Channels or Agents (ADR 0065). A
+ * A machine signed in to Zo Feed that runs Channels or Agents (ADR 0065). A
  * Channel Host is a Device that runs Channels; `hostId` is its Host Identity.
- * A machine without Pronto for Mac appears from what its Agent reports, with
+ * A machine without Zo Feed for Mac appears from what its Agent reports, with
  * no Host Identity: it is shown, never managed, and takes no settings.
  */
 
@@ -259,17 +259,17 @@ export interface OverviewDevice {
   /** The Host Identity; null for a view-only Device. */
   readonly hostId: string | null;
   readonly name: string;
-  /** `mac`: runs Pronto for Mac. `machine`: known only from what its Agents report. */
+  /** `mac`: runs Zo Feed for Mac. `machine`: known only from what its Agents report. */
   readonly kind: "mac" | "machine";
   /**
    * `managed`: its helper applies settings. `view_only`: it takes none, either
-   * because it has no Pronto for Mac or because its Pronto is from before
+   * because it has no Zo Feed for Mac or because its Zo Feed is from before
    * Devices (update it to manage it).
    */
   readonly management: "managed" | "view_only";
   /** `disabled`: every channel on it is retired. Null for a view-only Device. */
   readonly status: "active" | "disabled" | null;
-  /** The Pronto for Mac version it last reported. */
+  /** The Zo Feed for Mac version it last reported. */
   readonly prontoVersion: string | null;
   /**
    * Whether a sign-in that still works is recorded on this machine (ADR 0084).
@@ -282,7 +282,7 @@ export interface OverviewDevice {
   /** The Owner asked it to install its waiting update now. */
   readonly update?: OverviewDeviceSetting<true> | undefined;
   /**
-   * How its Pronto compares with the newest published release (pronto-hub
+   * How its Zo Feed compares with the newest published release (pronto-hub
    * ticket 13). Absent when the server doesn't know the newest release, or
    * this Device's version isn't one a release is published as: then the
    * version is shown without a claim.
@@ -305,9 +305,9 @@ export interface OverviewDevice {
     readonly name: string;
     readonly studioId: string;
     /**
-     * `managed`: Pronto runs it on this Device, which takes its settings.
+     * `managed`: Zo Feed runs it on this Device, which takes its settings.
      * `view_only`: it runs on this machine by itself and only says so (it was
-     * never added in Pronto for Mac), so it is shown and takes no settings.
+     * never added in Zo Feed for Mac), so it is shown and takes no settings.
      * Absent from older servers, where every Agent follows its Device.
      */
     readonly management?: "managed" | "view_only" | undefined;
@@ -365,7 +365,7 @@ export interface StudioOwnerOverview {
   /** Browser-composed view identity; absent on the action wire payload. */
   readonly signedIn: { readonly email: string; readonly role: "Owner" };
   readonly sections: OverviewSections;
-  /** Whether Pronto for Mac has a release to download (`PRONTO_MAC_AVAILABLE`); absent from older servers. */
+  /** Whether Zo Feed for Mac has a release to download (`PRONTO_MAC_AVAILABLE`); absent from older servers. */
   readonly prontoMacAvailable?: boolean | undefined;
   readonly summary?: OverviewSummary | undefined;
   readonly activity?: OverviewActivity | undefined;

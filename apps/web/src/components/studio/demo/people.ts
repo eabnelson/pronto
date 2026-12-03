@@ -1,4 +1,4 @@
-import type { CloudActor } from "@pronto/contracts";
+import type { CloudActor } from "@zo-feed/contracts";
 import portraits from "../../../../public/demo/pronto/portraits.json";
 import agentLogos from "../../../../public/demo/agents/logos.json";
 

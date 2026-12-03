@@ -1,6 +1,6 @@
 "use client";
 import { Select } from "./select";
-import { nativeLocalTime, nativeTimeCandidates, nativeTimeOffset } from "@pronto/contracts";
+import { nativeLocalTime, nativeTimeCandidates, nativeTimeOffset } from "@zo-feed/contracts";
 
 export function NativeEventTime({
   label,

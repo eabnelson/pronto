@@ -1,5 +1,5 @@
 "use client";
-import { TAG_RULE, type CloudActor, type CloudImageCandidate } from "@pronto/contracts";
+import { TAG_RULE, type CloudActor, type CloudImageCandidate } from "@zo-feed/contracts";
 import { AppearancePicker } from "./appearance-picker";
 import s from "../studio-app.module.css";
 /** A tag field's limits: 1 to 40 letters, numbers or underscores, with or without the `@`. */

@@ -1,5 +1,5 @@
 "use client";
-import type { PostPart } from "@pronto/contracts";
+import type { PostPart } from "@zo-feed/contracts";
 import { NativeDefinitionEditor } from "./native-widget-editor";
 import s from "../studio-app.module.css";
 export function pendingFileId(file: File) {

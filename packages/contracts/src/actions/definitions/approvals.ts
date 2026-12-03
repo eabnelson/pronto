@@ -4,7 +4,7 @@ import { defineActions } from "./define";
 /** Approvals: a person's decisions on their agents' requests (ADR 0022). */
 export const APPROVAL_ACTIONS = defineActions({
   "approval.read": {
-    description: "Use Pronto to read an authorized approval resource.",
+    description: "Use Zo Feed to read an authorized approval resource.",
     input: approvalReadInputSchema,
     resource: { kind: "approval", locator: "studio" },
     effect: "read",
@@ -17,7 +17,7 @@ export const APPROVAL_ACTIONS = defineActions({
   },
   "approval.decide": {
     description:
-      "The Person allows or declines one of their agent's pending requests from their own Pronto app. Never available to an agent.",
+      "The Person allows or declines one of their agent's pending requests from their own Zo Feed app. Never available to an agent.",
     input: approvalDecideInputSchema,
     resource: { kind: "approval", locator: "studio" },
     effect: "write",

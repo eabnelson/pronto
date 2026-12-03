@@ -52,7 +52,7 @@ function approvalRequestPredicate(actionId: string, summary: Readonly<Record<str
       return `permanently merge ${person} into ${target}`;
     case "person.link": {
       const account = text("account");
-      return `link ${person} to ${account === undefined ? "a Pronto account" : `the Pronto account ${account}`} and give it ${person === "someone" ? "their" : `${person}'s`} access`;
+      return `link ${person} to ${account === undefined ? "a Zo Feed account" : `the Zo Feed account ${account}`} and give it ${person === "someone" ? "their" : `${person}'s`} access`;
     }
     case "person.archive":
       return `permanently archive ${person} and remove their access`;

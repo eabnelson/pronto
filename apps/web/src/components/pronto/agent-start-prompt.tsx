@@ -34,7 +34,7 @@ const DETAILS_LINES = [
   "Choose who can view or make changes",
   "Instantly host apps you make",
   "Safely connect channels like iMessage (more soon)",
-  "Learn more by asking your agent what Pronto can do",
+  "Learn more by asking your agent what Zo Feed can do",
 ] as const;
 
 const COPIED_STATE_DURATION_MS = 1_800;
@@ -151,19 +151,19 @@ export function AgentStartPromptView({
           &ldquo;{PRONTO_GET_STARTED_PROMPT}&rdquo;
           <CopyButton
             copied={copyState === "copied"}
-            label="Copy Pronto setup instructions"
+            label="Copy Zo Feed setup instructions"
             onClick={() => onCopy?.()}
           />
         </p>
         <span className="sr-only" aria-live="polite">
-          {copyState === "copied" ? "Pronto setup instructions copied" : ""}
+          {copyState === "copied" ? "Zo Feed setup instructions copied" : ""}
         </span>
       </div>
       <div className="row-start-4 flex items-end justify-between">
         {!isStart ? (
           <PromptCornerButton
-            ariaLabel="Pronto, back to the start"
-            lines={["Pronto"]}
+            ariaLabel="Zo Feed, back to the start"
+            lines={["Zo Feed"]}
             onClick={() => onChangeView?.("start")}
             side={view === "details" ? "right" : "left"}
           />

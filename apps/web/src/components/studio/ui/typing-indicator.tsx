@@ -1,4 +1,4 @@
-import type { CloudChat, CloudChatHistory } from "@pronto/contracts";
+import type { CloudChat, CloudChatHistory } from "@zo-feed/contracts";
 
 import s from "./typing-indicator.module.css";
 

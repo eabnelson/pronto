@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import type { NativeWidgetDefinition } from "@pronto/contracts";
+import type { NativeWidgetDefinition } from "@zo-feed/contracts";
 import { useStudioActions } from "../use-studio-actions";
 import { Dialog } from "./dialog";
 import s from "../studio-app.module.css";
@@ -66,7 +66,7 @@ export function WidgetConversionReview({ artifactId, studioId }: { artifactId: s
               </p>
               <p>
                 This reviewed conversion keeps the Widget’s identity, saved responses and existing links. Its controls
-                use Pronto’s native design.
+                use Zo Feed’s native design.
               </p>
               {plan.status === "prepared" && (
                 <button className={`${s.button} ${s.primary}`} onClick={() => void apply("apply")}>

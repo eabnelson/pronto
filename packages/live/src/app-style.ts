@@ -1,5 +1,5 @@
 /**
- * The Pronto base style for Apps, taken from the cloud's semantic tokens
+ * The Zo Feed base style for Apps, taken from the cloud's semantic tokens
  * (apps/web/src/components/studio/ui/tokens.module.css). Every rule
  * uses :where() so it has zero specificity and any App CSS overrides it.
  */

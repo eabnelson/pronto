@@ -1,11 +1,11 @@
 import { z } from "zod";
 
 /**
- * Devices (ADR 0065): a machine signed in to Pronto that runs Channels or
+ * Devices (ADR 0065): a machine signed in to Zo Feed that runs Channels or
  * Agents. The Owner's settings for it are stored on the server; the Device
  * applies them and reports the revision it applied, or why it couldn't.
  *
- * Shared by the server, the helper in Pronto for Mac (`pronto device sync`)
+ * Shared by the server, the helper in Zo Feed for Mac (`pronto device sync`)
  * and the clients that show Devices.
  */
 
@@ -100,7 +100,7 @@ export const DEVICE_UPDATE_PROTOCOL = 3 as const;
 /**
  * The first protocol whose Mac holds `access: "full"` for its Owner to confirm
  * there (ADR 0073). An older one would apply it the moment it arrived, so the
- * server refuses to store that raise for it: its Owner updates Pronto on that
+ * server refuses to store that raise for it: its Owner updates Zo Feed on that
  * Mac, or turns full access on at the Mac itself. Lowering to `contained` is
  * stored for any protocol.
  */
@@ -340,7 +340,7 @@ export const SIGN_IN_ENDED_REASON = "sign_in_ended" as const;
 export const DEVICE_SETTINGS_ANNOUNCEMENT = "device.settings" as const;
 
 /**
- * Releases of Pronto for Mac (pronto-hub ticket 13). A release is published
+ * Releases of Zo Feed for Mac (pronto-hub ticket 13). A release is published
  * as a version (`0.1.512`); whether a Device is current is that version
  * compared with the newest one published.
  *
@@ -362,7 +362,7 @@ export interface ProntoReleaseOwnerNeed {
   readonly reason: ProntoReleaseOwnerReason;
 }
 
-/** The newest published Pronto for Mac, as the appcast names it. */
+/** The newest published Zo Feed for Mac, as the appcast names it. */
 export interface ProntoMacRelease {
   readonly version: string;
   readonly needsOwner: readonly ProntoReleaseOwnerNeed[];
@@ -430,9 +430,9 @@ export function prontoReleaseOwnerNeed(
  * setting has. The old version keeps running in each case.
  */
 export const DEVICE_UPDATE_FAILURES = [
-  /** The release needs the Owner at the Mac; it is installed from Pronto on that Mac. */
+  /** The release needs the Owner at the Mac; it is installed from Zo Feed on that Mac. */
   "update_needs_owner",
-  /** Pronto for Mac isn't open on it, and only the app installs an update. */
+  /** Zo Feed for Mac isn't open on it, and only the app installs an update. */
   "update_app_not_running",
   /** A setup is open on the Mac; installing would end it. */
   "update_setup_open",

@@ -1,5 +1,5 @@
 "use client";
-import type { CloudActor, CloudAttachment, CloudChat, CloudResolvedReference } from "@pronto/contracts";
+import type { CloudActor, CloudAttachment, CloudChat, CloudResolvedReference } from "@zo-feed/contracts";
 import { Messaging, type ChatContact } from "./ui/messaging";
 import type { PickerTabId } from "./ui/add-picker";
 import { ReferenceChips } from "./reference-chips";

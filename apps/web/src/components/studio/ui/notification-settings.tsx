@@ -11,7 +11,7 @@ import {
   type CustomNotificationAudience,
   type CustomNotificationTrigger,
   type NotificationRecoveryPolicy,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 import {
   APP_OPERATORS,

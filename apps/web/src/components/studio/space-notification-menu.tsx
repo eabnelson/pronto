@@ -1,5 +1,5 @@
 "use client";
-import type { SpaceNotificationLevel } from "@pronto/contracts";
+import type { SpaceNotificationLevel } from "@zo-feed/contracts";
 import { Icon } from "./icons";
 import { Menu } from "./ui/menu";
 import s from "./studio-app.module.css";

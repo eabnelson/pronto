@@ -1,5 +1,5 @@
 "use client";
-import type { CloudResolvedReference } from "@pronto/contracts";
+import type { CloudResolvedReference } from "@zo-feed/contracts";
 import { ReferenceBadge } from "./ui/add-picker";
 import s from "./studio-app.module.css";
 

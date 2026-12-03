@@ -1,12 +1,12 @@
 "use client";
 import { useState } from "react";
-import type { CloudActor } from "@pronto/contracts";
+import type { CloudActor } from "@zo-feed/contracts";
 import {
   cloudActorDisplayName,
   cloudConversationLabel,
   cloudSharedSpaceLabel,
   spaceCategories,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { Avatar, Tabs, profileAudienceLine } from "./primitives";
 import s from "../studio-app.module.css";
 

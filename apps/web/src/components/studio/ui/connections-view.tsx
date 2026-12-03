@@ -20,7 +20,7 @@ import {
   type CloudStudioLink,
   type OverviewChannel,
   type StudioOwnerOverview,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { DevicesSection, useDevices, type DeviceChannelBinding, type DevicesLoad } from "./devices-section";
 import { Icon, type Glyph } from "../icons";
 import { Button } from "./controls";
@@ -35,20 +35,20 @@ const small = `${s.button} ${s.smallButton}`;
 
 type Actions = (actionId: string, input?: Record<string, unknown>) => Promise<unknown>;
 
-/** The channels Pronto for Mac turns on. Until one is on, its row says to download Pronto. */
+/** The channels Zo Feed for Mac turns on. Until one is on, its row says to download Zo Feed. */
 const PRONTO_CHANNELS = ["imessage", "whatsapp", "slack"] as const;
 /** What the Owner reads once a channel is on; iOS's `ConnectionsView` says the same. */
 export const PRONTO_CHANNELS_ON_COPY = CHANNEL_COPY.closing;
 /** Shown instead of the Download rows when the overview doesn't report a release (`prontoMacAvailable`). iOS says the same. */
 export const PRONTO_CHANNELS_UNRELEASED_COPY =
-  "Pronto for Mac turns on iMessage, WhatsApp and Slack on a Mac signed in to Messages. Its download shows here once it’s available.";
+  "Zo Feed for Mac turns on iMessage, WhatsApp and Slack on a Mac signed in to Messages. Its download shows here once it’s available.";
 
 /** Each part is null when the overview could not load it, so the Studio-wide list stays shown. */
 type OwnerDetails = {
   channels: StudioOwnerOverview["channels"] | null;
   /** The owner's Devices as the overview loaded them (ADR 0065). */
   devices: DevicesLoad;
-  /** Whether Pronto for Mac has a release to download yet. */
+  /** Whether Zo Feed for Mac has a release to download yet. */
   prontoMacAvailable: boolean;
 };
 
@@ -139,7 +139,7 @@ export function ConnectionsView({
     (actor) => actor.kind === "agent" && actor.credential != null && !actor.archived,
   );
   const agents = routable.map(({ id, name }) => ({ id, name }));
-  // A channel with no tag or Agents yet starts on the default Agent, as Pronto for Mac starts a new one.
+  // A channel with no tag or Agents yet starts on the default Agent, as Zo Feed for Mac starts a new one.
   const fallback = channelDefaultAgent(
     routable.map(({ id, handle }) => ({ id, tag: handle || null, routable: true })),
     (details?.channels ?? []).flatMap(({ agentRoute }) => (agentRoute ? [agentRoute] : [])),
@@ -286,7 +286,7 @@ export function ConnectionsView({
             <LinkRow key={channel.provider} link={channel} />
           ),
         )}
-        {/* Only the Owner can turn a channel on, from Pronto for Mac once it has a release. */}
+        {/* Only the Owner can turn a channel on, from Zo Feed for Mac once it has a release. */}
         {offered.length > 0 && (
           <div className={s.channelOffers} role="group" aria-label={CHANNEL_COPY.notOn}>
             {offered.map((provider) => (
@@ -381,7 +381,7 @@ const glyphs: Record<string, Glyph> = { imessage: "imessage", whatsapp: "whatsap
 
 /**
  * A channel that isn't on yet, as one compact row after the ones that are on (web and iOS show the same
- * row). Pronto for Mac turns it on: the Owner downloads it, or already has it on a Mac.
+ * row). Zo Feed for Mac turns it on: the Owner downloads it, or already has it on a Mac.
  */
 function DownloadRow({ provider, hasMac }: { provider: (typeof PRONTO_CHANNELS)[number]; hasMac: boolean }) {
   return (
@@ -544,7 +544,7 @@ function aliasRoutes(channel: Pick<OverviewChannel, "triggerAliases">, route: Ag
 
 /**
  * The Owner picks a channel's tag and maps it to their always-on Agents
- * (ticket 23), as Pronto for Mac does: the first answers and each next one
+ * (ticket 23), as Zo Feed for Mac does: the first answers and each next one
  * takes over only if the one before it fails. The Channel Host's own
  * runtimes answer last when it has any (ADR 0068). A channel with no tag or Agents yet starts
  * on the default Agent and its tag.
@@ -564,7 +564,7 @@ function AgentRouteEditor({
   onSave: (draft: ChannelDraft) => Promise<void>;
   onCancel: () => void;
 }) {
-  // Only a channel with no tag yet starts on the default Agent, as Pronto for Mac starts a new one; one that
+  // Only a channel with no tag yet starts on the default Agent, as Zo Feed for Mac starts a new one; one that
   // answers on this Mac keeps doing so when its tag is renamed.
   const start = channel.handle === null && route.tagged.length === 0 ? suggested : null;
   const [tagText, setTagText] = useState(channel.handle ?? suggested?.tag ?? "");

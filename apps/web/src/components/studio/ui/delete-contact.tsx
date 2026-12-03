@@ -26,7 +26,7 @@ export const DELETE_CONTACT_COPY = {
     `${name} leaves your Contacts and loses access to your Spaces. Its Posts stay. This can’t be undone.`,
   yourAgent: (name: string) => `${name} stops working and leaves your Contacts. Its Posts stay. This can’t be undone.`,
   zo: (name: string) =>
-    `Pronto removes ${name} from Zo first, then deletes its Contact. You sign in to Zo, as for a removal. Its Posts stay.`,
+    `Zo Feed removes ${name} from Zo first, then deletes its Contact. You sign in to Zo, as for a removal. Its Posts stay.`,
   zoBusy: (name: string) => `Setup is still running in Zo. Delete ${name} once it finishes.`,
   removeAndDelete: "Remove from Zo and delete",
   checkFailed: "Couldn’t check Zo. Try again.",
@@ -48,7 +48,7 @@ type Step =
 /**
  * Delete contact on Edit contact (`person.archive`): the Contact leaves the
  * Owner's Contacts and loses its access; Posts stay. The Owner's own Zo Agent
- * that Pronto installed is removed from Zo first, through the same sign-in as
+ * that Zo Feed installed is removed from Zo first, through the same sign-in as
  * Remove from Zo, and its Contact is deleted once that's done.
  *
  * `button` goes in the dialog's footer; while `view` isn't null, the dialog

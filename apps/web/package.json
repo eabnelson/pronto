@@ -1,5 +1,5 @@
 {
-  "name": "@pronto/web",
+  "name": "@zo-feed/web",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -11,10 +11,10 @@
   "dependencies": {
     "@hugeicons/core-free-icons": "4.3.3",
     "@hugeicons/react": "1.1.9",
-    "@pronto/contracts": "workspace:*",
-    "@pronto/coordination": "workspace:*",
-    "@pronto/live": "workspace:*",
-    "@pronto/media-metadata": "workspace:*",
+    "@zo-feed/contracts": "workspace:*",
+    "@zo-feed/coordination": "workspace:*",
+    "@zo-feed/live": "workspace:*",
+    "@zo-feed/media-metadata": "workspace:*",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "jose": "6.2.17",

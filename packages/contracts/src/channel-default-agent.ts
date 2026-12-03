@@ -12,7 +12,7 @@ export interface ChannelAgentCandidate {
 /**
  * The Agent a channel being turned on starts with, and its tag as the
  * channel's tag: the default Agent. There is no default Agent on the server.
- * Pronto for Mac turns channels on (through `pronto agents list`, which
+ * Zo Feed for Mac turns channels on (through `pronto agents list`, which
  * reports it as `channelDefault`); web and iOS Connections start a channel
  * that has no tag or Agents yet from the same rule:
  *
@@ -49,7 +49,7 @@ export function channelDefaultAgent(
 /** Why a typed tag can't be a channel's tag. */
 export type ChannelTagProblem = "empty" | "invalid";
 
-/** What Pronto for Mac, web and iOS say about a tag they can't use (`RouteTag` in Swift). */
+/** What Zo Feed for Mac, web and iOS say about a tag they can't use (`RouteTag` in Swift). */
 export const CHANNEL_TAG_PROBLEM_MESSAGES: Readonly<Record<ChannelTagProblem, string>> = {
   empty: "Enter a tag, like @dot.",
   invalid: "A tag starts with a letter or number, then up to 31 letters, numbers, dots, dashes or underscores.",
@@ -71,7 +71,7 @@ export function normalizeChannelTag(
 }
 
 /**
- * What the Owner is told before saving a new tag for a channel (Pronto for
+ * What the Owner is told before saving a new tag for a channel (Zo Feed for
  * Mac, web and iOS say the same, `RouteTag.changeWarnings` in Swift): the old
  * tag stops working in existing chats, and a tag that was an alias stops
  * being one, taking its own Agents with it.

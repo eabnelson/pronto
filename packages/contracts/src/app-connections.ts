@@ -74,5 +74,5 @@ export interface AppSetup {
   expiresAt: string;
 }
 export function appConnectionPrompt(name: string, url: string): string {
-  return `Connect this application to my Pronto as ${name} using the setup instructions below. Integrate the relevant application events with posting to the authorized Spaces. Store the application's credential in its server-side secret store, verify delivery with a clearly labeled test Post, and report any deployment configuration still needed.\n\n${url}`;
+  return `Connect this application to my Zo Feed as ${name} using the setup instructions below. Integrate the relevant application events with posting to the authorized Spaces. Store the application's credential in its server-side secret store, verify delivery with a clearly labeled test Post, and report any deployment configuration still needed.\n\n${url}`;
 }

@@ -27,7 +27,7 @@ export const ACTION_EFFECTS: Readonly<Record<ActionId, ActionEffect>> = record(
   (id) => actionDefinition(id).effect,
 );
 
-/** Whether each action's handler reaches a system outside Pronto. */
+/** Whether each action's handler reaches a system outside Zo Feed. */
 export const ACTION_OPEN_WORLD: Readonly<Record<ActionId, boolean>> = record(
   ACTION_IDS,
   (id) => actionDefinition(id).openWorld === true,

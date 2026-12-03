@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CloudFeedState } from "@pronto/contracts";
+import type { CloudFeedState } from "@zo-feed/contracts";
 import { mergePolledPage } from "./merge-polled-page";
 import { pollBackoff, POLL_FAST_MS, serverStateIsFresh, startPolling } from "./poll-activity";
 import { keepsContent, ServerUnreachableError } from "./read-failure";

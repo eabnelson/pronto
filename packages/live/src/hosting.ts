@@ -210,7 +210,7 @@ export const appArtifactContentSchema = z
     baseStyle: appBaseStyleSchema
       .default("studio")
       .describe(
-        '"studio" (default) supplies the Pronto base style beneath the App CSS; "none" leaves the App fully custom.',
+        '"studio" (default) supplies the Zo Feed base style beneath the App CSS; "none" leaves the App fully custom.',
       ),
     assets: z.array(appAssetSourceSchema).max(50).default([]).describe(APP_ASSET_RUNTIME_CONTRACT),
   })
@@ -224,7 +224,7 @@ export const appArtifactUpdateContentSchema = z
     baseStyle: appBaseStyleSchema
       .optional()
       .describe(
-        '"studio" supplies the Pronto base style beneath the App CSS; "none" or omitted leaves the App fully custom. Keep an existing App\'s value unless asked to restyle it.',
+        '"studio" supplies the Zo Feed base style beneath the App CSS; "none" or omitted leaves the App fully custom. Keep an existing App\'s value unless asked to restyle it.',
       ),
     assets: z
       .array(z.union([appAssetPathSchema, appAssetSourceSchema]))

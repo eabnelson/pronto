@@ -30,7 +30,7 @@ import {
   type ThreadPostEntry,
   type CloudResolvedReference,
   type CloudChatMemberId,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 import { DEMO_CONVERSATIONS } from "./conversations";
 import { demoLinkPreviews } from "./stories";
 import {
@@ -113,7 +113,7 @@ export function createDemoClient(now = Date.now()) {
   }
   const agentRoute = (connectionId: string) =>
     agentRoutes.get(connectionId) ?? { tagged: [], untagged: [], aliases: [] };
-  // Each demo channel's tag and trigger aliases, which Connections can change as Pronto for Mac does.
+  // Each demo channel's tag and trigger aliases, which Connections can change as Zo Feed for Mac does.
   const channelTags = new Map(
     data.channels.map(({ connectionId }) => [connectionId, { handle: "@muse", triggerAliases: ["@dot"] }]),
   );
@@ -1367,7 +1367,7 @@ export function createDemoClient(now = Date.now()) {
           }
           return { host: { id: "demo-mac", status: "removed" }, agentContactsDeleted };
         }
-        // A channel's tag and its Agents are simulated; turning a channel on happens in Pronto for Mac.
+        // A channel's tag and its Agents are simulated; turning a channel on happens in Zo Feed for Mac.
         if (!channelTags.has(text(payload.connectionId)))
           throw new Error("Channel setup happens on the Mac that hosts it.");
         if (payload.scope === "studio_binding") {

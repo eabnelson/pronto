@@ -94,7 +94,7 @@ export const PEOPLE_ACTIONS = defineActions({
   },
   "person.identifier.reveal": {
     description:
-      "Show the Studio owner the full phone number or email behind one of a Contact's masked identifiers, so they can check it. Only the owner, in the Pronto app; agents and AI clients are refused. Audited; the value is never stored.",
+      "Show the Studio owner the full phone number or email behind one of a Contact's masked identifiers, so they can check it. Only the owner, in the Zo Feed app; agents and AI clients are refused. Audited; the value is never stored.",
     // The same Contact and identifier to name; the value comes back, never stored.
     input: personIdentifierRemoveInputSchema,
     resource: { kind: "studio", locator: "studio" },
@@ -127,7 +127,7 @@ export const PEOPLE_ACTIONS = defineActions({
   },
   "person.link": {
     description:
-      "Link one Studio-local person (a Contact) to someone's Pronto account, named by the email (payload.email) or phone number in international format (payload.phone) they sign in with; pass one. The account gets that person's Space access, and the person shows as linked by the owner rather than verified until they prove a matching email or phone. An agent asks the Person first, since this shares with someone new.",
+      "Link one Studio-local person (a Contact) to someone's Zo Feed account, named by the email (payload.email) or phone number in international format (payload.phone) they sign in with; pass one. The account gets that person's Space access, and the person shows as linked by the owner rather than verified until they prove a matching email or phone. An agent asks the Person first, since this shares with someone new.",
     input: personLinkInputSchema,
     resource: { kind: "studio", locator: "studio" },
     effect: "write",

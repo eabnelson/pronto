@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { draftContentKey, type CloudDraftData, type CloudDraftState } from "@pronto/contracts";
+import { draftContentKey, type CloudDraftData, type CloudDraftState } from "@zo-feed/contracts";
 import { startPolling } from "./poll-activity";
 import type { StudioActions } from "./use-studio-actions";
 

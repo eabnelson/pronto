@@ -18,8 +18,8 @@ import {
   WIDGET_ACTIVE_LIMIT,
   WIDGET_READY_TIMEOUT_MS,
   type MediaPresentation,
-} from "@pronto/live";
-import type { CloudAttachment } from "@pronto/contracts";
+} from "@zo-feed/live";
+import type { CloudAttachment } from "@zo-feed/contracts";
 import { BlockPlaceholder } from "./loading-placeholder";
 import { ArtifactPostDrawer } from "./artifact-sheet";
 import { Icon } from "../icons";

@@ -33,7 +33,7 @@ const AUTH_FLOW_COPY: Record<
   }
 > = {
   entry: {
-    heading: "Continue to Pronto",
+    heading: "Continue to Zo Feed",
     description: "Use your email to receive a five-minute sign-in link.",
     actionLabel: "Send link",
   },
@@ -64,7 +64,7 @@ const AUTH_FLOW_COPY: Record<
   },
   success: {
     heading: "Authorization complete",
-    description: "Pronto confirmed the request.",
+    description: "Zo Feed confirmed the request.",
     actionLabel: "Continue",
   },
   "return-to-client": {

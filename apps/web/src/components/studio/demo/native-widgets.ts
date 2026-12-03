@@ -8,7 +8,7 @@ import {
   type CloudAttachment,
   type NativeWidgetSnapshot,
   type PostPart,
-} from "@pronto/contracts";
+} from "@zo-feed/contracts";
 
 type DemoArtifact = { attachment: CloudAttachment; destinationId: string; content: Record<string, unknown> };
 

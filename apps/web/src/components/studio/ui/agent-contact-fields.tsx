@@ -1,6 +1,6 @@
 "use client";
 import { useState, type ReactNode } from "react";
-import { cloudAgentStatusLabel, type CloudAgentCredential, type CloudAgentSetupLink } from "@pronto/contracts";
+import { cloudAgentStatusLabel, type CloudAgentCredential, type CloudAgentSetupLink } from "@zo-feed/contracts";
 import {
   agentConnectedThroughLabel,
   agentReconnectGuidance,
@@ -23,7 +23,7 @@ export interface AgentContactActions {
     deferPublication?: true;
     provider?: "instinct";
   }) => Promise<CreatedAgentContact>;
-  /** Pronto runs the Zo install (ticket 06): Add contact → Agent → Zo, and Repair and Remove for a Zo Agent. */
+  /** Zo Feed runs the Zo install (ticket 06): Add contact → Agent → Zo, and Repair and Remove for a Zo Agent. */
   zo?: ZoSetupApi;
   /** Makes the Agent's setup link (ticket 32), replacing a pending one; its address is shown only this once. */
   setup?: (agentId: string) => Promise<MadeSetupLink>;
@@ -121,7 +121,7 @@ export function AgentAccount({
   const status = cloudAgentStatusLabel({ lastConnectedAt, connectedNow, credential });
   // Update now reaches a program holding its connection: a listener, or an Agent that hasn't said how it's woken.
   const canUpdate = !credential?.wake || credential.wake === "listener";
-  // A Zo Agent that Pronto didn't install has nothing to copy: it's set up again from Add contact (pronto-zo-reset ticket 08).
+  // A Zo Agent that Zo Feed didn't install has nothing to copy: it's set up again from Add contact (pronto-zo-reset ticket 08).
   const copyInstructions =
     path === "zo" ? (
       <p className={`${s.field} ${s.muted}`}>{ZO_REINSTALL_NOTE}</p>

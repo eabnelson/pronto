@@ -63,7 +63,7 @@ interface ActionSpec {
    * `studio.bootstrap` makes a Studio row and is a write though it takes no key.
    */
   readonly effect: ActionEffect;
-  /** True only when the handler reaches a system outside Pronto (a provider's API or its OAuth flow). */
+  /** True only when the handler reaches a system outside Zo Feed (a provider's API or its OAuth flow). */
   readonly openWorld?: true;
   /**
    * "ask": an agent asks the Person first, because the request shares with
