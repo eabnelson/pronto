@@ -149,6 +149,8 @@ export type MentionOption = {
   kind?: CloudActor["kind"];
   disabled?: boolean;
   selected?: boolean;
+  /** Something with no @handle of its own, such as a Zo resource: `handle` only keys it and is never read out. */
+  unhandled?: boolean;
 };
 
 /** The same compact identity rows in inline @ search and Post to. */
@@ -174,7 +176,7 @@ export function MentionResults({
           role="option"
           key={option.id}
           id={`${id}-${index}`}
-          aria-label={`${option.label}, @${option.handle}${option.detail ? `, ${option.detail}` : ""}${option.kind ? `, ${option.kind}` : ""}`}
+          aria-label={`${option.label}${option.unhandled ? "" : `, @${option.handle}`}${option.detail ? `, ${option.detail}` : ""}${option.kind ? `, ${option.kind}` : ""}`}
           aria-selected={active === undefined ? option.selected === true : index === active}
           disabled={option.disabled}
           className={s.mentionOption}

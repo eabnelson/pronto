@@ -8,6 +8,7 @@ import { IdentityBadge } from "./identity-badge";
 import { MentionResults, rankMentions, usernameQuery, type TagCandidate } from "./mentions";
 import { Avatar, SearchField, Tabs } from "./primitives";
 import { spaceAccess } from "./format";
+import { zoResourceKind } from "./zo-resources";
 import s from "../studio-app.module.css";
 
 /** Who can see a Space. */
@@ -184,6 +185,8 @@ export function SpaceChoiceDialog({
 /** A person, Space, Artifact or Post, badged like the thing it points at. */
 export function ReferenceBadge({ reference, size = 36 }: { reference: CloudResolvedReference; size?: number }) {
   if (reference.kind === "post") return <Icon name="reply" size={Math.round(size * 0.6)} />;
+  if (reference.kind === "resource")
+    return <Icon name={zoResourceKind(reference.resourceType).icon} size={Math.round(size * 0.6)} />;
   const isSpace = reference.kind === "space";
   const fallbackIcon =
     reference.kind === "artifact"
@@ -211,6 +214,7 @@ export function referenceKindLabel(reference: CloudResolvedReference): string {
     return reference.actorKind === "agent" ? "Agent" : reference.actorKind === "app" ? "App" : "Person";
   if (reference.kind === "space") return "Space";
   if (reference.kind === "post") return "Post";
+  if (reference.kind === "resource") return zoResourceKind(reference.resourceType).label;
   return artifactType({
     kind: reference.artifactKind ?? "",
     name: reference.label,
@@ -254,12 +258,13 @@ export type PickerTab = {
   load: (query: string) => Promise<PickerRow[]>;
 };
 
-export type PickerTabId = "people" | "spaces" | "artifacts" | "posts";
+export type PickerTabId = "people" | "spaces" | "artifacts" | "posts" | "resources";
 
 /** The + menu's entry for each tab, the same in both composers and on iOS. */
 export const pickerEntries = {
   people: { label: "People and Spaces", icon: "at" },
   items: { label: "Artifacts and Posts", icon: "attachment" },
+  resources: { label: "From Zo", icon: "globe" },
 } as const satisfies Record<string, { label: string; icon: Glyph }>;
 
 type Found = { key: string; rows: PickerRow[] } | { key: string; failed: true };
@@ -476,7 +481,7 @@ export function postPickerTabs({
   taggedIds: readonly string[];
   /** People, and the agents that can be asked where the post is going. */
   searchPeople: (query: string) => Promise<TagCandidate[]>;
-  searchItems: (query: string, kind: "artifact" | "post") => Promise<CloudResolvedReference[]>;
+  searchItems: (query: string, kind: "artifact" | "post" | "resource") => Promise<CloudResolvedReference[]>;
   onPerson: (person: CloudActor) => void;
   onSpace: (space: CloudActor) => void;
   onItem: (reference: CloudResolvedReference) => void;
@@ -514,14 +519,34 @@ export function postPickerTabs({
           },
         ]
       : []),
-    ...itemTabs({
-      searchItems,
+    zoResourcesTab({
+      search: (query) => searchItems(query, "resource"),
       chosenIds,
       onItem,
-      note: "Added items appear as attachments.",
-      unavailable: canAddItems ? undefined : "Artifacts can only go with posts in your own Spaces.",
-    }).filter((tab) => tab.id !== "posts"),
+      note: "Websites, databases, machines, files and more from this workspace. People open one only if Zo lets them.",
+    }),
   ];
+}
+
+/** What the signed-in person can see in the Zo workspace, to point a Post at or keep with a Space. */
+export function zoResourcesTab({
+  search,
+  chosenIds,
+  onItem,
+  note,
+}: {
+  search: (query: string) => Promise<CloudResolvedReference[]>;
+  chosenIds: readonly string[];
+  onItem: (reference: CloudResolvedReference) => void;
+  note: string;
+}): PickerTab {
+  return {
+    id: "resources",
+    label: "Zo",
+    note,
+    empty: "Nothing in this workspace matches. You see only what Zo lets you open.",
+    load: async (query) => (await search(query)).map((r) => referenceRow(r, chosenIds.includes(r.id), () => onItem(r))),
+  };
 }
 
 /** Messages' tabs: everything chosen goes with the message as context. */

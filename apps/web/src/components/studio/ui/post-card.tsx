@@ -27,6 +27,7 @@ import { AttachmentGallery } from "./attachments";
 import { age } from "./format";
 import { postPreview } from "./post-preview";
 import { TypingIndicator } from "./typing-indicator";
+import { ReferenceChips } from "../reference-chips";
 import { POST_TAG } from "../../../shared/post-text";
 import { Icon } from "../icons";
 import s from "../studio-app.module.css";
@@ -361,6 +362,13 @@ export function PostCard({
                   onOpen={onArtifact && ((artifact) => onArtifact(artifact, post))}
                 />
               </>
+            )}
+            {/* What the Post points at in Zo: a Website, a database, a file. People and Spaces are in its text. */}
+            {onReference && post.references.some((reference) => reference.kind === "resource") && (
+              <ReferenceChips
+                refs={post.references.filter((reference) => reference.kind === "resource")}
+                onOpen={onReference}
+              />
             )}
             {tagScope?.hint && post.tags?.length ? <p className={s.tagStudioHint}>Tags {tagScope.hint}</p> : null}
             {(onAction || via || post.attribution) && (

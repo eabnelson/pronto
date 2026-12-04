@@ -5980,3 +5980,38 @@ button.deviceAgentLink:focus-visible strong {
   margin: 0;
   font-size: 13px;
 }
+
+/* A Space's Zo resources: rows under Websites and Files, chips on its profile. */
+.resourceBadge {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--muted);
+}
+.spaceResources {
+  padding: 0 24px;
+}
+.chipMain {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+}
+.mentionResource {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--muted);
+}

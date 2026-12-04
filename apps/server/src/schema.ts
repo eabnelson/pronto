@@ -95,6 +95,25 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create index agent_turn_thread on agent_turn (root_id, agent_id, created_at)`,
     ],
   },
+  {
+    name: "0003-space-resources",
+    statements: [
+      // The Zo resources kept with a Space: its Websites, files, databases and the rest.
+      // Zo decides who can open one; `grants` are the Zo grants made so the Space's two
+      // groups can view it, kept so they can be taken back when it leaves the Space.
+      `create table space_resource (
+        space_id text not null references space(id) on delete cascade,
+        resource_id text not null,
+        type text not null,
+        label text not null,
+        href text,
+        grants jsonb not null default '[]',
+        added_by text not null,
+        added_at timestamptz not null default now(),
+        primary key (space_id, resource_id)
+      )`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

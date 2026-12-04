@@ -1,5 +1,6 @@
 import "server-only";
 import type { ActionEnvelope, Caller, Server } from "@zo-feed/server";
+import { resourceAction } from "./resources";
 import type { Session } from "./session";
 import { zoInvoke } from "./zo";
 
@@ -66,8 +67,20 @@ export const LOCAL_SESSION = {
 export type ActionRequest = { actionId?: unknown; input?: unknown; knownDigest?: unknown };
 export type ActionReply = { status: number; body: unknown };
 
-/** Sends one action to a workspace's server as the signed-in person. */
+/**
+ * One action for a workspace, as the signed-in person. Most go straight to the
+ * workspace's server; the few that touch Zo resources also ask Zo, as the person.
+ */
 export async function act(session: Session | null, workspaceId: string, request: ActionRequest): Promise<ActionReply> {
+  const forward = (next: ActionRequest) => send(session, workspaceId, next);
+  // Signed out, the workspace's server is asked anyway: it answers that the person must sign in.
+  if (!LOCAL && !session) return forward(request);
+  const handled = await resourceAction(LOCAL ? null : session!.accessToken, workspaceId, request, forward);
+  return handled ?? forward(request);
+}
+
+/** Sends one action to a workspace's server as the signed-in person. */
+async function send(session: Session | null, workspaceId: string, request: ActionRequest): Promise<ActionReply> {
   if (LOCAL) {
     const { server, answer, workspaceId: id } = await local();
     const caller: Caller = { kind: "person", id: LOCAL_SESSION.person.id, via: { kind: "web", label: null } };

@@ -1,6 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
-import type { CloudActor } from "@zo-feed/contracts";
+import type { CloudActor, CloudResolvedReference } from "@zo-feed/contracts";
+import { Icon } from "../icons";
+import { zoResourceKind } from "./zo-resources";
 import { Dialog } from "./dialog";
 import { Avatar } from "./primitives";
 import { isSendShortcut, pastedImages } from "./composer-input";
@@ -36,6 +38,8 @@ export function Composer({
   notice,
   mentionPeople,
   mentionSpaces,
+  mentionResources,
+  onResource,
   onSubmit,
   onPasteImages,
   pendingFiles = 0,
@@ -67,6 +71,10 @@ export function Composer({
   mentionPeople?: ((query: string) => Promise<TagCandidate[]>) | undefined;
   /** Spaces that can be tagged; the assistant decides if the post goes there. */
   mentionSpaces?: ((query: string) => CloudActor[]) | undefined;
+  /** What the Zo workspace holds that matches: Websites, databases, files. Offered after people and Spaces. */
+  mentionResources?: ((query: string) => Promise<CloudResolvedReference[]>) | undefined;
+  /** A Zo resource was picked from the @ list: its name is written in the text and it goes with the post. */
+  onResource?: ((resource: CloudResolvedReference) => void) | undefined;
   /** Sends the post on ⌘↵ (Ctrl+Enter elsewhere); omitted while it can't be sent. */
   onSubmit?: (() => void) | undefined;
   /** Takes pictures pasted into the text; omitted where files can't be added. */
@@ -103,37 +111,72 @@ export function Composer({
       field.current?.focus();
   }, [disabled]);
   const canTag = !!mentionPeople || !!mentionSpaces;
+  type Option = MentionOption & { actor?: CloudActor; resource?: CloudResolvedReference };
   const search = useCallback(
-    async (query: string): Promise<(MentionOption & { actor: CloudActor })[]> => {
+    async (query: string): Promise<Option[]> => {
       const spaces = mentionSpaces?.(query) ?? [];
+      // Zo is asked once there is something to look for, and never holds up the people.
+      const zo =
+        mentionResources && onResource && query.length >= 2
+          ? Promise.race([
+              mentionResources(query).catch(() => []),
+              new Promise<CloudResolvedReference[]>((resolve) => setTimeout(() => resolve([]), 2500)),
+            ])
+          : Promise.resolve([]);
       let people: TagCandidate[] = [];
       try {
         people = mentionPeople ? await mentionPeople(query) : [];
       } catch (error) {
         if (!spaces.length) throw error;
       }
-      return rankMentions<TagCandidate>([...people, ...spaces], query).map((actor) => ({
-        id: actor.id,
-        label: actor.name,
-        handle: actor.handle,
-        detail: actor.detail,
-        badge: <Avatar actor={actor} small />,
-        actor,
-        kind: actor.kind,
-      }));
+      return [
+        ...rankMentions<TagCandidate>([...people, ...spaces], query).map((actor): Option => ({
+          id: actor.id,
+          label: actor.name,
+          handle: actor.handle,
+          detail: actor.detail,
+          badge: <Avatar actor={actor} small />,
+          actor,
+          kind: actor.kind,
+        })),
+        ...(await zo).slice(0, 4).map((resource): Option => {
+          const kind = zoResourceKind(resource.resourceType);
+          return {
+            id: resource.id,
+            label: resource.label,
+            // The list is keyed by handle; a resource has none, so its id stands in and is never shown.
+            handle: resource.id,
+            unhandled: true,
+            detail: `${kind.label} · From Zo`,
+            badge: (
+              <span className={s.mentionResource}>
+                <Icon name={kind.icon} size={16} />
+              </span>
+            ),
+            resource,
+          };
+        }),
+      ];
     },
-    [mentionPeople, mentionSpaces],
+    [mentionPeople, mentionSpaces, mentionResources, onResource],
   );
   const mentions = useMentions({
     field,
     text,
     insertName: true,
     onText: (next, chosen) => {
-      const tag = chosen && { id: chosen.id, name: chosen.label, handle: chosen.handle, kind: chosen.actor.kind };
+      const tag = chosen?.actor && {
+        id: chosen.id,
+        name: chosen.label,
+        handle: chosen.handle,
+        kind: chosen.actor.kind,
+      };
       onText(next, prunedTags(next, tag ? [...tags.filter((t) => t.id !== tag.id), tag] : tags));
+      // A Zo resource is not a tag: its name stays as words, and it rides with the post.
+      if (chosen?.resource) onResource?.(chosen.resource);
     },
     search: canTag ? search : undefined,
-    label: "People and Spaces to tag",
+    label: mentionResources ? "People, Spaces and Zo resources" : "People and Spaces to tag",
   });
   // The textarea's own text is transparent; this shows it, with tags highlighted.
   const segments: ReactNode[] = [];

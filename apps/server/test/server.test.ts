@@ -340,6 +340,76 @@ describe("sharing a Space", () => {
   });
 });
 
+describe("Zo resources", () => {
+  const site = {
+    id: "res_site",
+    label: "Launch site",
+    resourceType: "website",
+    href: "https://launch.example.test/",
+  } as const;
+
+  test("a Post points at a Zo resource by the name and address it was added under", async () => {
+    const made = await post(sam, "The new site is up", {
+      references: [
+        { kind: "resource", ...site },
+        { kind: "profile", id: "usr_jo" },
+      ],
+    });
+    const read = await call<CloudPost>(jo, "cloud.post.read", { postId: made.id });
+    expect(read.references).toEqual([
+      { kind: "resource", ...site, available: true },
+      expect.objectContaining({ kind: "profile", id: "usr_jo", label: "Jo Lindqvist" }),
+    ]);
+    // Only an https address is kept.
+    await expect(
+      post(sam, "No", { references: [{ kind: "resource", ...site, href: "javascript:alert(1)" }] }),
+    ).rejects.toThrow();
+  });
+
+  test("a Space keeps resources, and names its groups so they can be let in", async () => {
+    const groups = localGroups();
+    const fresh = await createLocalServer({ directory: localDirectory(SAMPLE_WORKSPACE, groups.groups), groups });
+    const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
+      fresh.server.handle(caller, action, input) as Promise<T>;
+    const space = async (caller: Caller, id: string) =>
+      (await ask<FeedState>(caller, "cloud.state.read", { mode: "latest" })).actors.find((actor) => actor.id === id);
+    type Added = { groups: string[] };
+
+    const open = await ask<{ id: string }>(sam, "cloud.space.create", { name: "Launch" });
+    // An open Space has no groups to let in: sharing with the whole workspace is done in Zo.
+    expect((await ask<Added>(jo, "cloud.space.resource.add", { actorId: open.id, resource: site })).groups).toEqual([]);
+    expect((await space(alex, open.id))?.resources).toEqual([{ ...site, addedBy: "usr_jo", canRemove: true }]);
+    expect((await space(sam, open.id))?.resources?.[0]?.canRemove).toBe(true);
+
+    const closed = await ask<{ id: string }>(sam, "cloud.space.create", { name: "Board", open: false });
+    await ask(sam, "person.access.set", { payload: { personId: "usr_jo", rootSpaceId: closed.id, role: "viewer" } });
+    // A Viewer cannot add; an Editor can.
+    expect((await refusal(ask(jo, "cloud.space.resource.add", { actorId: closed.id, resource: site }))).code).toBe(
+      "invalid_input",
+    );
+    const added = await ask<Added>(sam, "cloud.space.resource.add", { actorId: closed.id, resource: site });
+    expect(added.groups.sort()).toEqual(Object.keys(groups.groups).sort());
+    const grants = added.groups.map((group, index) => ({ id: `grant_${index}`, scopeType: "website", scopeId: group }));
+    await ask(sam, "cloud.space.resource.granted", { actorId: closed.id, resourceId: site.id, grants });
+    expect((await space(jo, closed.id))?.resources).toEqual([{ ...site, addedBy: "usr_sam", canRemove: false }]);
+    expect(
+      (await refusal(ask(jo, "cloud.space.resource.remove", { actorId: closed.id, resourceId: site.id }))).message,
+    ).toContain("Only whoever added this");
+    expect(
+      (await ask<{ grants: unknown[] }>(sam, "cloud.space.resource.grants", { actorId: closed.id })).grants,
+    ).toEqual(grants);
+    expect(
+      (
+        await ask<{ grants: unknown[] }>(sam, "cloud.space.resource.remove", {
+          actorId: closed.id,
+          resourceId: site.id,
+        })
+      ).grants,
+    ).toEqual(grants);
+    expect((await space(sam, closed.id))?.resources).toEqual([]);
+  });
+});
+
 describe("Topics", () => {
   test("a Topic shows Posts carrying any of its tags", async () => {
     const a = await post(alex, "Shipping the #launch plan");

@@ -242,10 +242,31 @@ export interface CloudImageCandidate {
   /** Resized copies from the CDN, when available. */
   image?: CloudImageSources | null;
 }
+/** The kinds of thing a Zo workspace holds that a Post can point at or a Space can keep. */
+export const ZO_RESOURCE_TYPES = ["website", "database", "machine", "function", "workflow", "file", "folder"] as const;
+export type ZoResourceType = (typeof ZO_RESOURCE_TYPES)[number];
+const zoResourceFields = {
+  /** What Zo calls it. */
+  label: z.string().trim().min(1).max(200),
+  resourceType: z.enum(ZO_RESOURCE_TYPES),
+  /** Where it opens, when it has an address: a Website's own, or its page in Zo. */
+  href: z
+    .string()
+    .max(2000)
+    .regex(/^https:\/\//u)
+    .nullish(),
+};
+/** A Zo resource by its Zo id. Its name and address are as the person adding it saw them; Zo decides who can open it. */
+export const zoResourceSchema = z.object({ id, ...zoResourceFields }).strict();
+export type ZoResource = z.infer<typeof zoResourceSchema>;
 export const cloudReferenceSchema = z
   .object({
-    kind: z.enum(["profile", "space", "post", "artifact"]),
+    kind: z.enum(["profile", "space", "post", "artifact", "resource"]),
     id,
+    // Only a `resource` carries these: every other kind is looked up by its id.
+    label: zoResourceFields.label.optional(),
+    resourceType: zoResourceFields.resourceType.optional(),
+    href: zoResourceFields.href,
   })
   .strict();
 export type CloudReference = z.infer<typeof cloudReferenceSchema>;
@@ -941,6 +962,8 @@ export interface CloudActor {
   canPost?: boolean;
   /** A Space every member of the workspace can see and post in, rather than one two groups decide. */
   open?: boolean;
+  /** The Zo resources kept with a Space: its Websites, files and the rest. */
+  resources?: CloudSpaceResource[];
   id: string;
   kind: "person" | "agent" | "space" | "app";
   name: string;
@@ -1101,6 +1124,12 @@ export interface PostTagResults {
   }[];
 }
 
+/** A Zo resource kept with a Space. */
+export interface CloudSpaceResource extends ZoResource {
+  addedBy: string;
+  /** The viewer may take it out of the Space. */
+  canRemove: boolean;
+}
 export interface CloudAudience {
   viewers: number;
   editors: number;

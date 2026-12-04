@@ -107,6 +107,7 @@ import {
   messagePickerTabs,
   pickerEntries,
   postPickerTabs,
+  zoResourcesTab,
   PostingTo,
   SpaceChoiceDialog,
   type PickerTabId,
@@ -170,6 +171,8 @@ import { useContacts } from "./use-contacts";
 import { zoSetupApi } from "./zo-setup-client";
 import { ChatView } from "./chat-view";
 import { ReferenceChips } from "./reference-chips";
+import { SpaceResourceChips, SpaceResourceList, spaceResourcesFor } from "./ui/space-resources";
+import { openZoResource } from "./ui/zo-resources";
 import { SpaceEditorDialog } from "./space-editor-dialog";
 import { TopicEditorDialog } from "./topic-editor-dialog";
 import { SpaceNotificationMenu } from "./space-notification-menu";
@@ -434,6 +437,8 @@ export function StudioApp({
   const [viewerAccess, setViewerAccess] = useState<({ artifactId: string } & AppAccess) | null>(null);
   const [avatarPending, setAvatarPending] = useState(false);
   const [sharing, setSharing] = useState(false);
+  /** The Space a Zo resource is being added to, while its picker is open. */
+  const [resourceSpace, setResourceSpace] = useState<CloudActor | null>(null);
   const [profileEditor, setProfileEditor] = useState(false);
   // The account profile: asked for on arrival until set, or opened to edit.
   // "profile" also edits your tag and bio here, from your own profile.
@@ -574,10 +579,11 @@ export function StudioApp({
   );
   /** Artifacts or Posts to add as context, from the same search as Search. */
   const searchItems = useCallback(
-    async (query: string, kind: "artifact" | "post") =>
+    async (query: string, kind: "artifact" | "post" | "resource") =>
       (await actions("studio.reference.search", { query, kinds: [kind] })).data as CloudResolvedReference[],
     [actions],
   );
+  const searchZoResources = useCallback((query: string) => searchItems(query, "resource"), [searchItems]);
   const searchStudio = useCallback(
     async (query: string) =>
       (await actions("studio.reference.search", { query: query.slice(0, 200) })).data as CloudResolvedReference[],
@@ -1367,7 +1373,14 @@ export function StudioApp({
               ...(!draft.parentId && draft.suggestedId && (draft.chosen || draft.suggestedFor === suggestionScope)
                 ? { suggestedDestinationId: draft.suggestedId }
                 : {}),
-              references: draft.references.filter((r) => r.kind !== "post").map(({ kind, id }) => ({ kind, id })),
+              references: draft.references
+                .filter((r) => r.kind !== "post")
+                .map((r) =>
+                  // A Zo resource goes as it was picked: Zo Feed's server cannot look it up itself.
+                  r.kind === "resource"
+                    ? { kind: r.kind, id: r.id, label: r.label, resourceType: r.resourceType, href: r.href ?? null }
+                    : { kind: r.kind, id: r.id },
+                ),
               artifactIds: ordered ? [] : [...draft.artifactIds, ...uploaded],
             },
             draft.clientId,
@@ -1545,6 +1558,7 @@ export function StudioApp({
       return;
     }
     if (ref.kind === "space" || ref.kind === "profile") navigate("profile", ref.id);
+    else if (ref.kind === "resource") openZoResource(ref, setToast);
     else if (ref.kind === "artifact")
       void run("reference.open", async () => {
         // Search and tagged references contain only an identity. Resolve the
@@ -1780,6 +1794,39 @@ export function StudioApp({
   }, [view, activeActor.id, activeActor.kind, activeActor.viewerContactId, state.me.id, nav]);
   // A Space someone shared with you is listed here, but its owner keeps control (ADR 0026).
   const ownsActor = !activeActor.shared && state.isOwner;
+  /**
+   * Keeps a Zo resource with a Space. For a Space with its own people, the app's server
+   * also asks Zo, as you, to let them view it, and the notice says whether Zo agreed.
+   */
+  const addSpaceResource = (space: CloudActor, resource: CloudResolvedReference) => {
+    setResourceSpace(null);
+    void run("space", async () => {
+      const result = await actions("studio.space.resource.add", {
+        actorId: space.id,
+        resource: {
+          id: resource.id,
+          label: resource.label,
+          resourceType: resource.resourceType,
+          href: resource.href ?? null,
+        },
+      });
+      const added = result.data as { groups?: string[]; shared?: boolean; refused?: string | null };
+      await refresh();
+      setToast(
+        !added.groups?.length
+          ? `${resource.label} added to ${space.name}.`
+          : added.shared
+            ? `${resource.label} added. This Space’s people can now view it in Zo.`
+            : `${resource.label} added, but Zo didn’t let you share it with this Space’s people${added.refused ? `: ${added.refused}` : "."}`,
+      );
+    });
+  };
+  const removeSpaceResource = (space: CloudActor, resource: { id: string; label: string }) =>
+    void run("space", async () => {
+      await actions("studio.space.resource.remove", { actorId: space.id, resourceId: resource.id });
+      await refresh();
+      setToast(`${resource.label} removed from ${space.name}.`);
+    });
   /** Who the open Space is shared with, and everyone in the workspace it could be. */
   const loadSpaceAccess = useCallback(
     async () =>
@@ -2077,6 +2124,10 @@ export function StudioApp({
       }}
       mentionPeople={mentionPeople}
       mentionSpaces={mentionSpaces}
+      mentionResources={searchZoResources}
+      onResource={(resource) =>
+        editDraft((d) => ({ ...d, references: [...d.references.filter((v) => v.id !== resource.id), resource] }))
+      }
       onSubmit={canPublish ? () => void run("publish", publish) : undefined}
       // A copied picture pastes in as Media would add it.
       onPasteImages={canUpload && !busy ? (files) => void attach(files) : undefined}
@@ -2103,7 +2154,7 @@ export function StudioApp({
               { label: "Media", icon: "image", disabled: !canUpload, onSelect: () => mediaUpload.current?.click() },
               { label: "Files", icon: "file", disabled: !canUpload, onSelect: () => upload.current?.click() },
               { ...pickerEntries.people, onSelect: () => setPicker({ for: "post", tab: "people" }) },
-              { ...pickerEntries.items, onSelect: () => setPicker({ for: "post", tab: "artifacts" }) },
+              { ...pickerEntries.resources, onSelect: () => setPicker({ for: "post", tab: "resources" }) },
               ...(inlineReply
                 ? [
                     {
@@ -2717,6 +2768,10 @@ export function StudioApp({
                                     )}
                                   </>
                                 )}
+                                {/* Anyone who can post in a Space can keep Zo resources with it. */}
+                                {activeActor.kind === "space" && activeActor.canPost && (
+                                  <Button onClick={() => setResourceSpace(activeActor)}>Add from Zo</Button>
+                                )}
                               </>
                             }
                           />
@@ -2729,6 +2784,14 @@ export function StudioApp({
                             </div>
                           )}
                           {activeActor.kind === "space" && <ProfileLinks links={activeActor.links} />}
+                          {activeActor.kind === "space" && (
+                            <SpaceResourceChips
+                              resources={spaceResourcesFor(activeActor.resources, "profile")}
+                              onOpen={(resource) => openZoResource(resource, setToast)}
+                              onRemove={(resource) => removeSpaceResource(activeActor, resource)}
+                              busy={studioActions.busy("space")}
+                            />
+                          )}
                           {/* Only once this Space's feed has loaded, so another Space's Apps never show here. */}
                           {activeActor.kind === "space" &&
                             state.spaceApps &&
@@ -2747,6 +2810,18 @@ export function StudioApp({
                               setProfileTab(tab);
                             }}
                           />
+                          {activeActor.kind === "space" && (profileTab === "apps" || profileTab === "files") && (
+                            <SpaceResourceList
+                              label={profileTab === "apps" ? "Websites" : "Files"}
+                              resources={spaceResourcesFor(
+                                activeActor.resources,
+                                profileTab === "apps" ? "websites" : "files",
+                              )}
+                              onOpen={(resource) => openZoResource(resource, setToast)}
+                              onRemove={(resource) => removeSpaceResource(activeActor, resource)}
+                              busy={studioActions.busy("space")}
+                            />
+                          )}
                           {/* Under Space permissions a profile is never a destination, so your own
                     profile composes like Home and view-only applies to Spaces alone. */}
                           {profileTab === "posts" &&
@@ -2765,7 +2840,12 @@ export function StudioApp({
                       {/* The setup post already leads an empty Home. */}
                       {showsFeed &&
                         renderFeed(
-                          view === "home" && state.agentSetup && !topic ? null : view === "home" && topic ? (
+                          // A Websites or Files tab that lists something from Zo is not empty.
+                          (view === "home" && state.agentSetup && !topic) ||
+                            (view === "profile" &&
+                              (profileTab === "apps" || profileTab === "files") &&
+                              spaceResourcesFor(activeActor.resources, profileTab === "apps" ? "websites" : "files")
+                                .length > 0) ? null : view === "home" && topic ? (
                             <Empty
                               icon="square"
                               title={openTopic ? "Nothing in this Topic yet" : "This Topic is gone"}
@@ -2792,9 +2872,13 @@ export function StudioApp({
                               text={
                                 view === "liked"
                                   ? "Like a post to find it here."
-                                  : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
-                                    ? "Zo Feed doesn’t show these yet."
-                                    : "Share a thought, a question or an update with your workspace."
+                                  : view === "profile" && (profileTab === "apps" || profileTab === "files")
+                                    ? activeActor.canPost
+                                      ? `Add ${profileTab === "apps" ? "a Website" : "a file"} from this workspace with Add from Zo.`
+                                      : "Nothing has been added here yet."
+                                    : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
+                                      ? "Zo Feed doesn’t show these yet."
+                                      : "Share a thought, a question or an update with your workspace."
                               }
                             >
                               {view !== "liked" && !(view === "profile" && profileTab !== "posts") && (
@@ -3114,7 +3198,7 @@ export function StudioApp({
                     onSpace: (space) => tagInDraft(space),
                     onItem: (r) =>
                       editDraft((d) =>
-                        r.kind === "artifact"
+                        r.kind === "artifact" || r.kind === "resource"
                           ? { ...d, references: [...d.references.filter((v) => v.id !== r.id), r] }
                           : d,
                       ),
@@ -3168,6 +3252,23 @@ export function StudioApp({
                     setSpaceEditor(null);
                     navigate("spaces");
                   }}
+                />
+              )}
+              {resourceSpace && (
+                <AddPicker
+                  title={`Add to ${resourceSpace.name}`}
+                  initialTab="resources"
+                  onClose={() => setResourceSpace(null)}
+                  tabs={[
+                    zoResourcesTab({
+                      search: (query) => searchItems(query, "resource"),
+                      chosenIds: (resourceSpace.resources ?? []).map((resource) => resource.id),
+                      onItem: (resource) => addSpaceResource(resourceSpace, resource),
+                      note: resourceSpace.open
+                        ? "Kept on this Space’s page. People open one only if Zo already lets them."
+                        : "Kept on this Space’s page. Zo is asked to let this Space’s Viewers and Editors view it.",
+                    }),
+                  ]}
                 />
               )}
               {sharing && (
