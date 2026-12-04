@@ -100,7 +100,6 @@ export function SpaceRow({
       <span>
         <strong>{cloudActorDisplayName(space)}</strong>
         <small>
-          <span>@{space.handle}</span>
           <span className={`${s.badge} ${space.visibility === "public" ? s.badgePublic : ""}`}>
             {spaceAccess(space).label}
           </span>

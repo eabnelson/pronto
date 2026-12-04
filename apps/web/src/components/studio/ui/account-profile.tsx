@@ -51,7 +51,7 @@ export function AccountProfileDialog({
 }) {
   const missing = cloudAccountProfileMissing(account);
   const [name, setName] = useState(account.name);
-  const [handle, setHandle] = useState(details?.handle ?? "");
+  const handle = details?.handle ?? "";
   const [bio, setBio] = useState(details?.bio ?? "");
   // A photo picked here, or null once removed; undefined keeps the saved one.
   const [photo, setPhoto] = useState<string | null | undefined>(undefined);
@@ -147,17 +147,6 @@ export function AccountProfileDialog({
         </label>
         {details && (
           <>
-            <label className={s.field}>
-              Tag
-              <input
-                className={s.input}
-                name="handle"
-                required
-                value={handle}
-                onChange={(event) => setHandle(event.target.value)}
-              />
-              <span className={s.muted}>Unique in this Studio. Its previous tags still work here.</span>
-            </label>
             <label className={s.field}>
               Bio
               <textarea

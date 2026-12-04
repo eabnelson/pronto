@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { spaceCategories, type CloudActor, type CloudAskableAgent } from "@zo-feed/contracts";
+import { POST_TAG } from "../../../shared/post-text";
 import s from "../studio-app.module.css";
 
-const MENTION_TOKEN = /(^|[^A-Za-z0-9_@])@([A-Za-z0-9_]{0,40})$/u;
+/** An `@` and what follows it, up to three words, so a full name can be typed: "@alex riv". */
+const MENTION_TOKEN = /(^|[^A-Za-z0-9_@])@((?:[\p{L}\p{N}\p{M}_'’-]{1,40} ?){0,3})$/u;
 
 export const usernameQuery = (query: string) => query.trim().replace(/^@/u, "").toLowerCase();
 
@@ -28,7 +30,7 @@ export function rankMentions<T extends { id: string; handle: string; name?: stri
     .sort((a, b) => score(a) - score(b) || name(a).localeCompare(name(b)) || a.handle.localeCompare(b.handle));
 }
 
-/** The @query being typed just before the caret, if any. */
+/** The @query being typed just before the caret, if any: part of a name, which may run over a space. */
 export function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
   const match = MENTION_TOKEN.exec(text.slice(0, caret));
   if (!match) return null;
@@ -73,7 +75,7 @@ export function matchingPeople(actors: readonly CloudActor[], query: string, me:
     .sort((a, b) => Number(b.kind === "person") - Number(a.kind === "person") || a.name.localeCompare(b.name));
 }
 
-/** Someone or something to tag, with a line saying what it is when its @handle isn't enough. */
+/** Someone or something to tag, with a line saying what it is when its name isn't enough. */
 export type TagCandidate = CloudActor & { detail?: string };
 
 /** "Sam Rivera’s agent", "Your agent" or "Workspace agent": whose an agent you can tag is. */
@@ -111,7 +113,7 @@ export function matchingAgents(agents: readonly CloudAskableAgent[], query: stri
       ownerId: "",
       avatarUrl: agent.avatarUrl,
       contactId: agent.contactId,
-      detail: `${agentOwnerLine(agent)} · @${agent.handle}`,
+      detail: agentOwnerLine(agent),
     }));
 }
 
@@ -144,12 +146,12 @@ export type MentionOption = {
   label: string;
   handle: string;
   badge: ReactNode;
-  /** Shown under the name in place of the @handle, such as whose agent it is. */
+  /** Shown under the name, such as whose agent it is. */
   detail?: string | undefined;
   kind?: CloudActor["kind"];
   disabled?: boolean;
   selected?: boolean;
-  /** Something with no @handle of its own, such as a Zo resource: `handle` only keys it and is never read out. */
+  /** Something that is not tagged, such as a Zo resource: `handle` only keys it. */
   unhandled?: boolean;
 };
 
@@ -176,7 +178,7 @@ export function MentionResults({
           role="option"
           key={option.id}
           id={`${id}-${index}`}
-          aria-label={`${option.label}${option.unhandled ? "" : `, @${option.handle}`}${option.detail ? `, ${option.detail}` : ""}${option.kind ? `, ${option.kind}` : ""}`}
+          aria-label={`${option.label}${option.detail ? `, ${option.detail}` : ""}${option.kind ? `, ${option.kind}` : ""}`}
           aria-selected={active === undefined ? option.selected === true : index === active}
           disabled={option.disabled}
           className={s.mentionOption}
@@ -186,9 +188,14 @@ export function MentionResults({
           {option.badge}
           <span>
             {option.label}
+            {/* A handle is how a tag is written down, never something to read: the name is the tag. */}
             <small className={s.muted}>
-              {option.detail ?? `@${option.handle}`}
-              {option.kind ? ` · ${{ person: "Person", agent: "Agent", space: "Space", app: "App" }[option.kind]}` : ""}
+              {[
+                option.detail,
+                option.kind && { person: "Person", agent: "Agent", space: "Space", app: "App" }[option.kind],
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </small>
           </span>
           {option.selected && <small className={s.muted}>Selected</small>}
@@ -200,7 +207,7 @@ export function MentionResults({
 
 /**
  * A tag in a draft. The draft shows the name, highlighted; the server gets
- * `@handle`, which notifications and links read.
+ * `@handle`, the word it keeps the tag under, and settles who that is.
  */
 export type MentionTag = { id: string; name: string; handle: string; kind: CloudActor["kind"] };
 
@@ -229,6 +236,29 @@ export function tagRanges(
 export function prunedTags(text: string, tags: readonly MentionTag[]): MentionTag[] {
   const found = new Set(tagRanges(text, tags).map((r) => r.tag.id));
   return tags.filter((tag) => found.has(tag.id));
+}
+
+/**
+ * A posted text as a draft shows it, for editing: each tag written back as the
+ * name it stands for, with the tags the draft then holds.
+ */
+export function draftFromPosted(
+  text: string,
+  posted: readonly { id: string; name: string; handle: string; kind: CloudActor["kind"] }[],
+): { text: string; tags: MentionTag[] } {
+  const byHandle = new Map(posted.map((tag) => [tag.handle.toLowerCase(), tag]));
+  const tags = new Map<string, MentionTag>();
+  let out = "",
+    at = 0;
+  for (const match of text.matchAll(POST_TAG)) {
+    const tag = byHandle.get(match[2]!.slice(1).toLowerCase());
+    if (!tag?.name) continue;
+    const start = match.index + match[1]!.length;
+    out += text.slice(at, start) + tag.name;
+    at = start + match[2]!.length;
+    tags.set(tag.id, { id: tag.id, name: tag.name, handle: tag.handle, kind: tag.kind });
+  }
+  return { text: out + text.slice(at), tags: [...tags.values()] };
 }
 
 /** The text as the server stores it: each tag's name written as `@handle`. */
@@ -297,7 +327,7 @@ export function appendTag(
 }
 
 /**
- * Offers matches while an @handle is typed in a text field and inserts the
+ * Offers matches while a name is typed after an `@` in a text field and inserts the
  * chosen handle, or with `insertName` the chosen name. Wire `track` to the field's change and select events and
  * `onKeyDown` to its key events; render `list` next to the field.
  */
@@ -351,8 +381,15 @@ export function useMentions<T extends MentionOption>({
     };
   }, [query, search, retry]);
   const result = found && found.query === query && found.source === search ? found : null;
-  const options = result?.options ?? [];
-  const open = mention !== null;
+  // Past the first word only a name that holds everything typed is offered, and while a longer
+  // name is looked up, the names already found that still match stay on show.
+  const spaced = query !== undefined && /\s/u.test(query);
+  const named = (list: readonly T[]) =>
+    spaced ? list.filter((option) => option.label.toLowerCase().includes(usernameQuery(query))) : [...list];
+  const waiting = spaced && found && found.source === search && query.startsWith(found.query) ? found.options : [];
+  const options = named(result?.options ?? waiting);
+  // With no such name the list closes, so an "@" before ordinary words stays out of the way.
+  const open = mention !== null && !(spaced && !options.length);
   const track = (element: HTMLTextAreaElement, reopen = false) => {
     if (!reopen && dismissed.current?.text === element.value && dismissed.current.caret === element.selectionStart)
       return;
@@ -368,7 +405,7 @@ export function useMentions<T extends MentionOption>({
     if (!element || !mention) return;
     const caret = element.selectionStart;
     const inserted = `${insertName ? option.label : `@${option.handle}`} `;
-    const end = caret + (/^[A-Za-z0-9_]*/u.exec(text.slice(caret))?.[0].length ?? 0);
+    const end = caret + (/^[\p{L}\p{N}\p{M}_]*/u.exec(text.slice(caret))?.[0].length ?? 0);
     const next = text.slice(0, mention.start) + inserted + text.slice(end);
     onText(next, option);
     onChoose?.(option);
@@ -420,14 +457,14 @@ export function useMentions<T extends MentionOption>({
         active={active}
         onChoose={(option) => choose(options.find((item) => item.id === option.id)!)}
       />
-      {!result && (
+      {!result && !options.length && (
         <p role="status" className={s.muted}>
-          Finding tags…
+          Looking…
         </p>
       )}
       {result?.failed && (
         <p role="status">
-          Couldn’t load tags.{" "}
+          Couldn’t look that up.{" "}
           <button
             type="button"
             onClick={() => {
@@ -441,7 +478,7 @@ export function useMentions<T extends MentionOption>({
       )}
       {result && !result.failed && !options.length && (
         <p role="status" className={s.muted}>
-          No matching tags.
+          No matches.
         </p>
       )}
     </div>

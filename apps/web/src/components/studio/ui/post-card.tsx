@@ -549,7 +549,7 @@ export function MentionText({
     const known = actors.get(key);
     const actor = scope ? scope.tags.get(key) : known && { id: known.id, name: cloudActorDisplayName(known) };
     const shown = actor ? actor.name : handle;
-    const title = scope?.hint && actor ? `${handle} ${scope.hint}` : handle;
+    const title = scope?.hint && actor ? `${shown} ${scope.hint}` : undefined;
     const label = scope?.hint && actor ? `${shown}, ${scope.hint}` : undefined;
     parts.push(
       actor && onActor ? (

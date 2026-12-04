@@ -32,9 +32,7 @@ export function useContacts(actions: StudioActions, isOwner: boolean, zo?: ZoSet
                   ? person.agent?.yours
                     ? "Your agent"
                     : `${person.agent?.ownerName ?? "Someone"}’s agent`
-                  : person.tag
-                    ? `@${person.tag}`
-                    : "Contact",
+                  : "Contact",
             },
           ]
         : [],

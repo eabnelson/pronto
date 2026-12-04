@@ -92,6 +92,7 @@ import { uploadableFile } from "./ui/photo-metadata";
 import { Composer } from "./ui/composer";
 import {
   appendTag,
+  draftFromPosted,
   listNames,
   matchingAgents,
   matchingPeople,
@@ -534,7 +535,7 @@ export function StudioApp({
   const mentionPeople = useMemo(() => {
     if (!drafting) return undefined;
     const hinted = <T extends TagCandidate>(candidate: T): T =>
-      tagHint ? { ...candidate, detail: `${candidate.detail ?? `@${candidate.handle}`} · ${tagHint}` } : candidate;
+      tagHint ? { ...candidate, detail: candidate.detail ? `${candidate.detail} · ${tagHint}` : tagHint } : candidate;
     const people = peopleDestination
       ? async (query: string) => {
           const found = (await actions("studio.space.people", { actorId: peopleDestination, query })).data as {
@@ -1968,11 +1969,12 @@ export function StudioApp({
     if (action === "edit") {
       const parts = editablePostParts(post);
       const first = parts[0];
-      const text = first?.kind === "text" ? first.text : "";
+      // The draft shows who is tagged by name, as the Post does.
+      const { text, tags } = draftFromPosted(first?.kind === "text" ? first.text : "", post.tags ?? []);
       if (first?.kind === "text") parts.shift();
       void openPostDraft(`edit:${post.id}`, {
         text,
-        tags: [],
+        tags,
         destinationId: post.destination.id,
         chosen: true,
         references: post.references,
@@ -2513,7 +2515,7 @@ export function StudioApp({
                         <strong>
                           {view === "profile"
                             ? scopeAvailable
-                              ? `@${activeActor.handle}`
+                              ? cloudActorDisplayName(activeActor)
                               : "Profile"
                             : {
                                 agent: "Messages",

@@ -293,6 +293,14 @@ describe("sharing a Space", () => {
     // A workspace owner sees every Space, as they do everything else in Zo.
     expect((await sees(alex, id))?.canPost).toBe(true);
 
+    // A tag used only in a Space is offered for Topics to its people alone.
+    const tagged = await ask<{ id: string }>(sam, "cloud.post.create", { text: "#boardonly", destinationId: id });
+    const offered = async (caller: Caller) =>
+      (await ask<{ tags: { tag: string }[] }>(caller, "cloud.topic.tags")).tags.map((used) => used.tag);
+    expect(await offered(sam)).toContain("boardonly");
+    expect(await offered(jo)).not.toContain("boardonly");
+    await ask(sam, "cloud.post.delete", { postId: tagged.id });
+
     // Only its maker or a workspace owner shares it.
     const share = (caller: Caller, personId: string, role: string) =>
       ask(caller, "person.access.set", { payload: { personId, rootSpaceId: id, role } });
@@ -427,6 +435,14 @@ describe("Topics", () => {
     });
     const feed = await call<FeedState>(jo, "cloud.state.read", { mode: "latest", topic: topic.id });
     expect(feed.posts.map((p) => p.id).sort()).toEqual([a.id, b.id].sort());
+    // The tags a Topic can be made from: the ones on Posts the caller can see, most used first.
+    const more = await post(alex, "More #launch notes, and #Launch again");
+    const used = await call<{ tags: { tag: string; posts: number }[] }>(jo, "cloud.topic.tags");
+    expect(used.tags.filter((tag) => ["launch", "branding"].includes(tag.tag))).toEqual([
+      { tag: "launch", posts: 2 },
+      { tag: "branding", posts: 1 },
+    ]);
+    await call(alex, "cloud.post.delete", { postId: more.id });
     expect(feed.topics).toEqual([{ id: topic.id, name: "Launch", tags: ["launch", "branding"] }]);
     await call(alex, "cloud.topic.delete", { topicId: topic.id });
     const after = await call<FeedState>(jo, "cloud.state.read", { mode: "latest" });
@@ -517,6 +533,49 @@ describe("agents", () => {
     expect(state.posts.find((p) => p.id === broken.id)!.agentReplies).toEqual([
       { agentId: "agt_ledger", name: "Ledger", state: "failed" },
     ]);
+  });
+
+  test("a tag goes on naming who it named, whatever people are called later", async () => {
+    let workspace = SAMPLE_WORKSPACE;
+    const { server: s } = await createLocalServer({
+      directory: { load: async () => workspace, groupMembers: async () => new Set<string>(), forgetGroup: () => {} },
+    });
+    const tagsOf = async (id: string) => (await read(s, alex)).posts.find((p) => p.id === id)!.tags;
+    const first = await say(s, alex, "@sam_okafor can you look?");
+    expect(await tagsOf(first.id)).toEqual([
+      { handle: "sam_okafor", id: "usr_sam", kind: "person", name: "Sam Okafor" },
+    ]);
+
+    // Sam takes a new name and someone else arrives with the old one.
+    const newcomer = { ...SAMPLE_WORKSPACE.people[1]!, id: "usr_sam_two", email: "sam.two@example.test" };
+    workspace = {
+      ...SAMPLE_WORKSPACE,
+      people: [
+        newcomer,
+        ...SAMPLE_WORKSPACE.people.map((person) =>
+          person.id === "usr_sam" ? { ...person, name: "Samira Okafor" } : person,
+        ),
+      ],
+    };
+    const renamed = [{ handle: "sam_okafor", id: "usr_sam", kind: "person" as const, name: "Samira Okafor" }];
+    expect(await tagsOf(first.id)).toEqual(renamed);
+    // An edit keeps the tag where it was; the same word in a new Post names whoever it names now.
+    await s.handle(alex, "cloud.post.update", {
+      postId: first.id,
+      revision: 1,
+      text: "@sam_okafor can you look today?",
+    });
+    expect(await tagsOf(first.id)).toEqual(renamed);
+    const second = await say(s, alex, "@sam_okafor welcome");
+    expect((await tagsOf(second.id))!.map((tag) => tag.id)).toEqual(["usr_sam_two"]);
+
+    // Someone who has left keeps the name they were tagged under.
+    workspace = { ...workspace, people: workspace.people.filter((person) => person.id !== "usr_sam_two") };
+    expect(await tagsOf(second.id)).toEqual([
+      { handle: "sam_okafor", id: "usr_sam_two", kind: "person", name: "Sam Okafor" },
+    ]);
+    await s.handle(alex, "cloud.post.update", { postId: second.id, revision: 1, text: "@sam_okafor welcome back" });
+    expect((await tagsOf(second.id))!.map((tag) => [tag.id, tag.name])).toEqual([["usr_sam_two", "Sam Okafor"]]);
   });
 
   test("an agent's own Post asks no agent, and an agent can read the guide", async () => {

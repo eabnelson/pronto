@@ -116,7 +116,7 @@ export function SpaceChoiceDialog({
     detail:
       space.id !== destination?.id && canHoldContent && !canHoldContent(space)
         ? "Files and items only go in your own Spaces"
-        : `@${space.handle} · ${access(space)}`,
+        : access(space),
     badge: <Avatar actor={space} small />,
     selected: space.id === destination?.id,
     disabled: space.id !== destination?.id && canHoldContent !== undefined && !canHoldContent(space),
@@ -389,6 +389,7 @@ export function AddPicker({
   );
 }
 
+const KIND_LABEL = { person: "Person", agent: "Agent", space: "Space", app: "App" } as const;
 const matches = (actor: CloudActor, query: string) => {
   const q = query.replace(/^@/u, "").toLowerCase();
   return (
@@ -417,7 +418,7 @@ const actorRow = (
 const referenceRow = (reference: CloudResolvedReference, chosen: boolean, choose: () => void): PickerRow => ({
   id: reference.id,
   label: reference.label,
-  detail: `${referenceKindLabel(reference)}${reference.handle ? ` · @${reference.handle}` : ""}`,
+  detail: referenceKindLabel(reference),
   badge: <ReferenceBadge reference={reference} />,
   icon: "plus",
   chosen,
@@ -494,7 +495,7 @@ export function postPickerTabs({
       empty: "People you know will appear here.",
       load: async (query) =>
         (await searchPeople(query)).map((person) =>
-          actorRow(person, person.detail ?? `@${person.handle}`, () => onPerson(person), {
+          actorRow(person, person.detail ?? (person.kind === "agent" ? "Agent" : "Person"), () => onPerson(person), {
             icon: "at",
             chosen: taggedIds.includes(person.id),
           }),
@@ -511,7 +512,7 @@ export function postPickerTabs({
               spaces
                 .filter((space) => matches(space, query))
                 .map((space) =>
-                  actorRow(space, `@${space.handle} · ${access(space)}`, () => onSpace(space), {
+                  actorRow(space, access(space), () => onSpace(space), {
                     icon: "at",
                     chosen: taggedIds.includes(space.id),
                   }),
@@ -573,7 +574,7 @@ export function messagePickerTabs({
       .filter((actor) => kinds.includes(actor.kind) && matches(actor, query))
       .sort((a, b) => Number(b.id === homeId) - Number(a.id === homeId) || a.name.localeCompare(b.name))
       .map((actor) =>
-        actorRow(actor, `@${actor.handle}`, () => onReference(actorReference(actor)), {
+        actorRow(actor, KIND_LABEL[actor.kind], () => onReference(actorReference(actor)), {
           icon: "plus",
           chosen: chosenIds.includes(actor.id),
         }),

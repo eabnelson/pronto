@@ -13,4 +13,5 @@ Shipped on 3 December 2026 for Posts: tagging a workspace agent sends it the thr
 Decided on 4 December 2026:
 
 - **A Post shows no typing indicator.** While a tagged agent writes, the Post shows nothing and its answer simply arrives as a reply; the apps keep checking in the meantime. Typing dots belong to Chats. A Post still says when an agent could not reply.
+- **A tag is a name.** Typing `@` looks people, agents and Spaces up by name, the Post shows the name marked as a tag, and no screen shows a handle. The server keeps who each tag named by id, so a tag goes on naming the same person after a rename, and someone who has left keeps the name they were tagged under. The `@word` in a Post's stored text is only how the tag is written down; an agent posting by itself still writes it that way.
 - **A person meets the agents Zo shows them**, and no others. The app asks Zo as the signed-in person and tells the server; an agent they cannot see keeps its name on what it wrote where they can read.

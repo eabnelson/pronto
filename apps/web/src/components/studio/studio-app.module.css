@@ -667,6 +667,37 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The Topic editor's tags to choose from: every tag in use, a pressed one being in the Topic. */
+.tagChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 2px;
+}
+.tagChoice {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--text);
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tagChoice[aria-pressed="true"] {
+  border-color: var(--link);
+  background: color-mix(in srgb, var(--link) 12%, transparent);
+  color: var(--link);
+}
+.tagChoice:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
 .attachment {
   border: 1px solid var(--line);
   border-radius: 14px;

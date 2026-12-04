@@ -9,7 +9,7 @@ import { IdentityFields } from "./ui/identity-fields";
 import type { StudioActions } from "./use-studio-actions";
 import s from "./studio-app.module.css";
 
-/** Editing a profile's name, handle, photo and bio; for the Owner's Agent, also its Agent controls. */
+/** Editing a profile's name, photo and bio; for the Owner's Agent, also its Agent controls. */
 export function ProfileEditorDialog({
   actor,
   busy,
@@ -85,7 +85,7 @@ export function ProfileEditorDialog({
               await actions("studio.profile.update", {
                 actorId: actor.id,
                 name: form.get("name") ?? actor.name,
-                handle: form.get("handle"),
+                handle: actor.handle,
                 ...(form.has("avatarUrl") ? { avatarUrl: form.get("avatarUrl") || null } : {}),
                 bio: form.get("bio"),
               });

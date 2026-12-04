@@ -9,7 +9,7 @@ import type { StudioActions } from "./use-studio-actions";
 import s from "./studio-app.module.css";
 
 /**
- * Creating a Space, or editing one's name, handle, photo and description.
+ * Creating a Space, or editing one's name, photo and description.
  * A Space is open to everyone in the workspace, or kept to the people it is shared with (its two Zo
  * groups; they are chosen with Share on the Space's page). Every Space but Home can be archived here, and
  * its Owner can delete one of their own (not a channel's setup Space).
@@ -74,7 +74,6 @@ export function SpaceEditorDialog({
                 const result = await actions(space === "new" ? "studio.space.create" : "studio.space.update", {
                   ...(space !== "new" ? { actorId: space.id } : {}),
                   name: form.get("name"),
-                  ...(String(form.get("handle") ?? "").trim() ? { handle: form.get("handle") } : {}),
                   ...(form.has("avatarUrl") ? { avatarUrl: form.get("avatarUrl") || null } : {}),
                   description: form.get("description"),
                   links: spaceLinksFromText(String(form.get("links") ?? "")),

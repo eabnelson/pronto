@@ -1,7 +1,7 @@
 "use client";
 import type { AppContactActions } from "../use-app-contact";
 import { useEffect, useState } from "react";
-import { cloudAgentStatusLabel, type CloudActor, type PeopleGraph } from "@zo-feed/contracts";
+import { cloudAgentAbout, cloudAgentStatusLabel, type CloudActor, type PeopleGraph } from "@zo-feed/contracts";
 import { IdentityBadge } from "./identity-badge";
 import { Dialog } from "./dialog";
 import { AgentTagList, Avatar, Button, profileTabs, Tabs } from "./primitives";
@@ -187,7 +187,6 @@ export function PeopleDirectory({
                 {space.name}
                 {space.archived ? " · Archived" : ""}
               </strong>
-              {space.handle && <small>@{space.handle}</small>}
               <small>{detail}</small>
             </span>
           </button>
@@ -213,16 +212,16 @@ export function PeopleDirectory({
               {isAgentContact(person) ? (
                 // Its model is a tag below, with where it runs.
                 <span>
-                  <AgentHandleLine handle={person.agent?.handle} model={null} about={person.agent?.bio} /> ·{" "}
+                  {cloudAgentAbout(person.agent?.bio) && (
+                    <>
+                      <AgentHandleLine model={null} about={person.agent?.bio} /> ·{" "}
+                    </>
+                  )}
                   {agentOwnerLine(person)}
                 </span>
               ) : person.kind === "app" ? (
                 "App"
-              ) : (person.tag ?? profile?.handle) ? (
-                `@${person.tag ?? profile?.handle}`
-              ) : (
-                <span className={s.muted}>No tag yet</span>
-              )}
+              ) : null}
               {person.owner && <span className={s.badge}>Studio owner</span>}
               {person.status !== "active" && <span className={s.badge}>Archived</span>}
             </div>
@@ -414,11 +413,7 @@ export function PeopleDirectory({
             <VerificationBadge verified={p.verified} />
           </strong>
           <small>
-            <span>
-              {/* Their tag here, which every Contact has, account or not (ADR 0055). */}
-              {(p.tag ?? p.profile?.handle) && p.kind !== "app" && `@${p.tag ?? p.profile?.handle}`}
-              {p.kind === "app" && "App"}
-            </span>
+            <span>{p.kind === "app" && "App"}</span>
             {p.status !== "active" && <span className={s.badge}>Archived</span>}
             {p.linkSource === "owner" && <span className={s.badge}>Linked by you</span>}
           </small>
@@ -437,7 +432,7 @@ export function PeopleDirectory({
           </strong>
           <small>
             <span>
-              <AgentHandleLine handle={a.handle} model={a.agentModel} about={a.bio} />
+              <AgentHandleLine model={a.agentModel} about={a.bio} />
             </span>
           </small>
           <small>
@@ -458,7 +453,7 @@ export function PeopleDirectory({
           </strong>
           <small>
             <span>
-              <AgentHandleLine handle={p.agent?.handle} model={p.agent?.model} about={p.agent?.bio} />
+              <AgentHandleLine model={p.agent?.model} about={p.agent?.bio} />
               {" · "}
               {agentOwnerLine(p)}
             </span>

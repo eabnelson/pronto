@@ -41,22 +41,13 @@ export function AgentModel({
   );
 }
 
-/** "@trip_helper · [Claude] Opus": an agent's handle and model on one line, like a person's @tag. */
+/** "[Claude] Opus": the line under an agent's name, its model when one is known. */
 export function AgentHandleLine({
-  handle,
   model,
   about,
 }: {
-  handle: string | null | undefined;
   model: CloudAgentModel | null | undefined;
   about?: string | null | undefined;
 }) {
-  const shown = AgentModel({ model, about });
-  return (
-    <>
-      {handle && `@${handle}`}
-      {handle && shown && " · "}
-      {shown}
-    </>
-  );
+  return <>{AgentModel({ model, about })}</>;
 }

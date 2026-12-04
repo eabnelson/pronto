@@ -77,7 +77,7 @@ type PostRow = {
   root_id: string;
   text: string;
   body: PostBody | null;
-  refs: { kind: string; id: string; label?: string; resourceType?: ZoResource["resourceType"]; href?: string | null }[];
+  refs: StoredRef[];
   tags: string[];
   revision: number;
   via: { kind: string; label: string | null } | null;
@@ -89,6 +89,23 @@ type PostRow = {
   turns: { agent_id: string; status: string }[] | null;
   files: FileRow[] | null;
 };
+/**
+ * What a Post keeps beside its text: the people, Spaces and Zo resources added
+ * to it, and who each `@tag` in the text named when it was written. A tag is
+ * kept by id, so it goes on naming the same person whatever they are called later.
+ */
+type StoredRef = {
+  kind: string;
+  id: string;
+  label?: string;
+  resourceType?: ZoResource["resourceType"];
+  href?: string | null;
+  /** On a tag: the word after the `@`, lowercased. */
+  handle?: string;
+  actorKind?: CloudActor["kind"];
+};
+type StoredTag = StoredRef & { kind: "mention"; handle: string; label: string; actorKind: CloudActor["kind"] };
+const isTag = (ref: StoredRef): ref is StoredTag => ref.kind === "mention" && typeof ref.handle === "string";
 /** A file a Post carries, as the feed shows it. */
 type FileRow = { id: string; name: string; mime_type: string; size: number };
 
@@ -398,13 +415,11 @@ export function createServer(deps: {
     const destination = ctx.actors.get(row.space_id)!;
     const mine = row.author_id === ctx.caller.id;
     const writable = ctx.roles.get(row.space_id) === "editor";
-    const tags: CloudPostTag[] = [];
-    for (const match of row.text.matchAll(MENTION)) {
-      const handle = match[1]!.toLowerCase();
-      const actor = ctx.byHandle.get(handle);
-      if (actor && !tags.some((tag) => tag.handle === handle))
-        tags.push({ handle, id: actor.id, kind: actor.kind, name: actor.name });
-    }
+    // Who the text tags was settled when it was written. Someone the reader cannot meet keeps the name they had then.
+    const tags: CloudPostTag[] = row.refs.filter(isTag).map((tag) => {
+      const actor = ctx.actors.get(tag.id) ?? ctx.unseen.get(tag.id);
+      return { handle: tag.handle, id: tag.id, kind: actor?.kind ?? tag.actorKind, name: actor?.name ?? tag.label };
+    });
     const references: CloudResolvedReference[] = row.refs.flatMap((ref): CloudResolvedReference[] => {
       // A Zo resource is shown as it was added. Zo, not this server, decides who can open it.
       if (ref.kind === "resource" && ref.label && ref.resourceType)
@@ -619,7 +634,8 @@ export function createServer(deps: {
       await requireFiles(ctx, fileIds, null);
     }
     const id = postId();
-    const refs = keptReferences(input.references);
+    const tagged = taggedIn(ctx, text);
+    const refs = [...keptReferences(input.references), ...tagged];
     const [created, existing] = (await db.run([
       {
         sql: `with made as (
@@ -669,17 +685,33 @@ export function createServer(deps: {
         : actionRefused("Choose a Space you can post to.");
     // Only a person's new Post asks agents to answer, so two agents can never keep each other talking.
     if (created && ctx.caller.kind === "person") {
-      const asked = new Set<string>();
-      for (const match of text.matchAll(MENTION)) {
-        const actor = ctx.byHandle.get(match[1]!.toLowerCase());
-        if (actor?.kind === "agent") asked.add(actor.id);
-      }
+      const asked = new Set(tagged.filter((tag) => tag.actorKind === "agent").map((tag) => tag.id));
       // A reply to an agent's Post is for that agent, tagged or not.
       if (created.parent_author && ctx.actors.get(created.parent_author)?.kind === "agent")
         asked.add(created.parent_author);
       await askAgents(ctx, created, [...asked].slice(0, 3));
     }
     return { id: post.id };
+  }
+
+  /**
+   * Who a text tags: each `@word` that names someone the writer can tag, kept
+   * by id. An edit keeps what a word already named in the Post, so a tag never
+   * moves to someone else because names changed in between.
+   */
+  function taggedIn(ctx: Context, text: string, before: readonly StoredRef[] = []): StoredTag[] {
+    const kept = new Map(before.filter(isTag).map((tag) => [tag.handle, tag]));
+    const tags = new Map<string, StoredTag>();
+    for (const match of text.matchAll(MENTION)) {
+      const handle = match[1]!.toLowerCase();
+      if (tags.has(handle)) continue;
+      const was = kept.get(handle);
+      const actor = was ? ctx.actors.get(was.id) : ctx.byHandle.get(handle);
+      if (actor) tags.set(handle, { kind: "mention", id: actor.id, handle, label: actor.name, actorKind: actor.kind });
+      // Someone the writer can no longer meet stays tagged as they were.
+      else if (was) tags.set(handle, was);
+    }
+    return [...tags.values()];
   }
 
   /** The references a Post keeps: people and Spaces by id, and Zo resources with the name and address they were added under. */
@@ -934,10 +966,21 @@ export function createServer(deps: {
     // Ordered content names every file the Post keeps; an edit of the text alone leaves its files as they are.
     const replaceFiles = input.body !== undefined;
     if (replaceFiles) await requireFiles(ctx, fileIds, input.postId);
+    // The Post's tags are settled again from the new text, keeping who each one already named.
+    const [before] = (await db.run([
+      {
+        sql: `select json_build_object('refs', refs)::text as data from post where id = $1 and author_id = $2`,
+        params: [input.postId, ctx.caller.id],
+      },
+    ])) as [{ refs: StoredRef[] } | null];
+    const refs = before
+      ? [...before.refs.filter((ref) => ref.kind !== "mention"), ...taggedIn(ctx, text, before.refs)]
+      : [];
     const [updated, current] = (await db.run([
       {
         sql: `with updated as (
-                update post set text = $2, body = $3::jsonb, tags = $4::text[], revision = revision + 1, edited_at = now()
+                update post set text = $2, body = $3::jsonb, tags = $4::text[], refs = $10::jsonb,
+                       revision = revision + 1, edited_at = now()
                 where id = $1 and author_id = $5 and revision = $6 and space_id = any($7::text[])
                 returning id
               ), dropped as (
@@ -965,6 +1008,7 @@ export function createServer(deps: {
           ctx.writable,
           fileIds,
           replaceFiles,
+          JSON.stringify(refs),
         ],
       },
       {
@@ -1683,6 +1727,27 @@ export function createServer(deps: {
     }
   }
 
+  /**
+   * The tags to make a Topic from: every tag on a Post the caller can see,
+   * the most used first, with how many Posts carry it. A tag used only in a
+   * Space they cannot see is not listed.
+   */
+  async function topicTags(ctx: Context) {
+    const [tags] = (await db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object('tag', used.tag, 'posts', used.posts)
+                order by used.posts desc, used.tag), '[]')::text as data
+              from (
+                select tag, count(*) as posts from post p, unnest(p.tags) as tag
+                where p.space_id = any($1::text[])
+                group by tag order by count(*) desc, tag limit 300
+              ) used`,
+        params: [ctx.visible],
+      },
+    ])) as [{ tag: string; posts: number }[]];
+    return { tags: tags.map((used) => ({ tag: used.tag, posts: Number(used.posts) })) };
+  }
+
   async function deleteTopic(ctx: Context, raw: Record<string, unknown>) {
     if (ctx.caller.kind !== "person") throw actionRefused("Only a person can change Topics.");
     await db.run([{ sql: `delete from topic where id = $1`, params: [String(raw.topicId ?? "")] }]);
@@ -1847,6 +1912,8 @@ export function createServer(deps: {
         return saveTopic(ctx, raw);
       case "cloud.topic.delete":
         return deleteTopic(ctx, raw);
+      case "cloud.topic.tags":
+        return topicTags(ctx);
       default: {
         const empty = EMPTY[action];
         if (empty) return empty(ctx);

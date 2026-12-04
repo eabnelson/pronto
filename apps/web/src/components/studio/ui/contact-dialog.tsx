@@ -27,7 +27,6 @@ import {
 } from "../../../shared/agent-setup-paths";
 import { useZoInstallationSection, ZoAgentSetup } from "./zo-agent-setup";
 import { useDeleteContact } from "./delete-contact";
-import { TAG_FIELD } from "./identity-fields";
 import { acceptsPhoto, PHOTO_OPEN_ERROR, PHOTO_TYPE_ERROR, squarePhoto } from "./square-photo";
 import {
   contactIdentifier,
@@ -157,8 +156,6 @@ export function ContactDialog({
     [photo, setPhoto] = useState<string | null | undefined>(undefined),
     [preparing, setPreparing] = useState(false),
     [name, setName] = useState(person ? (person.nickname ?? person.name) : ""),
-    // Their tag in this Studio, which the Owner sets like a nickname (ADR 0055).
-    [tag, setTag] = useState(person?.tag ?? ""),
     // Adding: the phone numbers and emails typed so far, one field each.
     [drafts, setDrafts] = useState<Record<ContactIdentifierKind, string[]>>({ phone: [""], email: [""] });
   const upload = useRef<HTMLInputElement>(null);
@@ -249,11 +246,9 @@ export function ContactDialog({
       setSaving(true);
       try {
         if (isApp) await app.saveSpaces();
-        const newTag = tag.trim().replace(/^@/u, "").toLowerCase();
         await editContact(person.id, {
           displayName,
           ...(photo !== undefined ? { photo } : {}),
-          ...(person.tag && newTag && newTag !== person.tag ? { tag: newTag } : {}),
         });
         onSaved(person.id);
       } catch (error) {
@@ -575,27 +570,6 @@ export function ContactDialog({
                   placeholder="What you call them"
                 />
               </label>
-              {person?.tag && (
-                <label className={s.field}>
-                  Tag
-                  <div className={s.handleInput}>
-                    <span aria-hidden="true">@</span>
-                    <input
-                      className={s.input}
-                      name="tag"
-                      required
-                      {...TAG_FIELD}
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      disabled={app.busy}
-                      value={tag}
-                      onChange={(e) => setTag(e.target.value)}
-                    />
-                  </div>
-                  <small className={s.muted}>Unique in this Studio. Their old tag keeps working here.</small>
-                </label>
-              )}
             </>
           )}
           {isAgent && (

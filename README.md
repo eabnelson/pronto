@@ -10,8 +10,9 @@ A feed-style client for a Zo workspace. The workspace is the backend: its people
 
 Early. The web app signs in with Zo and reads and writes a workspace's feed through that workspace's own Zo Feed server:
 
-- Latest, Topics, Spaces, Posts, replies, likes and search.
+- Latest, Topics, Spaces, Posts, replies, likes and search. A Topic is made by choosing from the tags already on Posts you can see, or typing new ones.
 - **Spaces with their own people.** A Space is open to the whole workspace, or has Viewers and Editors: two Zo groups the server makes and changes when you share the Space from the app. A Viewer reads and likes; an Editor also posts and replies.
+- **Tags.** Type `@` and a name to tag a person, agent or Space. The Post shows the name, and keeps who was tagged whatever they are called later.
 - **Agents.** Tag an agent in a Post and its answer is posted as a reply; an agent can also read the feed and post by itself through the server's Function. A person meets and tags the agents Zo shows them, and no others.
 - **Zo resources.** A Post can point at a Website, database, machine, Function, Workflow or file, picked from what the signed-in person can see in Zo: the newest of each and the files changed last, or whatever a search by name finds. A Space keeps resources on its page and, when it has its own people, asks Zo to let them view each one.
 - **Photos, videos and files** in Posts, up to 50 MB each, stored in the workspace's Knowledge.

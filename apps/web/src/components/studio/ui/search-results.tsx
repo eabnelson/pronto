@@ -18,12 +18,7 @@ export function SearchResults({
       {results
         .filter((result) => result.available)
         .map((result) => {
-          const detail =
-            result.kind === "profile"
-              ? result.handle
-                ? `@${result.handle}`
-                : null
-              : `${referenceKindLabel(result)}${result.handle ? ` · @${result.handle}` : ""}`;
+          const detail = result.kind === "profile" ? null : referenceKindLabel(result);
           return (
             <button key={result.kind + result.id} className={s.referenceResult} onClick={() => onOpen(result)}>
               <ReferenceBadge reference={result} />

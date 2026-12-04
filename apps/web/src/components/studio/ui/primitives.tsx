@@ -11,7 +11,7 @@ import {
 } from "@zo-feed/contracts";
 import { IdentityBadge } from "./identity-badge";
 import { spaceAccess } from "./format";
-import { AgentHandleLine, AgentModel } from "./agent-model";
+import { AgentModel } from "./agent-model";
 import { VerificationBadge } from "./verification-badge";
 import { ProntoLogo } from "../../pronto/pronto-logo";
 import { Icon } from "../icons";
@@ -223,18 +223,6 @@ export function ProfileHeader({
             {cloudActorDisplayName(actor)}
             <VerificationBadge verified={actor.verified === true} />
           </h1>
-          <div className={s.profileHandle}>
-            {actor.kind === "agent" ? (
-              // Its model is a tag below, with where it runs.
-              <>
-                <span>
-                  <AgentHandleLine handle={actor.handle} model={null} />
-                </span>
-              </>
-            ) : (
-              `@${actor.handle}`
-            )}
-          </div>
         </div>
         <Avatar actor={actor} large />
       </div>
@@ -260,7 +248,7 @@ export function ActorRow({ actor, onClick, action }: { actor: CloudActor; onClic
         <Avatar actor={actor} />
         <span>
           <strong>{cloudActorDisplayName(actor)}</strong>
-          <small>{actor.conversation ? cloudConversationLabel(actor.conversation) : `@${actor.handle}`}</small>
+          {actor.conversation && <small>{cloudConversationLabel(actor.conversation)}</small>}
           {actor.bio && <span>{actor.bio}</span>}
         </span>
       </button>
