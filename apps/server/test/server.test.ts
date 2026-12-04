@@ -1,7 +1,8 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { CloudPost } from "@zo-feed/contracts";
 import { answer, type Caller, type FeedState, type Server } from "../src/index";
-import { createLocalServer, localDirectory, LOCAL_WORKSPACE_ID, SAMPLE_WORKSPACE } from "../src/local";
+import { outcomeFrom } from "../src/agents";
+import { createLocalServer, localAgents, localDirectory, LOCAL_WORKSPACE_ID, SAMPLE_WORKSPACE } from "../src/local";
 
 const alex: Caller = { kind: "person", id: "usr_alex" };
 const sam: Caller = { kind: "person", id: "usr_sam" };
@@ -296,5 +297,109 @@ describe("the envelope", () => {
     const bad = await answer(server, alex, { actionId: "cloud.post.create", input: { text: 5 } }, "w");
     expect(bad.ok).toBe(false);
     expect((bad as { status: number }).status).toBe(400);
+  });
+});
+
+describe("agents", () => {
+  const read = (s: Server, caller: Caller = alex) =>
+    s.handle(caller, "cloud.state.read", { mode: "latest" }) as Promise<FeedState>;
+  const say = (s: Server, caller: Caller, text: string, extra: Record<string, unknown> = {}) =>
+    s.handle(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text, ...extra }) as Promise<{ id: string }>;
+
+  test("tagging an agent sends it the thread, and its answer is posted as its reply", async () => {
+    const agents = localAgents((_agent, text) => (text.includes("lunch") ? "Tacos. #food" : "Noted."));
+    const { server: s } = await createLocalServer({ agents });
+    const asked = await say(s, alex, "@scout where should we get lunch?");
+    expect(agents.sent).toHaveLength(1);
+    expect(agents.sent[0]!.agentId).toBe("agt_scout");
+    expect(agents.sent[0]!.text).toContain("[Alex Rivera] @scout where should we get lunch?");
+    expect(agents.sent[0]!.text).toContain("Tagged by: Alex Rivera");
+    const state = await read(s);
+    const reply = state.posts.find((p) => p.parentId === asked.id)!;
+    expect(reply.text).toBe("Tacos. #food");
+    expect(reply.author.id).toBe("agt_scout");
+    expect(reply.tags).toEqual([]);
+    const question = state.posts.find((p) => p.id === asked.id)!;
+    expect(question.workState).toBeNull();
+    expect(question.agentReplies).toBeUndefined();
+    // A second read posts nothing more.
+    expect((await read(s)).posts).toHaveLength(2);
+
+    // Replying to the agent's Post asks it again, in the same session, with only what is new.
+    await say(s, sam, "And for dinner?", { parentId: reply.id });
+    expect(agents.sent).toHaveLength(2);
+    expect(agents.sent[1]!.sessionId).toBe(agents.sent[0]!.sessionId);
+    expect(agents.sent[1]!.text).toContain("[Sam Okafor] And for dinner?");
+    expect(agents.sent[1]!.text).not.toContain("lunch");
+    const later = await read(s);
+    expect(later.posts.filter((p) => p.author.id === "agt_scout").map((p) => p.text)).toEqual([
+      "Noted.",
+      "Tacos. #food",
+    ]);
+  });
+
+  test("a Post says an agent is replying until it has", async () => {
+    const agents = localAgents(() => "Here.", 60_000);
+    const { server: s } = await createLocalServer({ agents });
+    const asked = await say(s, alex, "@scout and @ledger, a question");
+    expect(agents.sent.map((sent) => sent.agentId).sort()).toEqual(["agt_ledger", "agt_scout"]);
+    const post = (await read(s)).posts.find((p) => p.id === asked.id)!;
+    expect(post.workState).toBe("running");
+    expect(post.agentReplies?.map((reply) => [reply.name, reply.state])).toEqual([
+      ["Ledger", "replying"],
+      ["Scout", "replying"],
+    ]);
+  });
+
+  test("a failed turn and an agent with nothing to say post no reply", async () => {
+    const agents = localAgents((agent) => {
+      if (agent === "agt_ledger") throw new Error("insufficient_credit");
+      return "(no reply)";
+    });
+    const { server: s } = await createLocalServer({ agents });
+    const quiet = await say(s, alex, "@scout fyi, nothing needed");
+    const broken = await say(s, alex, "@ledger what did we spend?");
+    const state = await read(s);
+    expect(state.posts).toHaveLength(2);
+    expect(state.posts.find((p) => p.id === quiet.id)!.agentReplies).toBeUndefined();
+    expect(state.posts.find((p) => p.id === broken.id)!.agentReplies).toEqual([
+      { agentId: "agt_ledger", name: "Ledger", state: "failed" },
+    ]);
+  });
+
+  test("an agent's own Post asks no agent, and an agent can read the guide", async () => {
+    const agents = localAgents();
+    const { server: s } = await createLocalServer({ agents });
+    await say(s, scout, "@ledger can you check this?");
+    expect(agents.sent).toHaveLength(0);
+    const guide = (await s.handle(scout, "guide")) as { you: { name: string }; spaces: { handle: string }[] };
+    expect(guide.you.name).toBe("Scout");
+    expect(guide.spaces.map((space) => space.handle)).toContain("home");
+  });
+
+  test("a session's history is read one turn at a time, oldest first", () => {
+    const chunk = (text: string) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+    const history = [
+      { seq: 9, kind: "input", turn_id: "t3" },
+      { seq: 8, kind: "turn_ended", turn_id: "t2", outcome: "failed", reason: "model_error" },
+      { seq: 7, kind: "input", turn_id: "t2" },
+      { seq: 6, kind: "turn_ended", turn_id: "t1", outcome: "completed" },
+      { seq: 5, kind: "response", turn_id: "t1", updates: [chunk("The "), chunk("answer.")] },
+      { seq: 4, kind: "tool_results", turn_id: "t1" },
+      {
+        seq: 3,
+        kind: "response",
+        turn_id: "t1",
+        updates: [
+          { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } },
+          chunk("Let me look."),
+        ],
+      },
+      { seq: 2, kind: "input", turn_id: "t1" },
+    ];
+    expect(outcomeFrom(history, [])).toEqual({ state: "completed", turnId: "t1", text: "The answer." });
+    expect(outcomeFrom(history, ["t1"])).toEqual({ state: "failed", turnId: "t2", reason: "model_error" });
+    expect(outcomeFrom(history, ["t1", "t2"])).toEqual({ state: "running" });
+    expect(outcomeFrom([], [])).toEqual({ state: "running" });
   });
 });

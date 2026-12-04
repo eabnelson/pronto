@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
+import type { AgentOutcome, AgentRunner } from "./agents";
 import { createServer, type Server } from "./core";
 import { migrate, SqlError, type Db, type Statement } from "./db";
 import type { Directory, DirectoryState } from "./directory";
@@ -62,15 +63,53 @@ export function localDirectory(
   };
 }
 
+/**
+ * Stand-in agents: each message is answered by `reply`, once `delayMs` has
+ * passed. `reply` returns the agent's words, or throws to fail the turn.
+ * `sent` keeps what each agent was sent, for tests to read.
+ */
+export function localAgents(
+  reply: (agentId: string, text: string) => string = (_agent, text) =>
+    `Here is what I can add (a sample agent's answer). You sent ${text.length} characters.`,
+  delayMs = 0,
+): AgentRunner & { sent: { agentId: string; sessionId: string; text: string }[] } {
+  const sessions = new Map<string, { turnId: string; at: number; agentId: string; text: string }[]>();
+  const sent: { agentId: string; sessionId: string; text: string }[] = [];
+  return {
+    sent,
+    async send(agentId, text, sessionId) {
+      const id = sessionId ?? `ses_${crypto.randomUUID()}`;
+      const turns = sessions.get(id) ?? [];
+      const turnId = `turn_${crypto.randomUUID()}`;
+      turns.push({ turnId, at: Date.now(), agentId, text });
+      sessions.set(id, turns);
+      sent.push({ agentId, sessionId: id, text });
+      return { sessionId: id, messageId: `msg_${turnId}` };
+    },
+    async outcome(sessionId, settledTurnIds): Promise<AgentOutcome> {
+      const turn = (sessions.get(sessionId) ?? []).find((candidate) => !settledTurnIds.includes(candidate.turnId));
+      if (!turn || Date.now() - turn.at < delayMs) return { state: "running" };
+      try {
+        return { state: "completed", turnId: turn.turnId, text: reply(turn.agentId, turn.text) };
+      } catch (error) {
+        return { state: "failed", turnId: turn.turnId, reason: error instanceof Error ? error.message : "failed" };
+      }
+    },
+  };
+}
+
 export const LOCAL_WORKSPACE_ID = "wsp_local";
 
-export async function createLocalServer(options: { directory?: Directory } = {}): Promise<{ server: Server; db: Db }> {
+export async function createLocalServer(
+  options: { directory?: Directory; agents?: AgentRunner } = {},
+): Promise<{ server: Server; db: Db }> {
   const db = localDb();
   await migrate(db);
   const server = createServer({
     db,
     directory: options.directory ?? localDirectory(),
     config: { workspaceId: LOCAL_WORKSPACE_ID },
+    agents: options.agents ?? localAgents(undefined, 4000),
   });
   return { server, db };
 }

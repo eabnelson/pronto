@@ -13,6 +13,7 @@ import {
   type CloudTopic,
   type PostBody,
 } from "@zo-feed/contracts";
+import type { AgentRunner } from "./agents";
 import { SqlError, type Db, type Statement } from "./db";
 import type { AgentInfo, Directory, DirectoryState, Person } from "./directory";
 
@@ -59,9 +60,16 @@ type PostRow = {
   likes: number;
   liked: boolean;
   replies: number;
+  turns: { agent_id: string; status: string }[] | null;
 };
 
 const SPACE_TTL_MS = 15_000;
+/** How long an agent has to answer before its turn is given up on. */
+const TURN_DEADLINE_SECONDS = 10 * 60;
+/** How often a read looks for unanswered turns when this instance knows of none. */
+const TURN_CHECK_MS = 30_000;
+/** An agent that was tagged and has nothing to say answers with this, and no reply is posted. */
+const NO_REPLY = /^\(?no reply\)?\.?$/i;
 const HOME_ID = "home";
 const EMOJI = ["✨", "🌿", "🧭", "📚", "🎨", "🛠️", "🚀", "🍳", "🏡", "🎧", "📈", "🧪", "🗺️", "💡", "🪴", "🎯"];
 const HASHTAG = /(?<![\w/&#])#([A-Za-z0-9_]{1,40})\b/gu;
@@ -100,7 +108,10 @@ const postJson = (row: string, viewer: string) => `json_build_object(
   'created_at', ${row}.created_at, 'edited_at', ${row}.edited_at,
   'likes', (select count(*) from post_like l where l.post_id = ${row}.id),
   'liked', exists (select 1 from post_like l where l.post_id = ${row}.id and l.actor_id = ${viewer}),
-  'replies', (select count(*) from post r where r.parent_id = ${row}.id))`;
+  'replies', (select count(*) from post r where r.parent_id = ${row}.id),
+  'turns', (select json_agg(json_build_object('agent_id', t.agent_id, 'status', t.status) order by t.created_at)
+            from agent_turn t where t.post_id = ${row}.id
+              and (t.status = 'running' or (t.status = 'failed' and t.settled_at > now() - interval '1 day'))))`;
 
 let lastPostMs = 0;
 let postSequence = 0;
@@ -127,8 +138,8 @@ const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'editors_group_id', editors_group_id, 'archived', archived, 'created_by', created_by
 ) order by home desc, lower(name)), '[]')::text as data from space`;
 
-export function createServer(deps: { db: Db; directory: Directory; config: ServerConfig }) {
-  const { db, directory, config } = deps;
+export function createServer(deps: { db: Db; directory: Directory; config: ServerConfig; agents?: AgentRunner }) {
+  const { db, directory, config, agents } = deps;
   let spaceCache: { at: number; rows: Promise<SpaceRow[]> } | null = null;
 
   const readSpaces = () => {
@@ -333,6 +344,11 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
         },
       ];
     });
+    const agentReplies = (row.turns ?? []).flatMap((turn) => {
+      const agent = ctx.actors.get(turn.agent_id);
+      const state = turn.status === "running" ? ("replying" as const) : ("failed" as const);
+      return agent ? [{ agentId: agent.id, name: agent.name, state }] : [];
+    });
     return {
       id: row.id,
       author,
@@ -352,7 +368,8 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
       reposts: 0,
       sends: 0,
       workId: null,
-      workState: null,
+      workState: agentReplies.some((reply) => reply.state === "replying") ? "running" : null,
+      ...(agentReplies.length ? { agentReplies } : {}),
       via: row.via,
       tags,
       can: {
@@ -472,7 +489,8 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
               where ($11::text is null or parent.id is not null)
                 and coalesce(parent.space_id, $2) = any($12::text[])
               on conflict (author_id, client_key) where client_key is not null do nothing
-              returning json_build_object('id', id)::text as data`,
+              returning json_build_object('id', id, 'root_id', root_id, 'parent_author',
+                (select parent.author_id from post parent where parent.id = post.parent_id))::text as data`,
         params: [
           id,
           destination,
@@ -492,13 +510,239 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
         sql: `select json_build_object('id', id)::text as data from post where author_id = $1 and client_key = $2`,
         params: [ctx.caller.id, input.clientId],
       },
-    ])) as [{ id: string } | null, { id: string } | null];
+    ])) as [{ id: string; root_id: string; parent_author: string | null } | null, { id: string } | null];
     const post = created ?? existing;
     if (!post)
       throw input.parentId
         ? actionNotFound("That Post is unavailable, or you can't reply in its Space.")
         : actionRefused("Choose a Space you can post to.");
+    // Only a person's new Post asks agents to answer, so two agents can never keep each other talking.
+    if (created && ctx.caller.kind === "person") {
+      const asked = new Set<string>();
+      for (const match of text.matchAll(MENTION)) {
+        const actor = ctx.byHandle.get(match[1]!.toLowerCase());
+        if (actor?.kind === "agent") asked.add(actor.id);
+      }
+      // A reply to an agent's Post is for that agent, tagged or not.
+      if (created.parent_author && ctx.actors.get(created.parent_author)?.kind === "agent")
+        asked.add(created.parent_author);
+      await askAgents(ctx, created, [...asked].slice(0, 3));
+    }
     return { id: post.id };
+  }
+
+  type ThreadLine = { id: string; author_id: string; text: string; created_at: string };
+
+  /** What an agent is sent: the thread it was tagged in, and how its answer gets back. */
+  function agentMessage(ctx: Context, lines: ThreadLine[], spaceName: string, first: boolean) {
+    const said = lines
+      .map((line) => `[${ctx.actors.get(line.author_id)?.name ?? "Someone"}] ${line.text.slice(0, 4000)}`)
+      .join("\n\n");
+    if (!first) return `More in the Zo Feed thread, from ${ctx.me.name}:\n\n${said}`;
+    return [
+      "You were tagged in Zo Feed, this workspace's feed of Posts.",
+      "Whatever you reply to this message is posted in the thread under your name, so write only what the people there should read. Do not post your reply yourself.",
+      'If you have nothing to add, reply with exactly "(no reply)".',
+      'If you have use of the "Zo Feed server" Function, you can read more of the feed or make other Posts with it: invoke it (contract version 1) with {"action": "guide"} first.',
+      "",
+      `Space: ${spaceName}`,
+      `Tagged by: ${ctx.me.name}`,
+      "",
+      "The thread so far:",
+      "",
+      said,
+    ].join("\n");
+  }
+
+  /**
+   * Sends the thread to each agent the Post asks, one Zo session per thread
+   * and agent, and records the turn so a later read can collect the answer.
+   */
+  async function askAgents(ctx: Context, post: { id: string; root_id: string }, agentIds: string[]) {
+    if (!agents || !agentIds.length) return;
+    const [thread, earlier] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'space', (select s.name from space s join post p on p.space_id = s.id where p.id = $1),
+                'lines', (select coalesce(json_agg(json_build_object('id', id, 'author_id', author_id, 'text', text,
+                           'created_at', created_at) order by created_at, id), '[]')
+                          from (select * from post where root_id = $2 order by created_at desc, id desc limit 40) recent)
+              )::text as data`,
+        params: [post.id, post.root_id],
+      },
+      {
+        sql: `select coalesce(json_agg(json_build_object('agent_id', agent_id, 'session_id', session_id,
+                'created_at', created_at) order by created_at), '[]')::text as data
+              from agent_turn where root_id = $1 and agent_id = any($2::text[]) and session_id is not null`,
+        params: [post.root_id, agentIds],
+      },
+    ])) as [
+      { space: string | null; lines: ThreadLine[] },
+      { agent_id: string; session_id: string; created_at: string }[],
+    ];
+    await Promise.all(
+      agentIds.map(async (agentId) => {
+        const last = earlier.filter((turn) => turn.agent_id === agentId).at(-1);
+        // A session already holds what was sent before, so a later tag sends only what is new.
+        const lines = last
+          ? thread.lines.filter(
+              (line) => line.author_id !== agentId && Date.parse(line.created_at) > Date.parse(last.created_at),
+            )
+          : thread.lines;
+        const message = agentMessage(
+          ctx,
+          lines.length ? lines : thread.lines.filter((line) => line.id === post.id),
+          thread.space ?? "Home",
+          !last,
+        );
+        let sent: { sessionId: string; messageId: string } | null = null;
+        try {
+          sent = await agents.send(agentId, message, last?.session_id ?? null);
+        } catch (error) {
+          console.error("agent send failed", agentId, error instanceof Error ? error.message : error);
+        }
+        await db.run([
+          {
+            sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, session_id, message_id, status, reason, settled_at)
+                  values ($1, $2, $3, $4, $5, $6, $7, $8, $9, case when $8 = 'failed' then now() end)
+                  on conflict (post_id, agent_id) do nothing`,
+            params: [
+              `trn_${crypto.randomUUID()}`,
+              post.id,
+              post.root_id,
+              agentId,
+              ctx.caller.id,
+              sent?.sessionId ?? null,
+              sent?.messageId ?? null,
+              sent ? "running" : "failed",
+              sent ? null : "not_sent",
+            ],
+          },
+        ]);
+      }),
+    );
+    turnsPending = true;
+  }
+
+  let turnsPending = true;
+  let turnsCheckedAt = 0;
+  let settling: Promise<void> | null = null;
+
+  /**
+   * Collects the answers agents have finished: each becomes a reply under the
+   * agent's name. Zo holds the turns, so this runs when someone reads the
+   * feed, and the apps keep reading while a Post says an agent is replying.
+   * A turn leaves `running` exactly once: answered, failed, or out of time.
+   */
+  function settleTurns(): Promise<void> {
+    if (!agents) return Promise.resolve();
+    if (!turnsPending && Date.now() - turnsCheckedAt < TURN_CHECK_MS) return Promise.resolve();
+    settling ??= settleNow(agents)
+      .catch((error) => console.error("agent turns not settled", error instanceof Error ? error.message : error))
+      .finally(() => {
+        settling = null;
+      });
+    return settling;
+  }
+
+  async function settleNow(runner: AgentRunner) {
+    turnsCheckedAt = Date.now();
+    const [running] = (await db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object('id', t.id, 'session_id', t.session_id,
+                'age', extract(epoch from now() - t.created_at),
+                'settled', (select coalesce(json_agg(s.turn_id), '[]') from agent_turn s
+                            where s.session_id = t.session_id and s.turn_id is not null)
+              ) order by t.created_at, t.id), '[]')::text as data
+              from agent_turn t where t.status = 'running'`,
+      },
+    ])) as [{ id: string; session_id: string; age: number; settled: string[] }[]];
+    turnsPending = running.length > 0;
+    // A session answers its messages in order, so only its oldest unanswered turn can be ready.
+    const oldest = running.filter(
+      (turn, index) => running.findIndex((t) => t.session_id === turn.session_id) === index,
+    );
+    await Promise.all(
+      oldest.map(async (turn) => {
+        const outcome = await runner.outcome(turn.session_id, turn.settled);
+        if (outcome.state === "running") {
+          if (turn.age > TURN_DEADLINE_SECONDS) await failTurn(turn.id, null, "timed_out");
+          return;
+        }
+        if (outcome.state === "failed") {
+          await failTurn(turn.id, outcome.turnId, outcome.reason);
+          return;
+        }
+        const text = outcome.text.slice(0, 20_000);
+        const reply = text && !NO_REPLY.test(text) ? postId() : null;
+        await db.run([
+          {
+            sql: `with claimed as (
+                    update agent_turn set status = 'answered', turn_id = $2, reply_id = $3, settled_at = now()
+                    where id = $1 and status = 'running' returning post_id, agent_id
+                  ), made as (
+                    insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via)
+                    select $3, parent.space_id, claimed.agent_id, 'agent', parent.id, parent.root_id, $4, $5::text[], $6::jsonb
+                    from claimed join post parent on parent.id = claimed.post_id
+                    where $3::text is not null
+                    returning id
+                  ) select json_build_object('claimed', (select count(*) from claimed), 'made', (select count(*) from made))::text as data`,
+            params: [
+              turn.id,
+              outcome.turnId,
+              reply,
+              text,
+              hashtags(text),
+              JSON.stringify({ kind: "agent", label: null }),
+            ],
+          },
+        ]);
+      }),
+    );
+  }
+
+  const failTurn = (id: string, turnId: string | null, reason: string) =>
+    db.run([
+      {
+        sql: `update agent_turn set status = 'failed', turn_id = $2, reason = $3, settled_at = now()
+              where id = $1 and status = 'running'`,
+        params: [id, turnId, reason.slice(0, 200)],
+      },
+    ]);
+
+  /** What an agent reads first: what the feed is, where it can post, and each action with an example. */
+  function guide(ctx: Context) {
+    return {
+      about:
+        'Zo Feed is this workspace\'s feed. A Space is a collection of Posts; people and agents post, reply and like. Every action is one invocation of this Function with {"action": "<name>", "input": {…}}.',
+      you: { id: ctx.me.id, name: ctx.me.name, handle: ctx.me.handle },
+      spaces: [...ctx.actors.values()]
+        .filter((actor) => actor.kind === "space" && !actor.archived)
+        .map((space) => ({ id: space.id, name: space.name, handle: space.handle, canPost: space.canPost === true })),
+      actions: {
+        "cloud.state.read": {
+          does: "The newest Posts you can see. `scopeId` narrows to one Space or one author; `topic` to a Topic by name.",
+          input: { limit: 20 },
+        },
+        "cloud.post.thread.read": { does: "One Post with its whole thread.", input: { postId: "<post id>" } },
+        "cloud.post.create": {
+          does: "Makes a Post in a Space (Home when `destinationId` is left out), or a reply when `parentId` is set. `#word` tags it and `@handle` mentions a person, agent or Space.",
+          input: { text: "Shipped the new onboarding flow #launch", destinationId: "<space id>" },
+        },
+        "cloud.post.react": {
+          does: "Likes a Post, or takes the like back.",
+          input: { postId: "<post id>", kind: "like", active: true },
+        },
+        "cloud.reference.search": {
+          does: "Finds Spaces, people, agents and Posts by words.",
+          input: { query: "onboarding" },
+        },
+      },
+      notes: [
+        "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
+        "A refusal comes back as {ok: false, result: {code, message}}; the message says what to change.",
+      ],
+    };
   }
 
   async function updatePost(ctx: Context, raw: Record<string, unknown>) {
@@ -921,7 +1165,12 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
     const action = actionId.replace(/^studio\./, "cloud.");
     const input = { ...raw, studioId: config.workspaceId };
     const ctx = await context(caller);
+    // A read is when finished agent answers are collected, so the reader sees them in this same answer.
+    if (/^cloud\.(bootstrap|state\.read|post\.read|post\.thread\.read)$/.test(action)) await settleTurns();
     switch (action) {
+      case "guide":
+      case "cloud.guide":
+        return guide(ctx);
       case "cloud.bootstrap":
         return readState(ctx, { studioId: config.workspaceId, mode: "latest" });
       case "cloud.state.read":

@@ -76,12 +76,12 @@ export function matchingPeople(actors: readonly CloudActor[], query: string, me:
 /** Someone or something to tag, with a line saying what it is when its @handle isn't enough. */
 export type TagCandidate = CloudActor & { detail?: string };
 
-/** "Sam Rivera’s agent", "Your agent" or "This Studio’s agent": whose an agent you can tag is. */
+/** "Sam Rivera’s agent", "Your agent" or "Workspace agent": whose an agent you can tag is. */
 export function agentOwnerLine(agent: CloudAskableAgent): string {
   return agent.yours
     ? "Your agent"
     : agent.studioAgent
-      ? "This Studio’s agent"
+      ? "Workspace agent"
       : agent.ownerName
         ? `${agent.ownerName}’s agent`
         : "Someone’s agent";

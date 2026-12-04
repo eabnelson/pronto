@@ -26,6 +26,7 @@ import { CloudImage } from "./cloud-image";
 import { AttachmentGallery } from "./attachments";
 import { age } from "./format";
 import { postPreview } from "./post-preview";
+import { TypingIndicator } from "./typing-indicator";
 import { POST_TAG } from "../../../shared/post-text";
 import { Icon } from "../icons";
 import s from "../studio-app.module.css";
@@ -399,10 +400,31 @@ export function PostCard({
                 )}
               </div>
             )}
+            {post.agentReplies?.length ? <AgentReplies replies={post.agentReplies} /> : null}
           </div>
         </article>
       </PostTagScope.Provider>
     </RecentItemSpaceContext.Provider>
+  );
+}
+
+/**
+ * Agents tagged in this Post that have not answered: typing dots while one
+ * writes, and a plain line for one that could not. Its answer, when it comes,
+ * is an ordinary reply.
+ */
+function AgentReplies({ replies }: { replies: NonNullable<CloudPost["agentReplies"]> }) {
+  const failed = replies.filter((reply) => reply.state === "failed").map((reply) => reply.name);
+  return (
+    <div className={s.agentReplies}>
+      <TypingIndicator names={replies.filter((reply) => reply.state === "replying").map((reply) => reply.name)} />
+      {failed.length > 0 && (
+        <p className={s.muted}>
+          {new Intl.ListFormat(undefined, { type: "conjunction" }).format(failed)} couldn’t reply. Tag{" "}
+          {failed.length === 1 ? "it" : "them"} again to retry.
+        </p>
+      )}
+    </div>
   );
 }
 

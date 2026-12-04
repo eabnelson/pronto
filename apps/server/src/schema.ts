@@ -69,6 +69,32 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create unique index topic_name on topic (lower(name))`,
     ],
   },
+  {
+    name: "0002-agent-turns",
+    statements: [
+      // One row each time a Post asks an agent to answer. Zo holds the turn itself; this
+      // holds where to look for it and what became of it.
+      // Owns: agent_turn.status. running -> answered | failed, set only in agents' settle step in core.ts.
+      `create table agent_turn (
+        id text primary key,
+        post_id text not null references post(id) on delete cascade,
+        root_id text not null,
+        agent_id text not null,
+        asked_by text not null,
+        session_id text,
+        message_id text,
+        turn_id text,
+        status text not null check (status in ('running', 'answered', 'failed')),
+        reason text,
+        reply_id text,
+        created_at timestamptz not null default now(),
+        settled_at timestamptz,
+        unique (post_id, agent_id)
+      )`,
+      `create index agent_turn_running on agent_turn (created_at) where status = 'running'`,
+      `create index agent_turn_thread on agent_turn (root_id, agent_id, created_at)`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

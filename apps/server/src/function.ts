@@ -9,6 +9,7 @@
  *
  * It never receives a Zo access token and never logs a token.
  */
+import { zoAgents } from "./agents";
 import { createServer, type Caller, type Server } from "./core";
 import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
 import { zoDirectory } from "./directory";
@@ -41,6 +42,7 @@ function serverFor(ctx: Context): Promise<Server> {
         db,
         directory: zoDirectory(zo, CONFIG),
         config: { workspaceId: CONFIG.workspaceId },
+        agents: zoAgents(zo),
       }),
     );
     ready = starting;

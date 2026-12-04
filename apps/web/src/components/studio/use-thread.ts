@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ThreadPostEntry } from "@zo-feed/contracts";
 import { POLL_LIVE_MS, threadHintId, useLiveHints } from "./live-hints";
-import { pollBackoff, startPolling } from "./poll-activity";
+import { pollBackoff, POLL_FAST_MS, startPolling } from "./poll-activity";
 import { keepsContent } from "./read-failure";
 import type { PageLoad } from "./ui/infinite-scroll";
 export type ThreadPage = {
@@ -152,7 +152,16 @@ export function useThread(
     // The socket coming up or going down starts over with a check, which catches up whatever was missed.
     const stop = startPolling({
       check: async () => (pending.current?.id === postId ? false : (await readThread(postId, false)) === "changed"),
-      delay: (quiet) => (live ? POLL_LIVE_MS : pollBackoff(quiet)),
+      delay: (quiet) => {
+        // An agent tagged in this thread is writing: keep looking so its reply shows when it lands.
+        const thread = current.current;
+        const awaited = thread
+          ? [thread.post, ...(thread.ancestors ?? []), ...thread.replies].some(
+              (entry) => "workState" in entry && entry.workState === "running",
+            )
+          : false;
+        return awaited ? POLL_FAST_MS : live ? POLL_LIVE_MS : pollBackoff(quiet);
+      },
     });
     // Hints that land during a read are answered by one more read after it.
     let reading = false,
