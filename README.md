@@ -61,6 +61,7 @@ There is no installer yet; these are the steps, done once per workspace through 
 7. `bun run --cwd apps/server bundle`, then upload the archive as the Function's source, build, deploy with entrypoints `invoke → main.mjs:invoke` and `http → main.mjs:default`, and activate.
 8. Create a public Website with the slug `zo-feed` and publish a route at `/` to the Function's `http` handler. A route points at one deployment, so point it at the new one after every deploy.
 9. Let workspace members read that Website (`zo.website.get` and `zo.website.list` on it), so the app can find the server for anyone who signs in.
+10. Grant the Workspace members group one more policy at the workspace: `zo.service_account.list` and `zo.website.list`, permitted only at Zo's workspace-level check (`when { resource is Zo::Workspace }`). A member with no workspace role needs it to sign in at all: Zo's approval page lists the service accounts a person may act as, and keeps Allow off when that list is refused. Zo still filters each row, so the member is shown no service account and only the Websites they were granted.
 
 `GET /health` on the Website answers with the server's version. It names no workspace: add `?workspace=<id>` and `serves` says whether this is that workspace's server.
 
