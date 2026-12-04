@@ -735,8 +735,8 @@ describe("agents", () => {
     const asked = await say(s, alex, "@scout where should we get lunch?");
     expect(agents.sent).toHaveLength(1);
     expect(agents.sent[0]!.agentId).toBe("agt_scout");
-    expect(agents.sent[0]!.text).toContain("[Alex Rivera] @scout where should we get lunch?");
-    expect(agents.sent[0]!.text).toContain("Tagged by: Alex Rivera");
+    expect(agents.sent[0]!.text).toContain(`[Alex Rivera, Post ${asked.id}] @scout where should we get lunch?`);
+    expect(agents.sent[0]!.text).toContain("Alex Rivera tagged you in Zo Feed");
     const state = await read(s);
     const reply = state.posts.find((p) => p.parentId === asked.id)!;
     expect(reply.text).toBe("Tacos. #food");
@@ -752,7 +752,8 @@ describe("agents", () => {
     await say(s, sam, "And for dinner?", { parentId: reply.id });
     expect(agents.sent).toHaveLength(2);
     expect(agents.sent[1]!.sessionId).toBe(agents.sent[0]!.sessionId);
-    expect(agents.sent[1]!.text).toContain("[Sam Okafor] And for dinner?");
+    expect(agents.sent[1]!.text).toContain("] And for dinner?");
+    expect(agents.sent[1]!.text).toContain("[Sam Okafor, Post ");
     expect(agents.sent[1]!.text).not.toContain("lunch");
     const later = await read(s);
     expect(later.posts.filter((p) => p.author.id === "agt_scout").map((p) => p.text)).toEqual([
@@ -813,9 +814,81 @@ describe("agents", () => {
     const thread = (await read(s, sam)).posts;
     expect(thread.find((p) => p.parentId === asked.id)).toMatchObject({ text: "Here.", author: { id: "agt_scout" } });
     expect(thread.find((p) => p.id === asked.id)!.agentReplies).toBeUndefined();
-    // By itself it still has no way in: its own place in a Space decides what it reads and posts.
+    // Once its answer is in, it has no way in by itself: its own place in a Space decides what it reads and posts.
     expect(((await s.handle(scout, "cloud.state.read", {})) as FeedState).posts).toEqual([]);
     expect((await refusal(s.handle(scout, "cloud.post.create", { text: "Me again", destinationId: id }))).message).toBe(
+      "Choose a Space you can post to.",
+    );
+  });
+
+  test("a tagged agent is told what the Post and its Space hold, and works there until it has answered", async () => {
+    // An agent that answers only when the test says so, so its turn can be looked at while it runs.
+    let answer: string | null = null;
+    const sent: string[] = [];
+    const agents = {
+      send: async (_agentId: string, text: string) => (sent.push(text), { sessionId: "ses_1", messageId: "msg_1" }),
+      outcome: async () =>
+        answer === null
+          ? ({ state: "running" } as const)
+          : ({ state: "completed", turnId: "turn_1", text: answer } as const),
+    };
+    const groups = localGroups({ grp_agents: [] });
+    const { server: s } = await createLocalServer({
+      agents,
+      groups,
+      directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
+      agentsGroupId: "grp_agents",
+    });
+    const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
+      s.handle(caller, action, input) as Promise<T>;
+    const { id } = await ask<{ id: string }>(sam, "cloud.space.create", {
+      name: "Launch",
+      description: "Everything for the spring launch.",
+    });
+    await ask(sam, "cloud.space.access.set", { spaceId: id, actorId: "usr_jo", role: "viewer" });
+    const orders = { id: "res_orders", label: "Orders", resourceType: "database" as const, href: null };
+    await ask(sam, "cloud.space.resource.add", { actorId: id, resource: orders });
+    const earlier = await say(s, sam, "The launch date moved to the 14th", { destinationId: id });
+    const site = { id: "res_launch_site", label: "Launch site", resourceType: "website" as const };
+    const asked = await say(s, sam, "@scout update the countdown on the site #launch", {
+      destinationId: id,
+      references: [{ kind: "resource", ...site, href: "https://launch.example.test/", tags: ["design"] }],
+    });
+
+    // The message is a piece of work: who asked, the Space and what it keeps, and what the Post carries.
+    const brief = sent[0]!;
+    expect(brief).toContain("Sam Okafor tagged you in Zo Feed");
+    expect(brief).toContain("People tag an agent when they need something done.");
+    expect(brief).toContain(`Space: Launch (id ${id}). Everything for the spring launch.`);
+    expect(brief).toContain("Editors: Alex Rivera, Sam Okafor");
+    expect(brief).toContain("Viewers: Jo Lindqvist");
+    expect(brief).toContain("  - Orders (database, Zo id res_orders)");
+    expect(brief).toContain(`[Sam Okafor, Post ${asked.id}] @scout update the countdown on the site #launch`);
+    expect(brief).toContain("  points at: Launch site (website, Zo id res_launch_site, https://launch.example.test/)");
+    expect(brief).toContain("  workspace tags: launch, design");
+    expect(brief).toContain(`{"action": "cloud.state.read", "input": {"scopeId": "${id}", "limit": 30}}`);
+    // It is let call the server, so it can go and look.
+    expect(groups.groups.grp_agents).toEqual(["agt_scout"]);
+
+    // While it works it reads the rest of the Space and can post there, and nowhere else.
+    const seen = (await ask<FeedState>(scout, "cloud.state.read", { scopeId: id })).posts.map((p) => p.id);
+    expect(seen.sort()).toEqual([earlier.id, asked.id].sort());
+    const report = await ask<{ id: string }>(scout, "cloud.post.create", {
+      text: "Countdown now ends on the 14th.",
+      destinationId: id,
+    });
+    expect((await ask<FeedState>(scout, "cloud.state.read", {})).actors.filter((a) => a.kind === "space")).toHaveLength(
+      1,
+    );
+    expect((await refusal(ask(scout, "cloud.space.update", { actorId: id, name: "Mine" }))).code).not.toBe("none");
+
+    // Its answer comes in, and with it the pass ends. What it posted stays.
+    answer = "Done: the site counts down to the 14th.";
+    const after = (await ask<FeedState>(sam, "cloud.state.read", { scopeId: id })).posts;
+    expect(after.find((p) => p.parentId === asked.id)?.text).toBe("Done: the site counts down to the 14th.");
+    expect(after.some((p) => p.id === report.id)).toBe(true);
+    expect((await ask<FeedState>(scout, "cloud.state.read", {})).posts).toEqual([]);
+    expect((await refusal(ask(scout, "cloud.post.create", { text: "One more", destinationId: id }))).message).toBe(
       "Choose a Space you can post to.",
     );
   });

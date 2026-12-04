@@ -51,7 +51,11 @@ function serverFor(ctx: Context): Promise<Server> {
       createServer({
         db,
         directory: zoDirectory(zo, CONFIG),
-        config: { workspaceId: CONFIG.workspaceId, agentsGroupId: CONFIG.agentsGroupId },
+        config: {
+          workspaceId: CONFIG.workspaceId,
+          agentsGroupId: CONFIG.agentsGroupId,
+          functionId: process.env.ZO_RESOURCE_ID,
+        },
         agents: zoAgents(zo),
         groups: zoGroups(zo, CONFIG.workspaceId),
         tags: zoTags(zo, CONFIG.workspaceId),

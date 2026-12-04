@@ -41,6 +41,8 @@ export type ServerConfig = {
   workspaceId: string;
   /** The Zo group whose members may call this server. An agent given a place in a Space is added to it. */
   agentsGroupId?: string | undefined;
+  /** This server's own Zo Function id, so an agent it tags is told exactly what to invoke. */
+  functionId?: string | undefined;
   /** How long the workspace's tags are remembered, when not a minute. Tests set 0. */
   tagsTtlMs?: number | undefined;
 };
@@ -374,13 +376,28 @@ export function createServer(deps: {
     const manages = (space: SpaceRow) => isOwner || (!space.home && space.created_by === caller.id);
     const roles = new Map<string, Role>();
     const members: Context["members"] = new Map();
+    // An agent someone tagged works in that Space as an Editor until its answer is in: whoever
+    // posts there asked it to, and lends it their own standing for that one piece of work.
+    const lent = new Set<string>();
+    if (caller.kind === "agent") {
+      const [asked] = (await db.run([
+        {
+          sql: `select coalesce(json_agg(distinct p.space_id), '[]')::text as data
+                from agent_turn t join post p on p.id = t.post_id
+                where t.agent_id = $1 and t.status = 'running'
+                  and t.created_at > now() - make_interval(secs => $2::int)`,
+          params: [caller.id, TURN_DEADLINE_SECONDS],
+        },
+      ])) as [string[]];
+      for (const spaceId of asked) lent.add(spaceId);
+    }
     await Promise.all(
       spaces.map(async (space) => {
         const [editors, viewers] = await Promise.all([
           space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
           space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
         ]);
-        const role = roleIn(space, { editors, viewers }, caller.id);
+        const role = lent.has(space.id) ? "editor" : roleIn(space, { editors, viewers }, caller.id);
         if (!role) return;
         roles.set(space.id, role);
         members.set(space.id, { editors, viewers });
@@ -948,31 +965,92 @@ export function createServer(deps: {
     });
   }
 
-  type ThreadLine = { id: string; author_id: string; text: string; created_at: string; files: string[] | null };
+  type ThreadLine = {
+    id: string;
+    author_id: string;
+    text: string;
+    created_at: string;
+    refs: StoredRef[] | null;
+    files: FileRow[] | null;
+  };
 
-  /** What an agent is sent: the thread it was tagged in, and how its answer gets back. */
-  function agentMessage(ctx: Context, lines: ThreadLine[], spaceName: string, first: boolean) {
-    const said = lines
-      .map(
-        (line) =>
-          `[${(ctx.actors.get(line.author_id) ?? ctx.unseen.get(line.author_id))?.name ?? "Someone"}] ${line.text.slice(0, 4000)}${
-            line.files?.length ? `\n(attached to Post ${line.id}: ${line.files.join(", ")})` : ""
-          }`,
-      )
-      .join("\n\n");
-    if (!first) return `More in the Zo Feed thread, from ${ctx.me.name}:\n\n${said}`;
+  /** A Zo resource as an agent is told of it: by the id its own Zo tools open it with. */
+  const resourceLine = (resource: {
+    label?: string | undefined;
+    type?: string | undefined;
+    id: string;
+    href?: string | null | undefined;
+  }) =>
+    `${resource.label ?? "Unnamed"} (${resource.type ?? "resource"}, Zo id ${resource.id}${resource.href ? `, ${resource.href}` : ""})`;
+
+  /** One Post of a thread as an agent reads it: who wrote it, the words, and everything it carries. */
+  function threadLine(ctx: Context, line: ThreadLine) {
+    const refs = line.refs ?? [];
+    const resources = refs.filter((ref) => ref.kind === "resource");
+    const tags = [
+      ...new Map(
+        [...refs.filter(isHashtag), ...resources.flatMap((ref) => ref.tags ?? [])].map((tag) => [
+          tag.id,
+          ctx.tags.byId.get(tag.id)?.name ?? ("label" in tag ? tag.label : tag.name),
+        ]),
+      ).values(),
+    ];
     return [
-      "You were tagged in Zo Feed, this workspace's feed of Posts.",
-      "Whatever you reply to this message is posted in the thread under your name, so write only what the people there should read. Do not post your reply yourself.",
-      'If you have nothing to add, reply with exactly "(no reply)".',
-      'If you have use of the "Zo Feed server" Function, you can read more of the feed or make other Posts with it: invoke it (contract version 1) with {"action": "guide"} first.',
+      `[${(ctx.actors.get(line.author_id) ?? ctx.unseen.get(line.author_id))?.name ?? "Someone"}, Post ${line.id}] ${line.text.slice(0, 4000)}`,
+      ...resources.map((ref) => `  points at: ${resourceLine({ ...ref, type: ref.resourceType })}`),
+      ...(tags.length ? [`  workspace tags: ${tags.join(", ")}`] : []),
+      ...(line.files ?? []).map((file) => `  file: ${file.name} (${file.mime_type}, artifact id ${file.id})`),
+    ].join("\n");
+  }
+
+  /**
+   * What an agent is sent when it is tagged: what is being asked, everything
+   * the Post and its Space carry, and how to find whatever else it needs.
+   * Someone tags an agent because they want something done, so the message
+   * reads as a piece of work and not as a notification.
+   */
+  function agentMessage(ctx: Context, lines: ThreadLine[], space: SpaceRow, rootId: string, first: boolean) {
+    const said = lines.map((line) => threadLine(ctx, line)).join("\n\n");
+    if (!first)
+      return [
+        `More in the Zo Feed thread, from ${ctx.me.name}. As before: treat it as a request, do the work, and answer with the result, which is posted in the thread for you.`,
+        "",
+        said,
+      ].join("\n");
+    const everyone = [...ctx.dir.people, ...ctx.dir.agents];
+    const named = (role: Role) =>
+      everyone
+        .filter((one) => ctx.roleOf(space.id, one.id) === role)
+        .map((one) => one.name)
+        .slice(0, 40)
+        .join(", ");
+    const fn = config.functionId ? `function id ${config.functionId}, ` : "";
+    return [
+      `${ctx.me.name} tagged you in Zo Feed, this workspace's feed of Posts.`,
       "",
-      `Space: ${spaceName}`,
-      `Tagged by: ${ctx.me.name}`,
+      "People tag an agent when they need something done. Read the Post as a request: work out what is being asked, gather what you need, do it with the tools and access you have in Zo, and answer with the result. Ask a question only when you cannot go on without the answer.",
+      'Whatever you reply to this message is posted in the thread under your name, so write only what the people there should read, and do not post your reply yourself. If nothing is being asked of you, reply with exactly "(no reply)".',
       "",
-      "The thread so far:",
+      `Space: ${space.name} (id ${space.id})${space.description ? `. ${space.description}` : ""}`,
+      `Editors: ${named("editor") || "none"}`,
+      `Viewers: ${named("viewer") || "none"}`,
+      ...(space.resources.length
+        ? ["Zo resources this Space keeps:", ...space.resources.map((resource) => `  - ${resourceLine(resource)}`)]
+        : []),
+      "",
+      "The thread, oldest first:",
       "",
       said,
+      "",
+      "Finding what else you need:",
+      "- A Zo resource above is named by its Zo id. Open it with your own Zo tools. If Zo refuses, say what you could not open instead of guessing.",
+      `- The feed is the Zo Function "Zo Feed server" (${fn}contract version 1). Invoke it with {"action": "<name>", "input": {...}}. Until your answer is in, you read and post in this Space as an Editor, whether or not you have a place there otherwise.`,
+      `    {"action": "cloud.state.read", "input": {"scopeId": "${space.id}", "limit": 30}} gives the Space's other Posts.`,
+      `    {"action": "cloud.post.thread.read", "input": {"postId": "${rootId}"}} gives this whole thread.`,
+      '    {"action": "cloud.artifact.read", "input": {"artifactId": "<artifact id>", "address": true}} gives a link to a file\'s bytes.',
+      '    {"action": "cloud.reference.search", "input": {"query": "<words>"}} finds Posts, Spaces and people.',
+      '    {"action": "cloud.post.create", "input": {"text": "...", "destinationId": "<space id>"}} makes a Post of its own, for work that is more than a reply.',
+      '    {"action": "guide"} lists every action with an example.',
     ].join("\n");
   }
 
@@ -993,18 +1071,21 @@ export function createServer(deps: {
    * Sends the thread to each agent the Post asks, one Zo session per thread
    * and agent, and records the turn so a later read can collect the answer.
    */
-  async function askAgents(ctx: Context, post: { id: string; root_id: string }, agentIds: string[]) {
+  async function askAgents(ctx: Context, post: { id: string; root_id: string; space_id: string }, agentIds: string[]) {
     if (!agents || !agentIds.length) return;
+    const space = ctx.spaces.find((row) => row.id === post.space_id);
+    if (!space) return;
     const [thread, earlier] = (await db.run([
       {
         sql: `select json_build_object(
-                'space', (select s.name from space s join post p on p.space_id = s.id where p.id = $1),
                 'lines', (select coalesce(json_agg(json_build_object('id', id, 'author_id', author_id, 'text', text,
-                           'created_at', created_at, 'files', (select json_agg(f.name order by f.position, f.id)
+                           'created_at', created_at, 'refs', refs,
+                           'files', (select json_agg(json_build_object('id', f.id, 'name', f.name,
+                             'mime_type', f.mime_type, 'size', f.size) order by f.position, f.id)
                              from file f where f.post_id = recent.id)) order by created_at, id), '[]')
-                          from (select * from post where root_id = $2 order by created_at desc, id desc limit 40) recent)
+                          from (select * from post where root_id = $1 order by created_at desc, id desc limit 40) recent)
               )::text as data`,
-        params: [post.id, post.root_id],
+        params: [post.root_id],
       },
       {
         sql: `select coalesce(json_agg(json_build_object('agent_id', agent_id, 'session_id', session_id,
@@ -1012,12 +1093,12 @@ export function createServer(deps: {
               from agent_turn where root_id = $1 and agent_id = any($2::text[]) and session_id is not null`,
         params: [post.root_id, agentIds],
       },
-    ])) as [
-      { space: string | null; lines: ThreadLine[] },
-      { agent_id: string; session_id: string; created_at: string }[],
-    ];
+    ])) as [{ lines: ThreadLine[] }, { agent_id: string; session_id: string; created_at: string }[]];
     await Promise.all(
       agentIds.map(async (agentId) => {
+        // So it can look for what it needs, the agent is let call this server.
+        const actor = ctx.actors.get(agentId) ?? ctx.unseen.get(agentId);
+        if (actor) await letCall(actor);
         const last = earlier.filter((turn) => turn.agent_id === agentId).at(-1);
         // A session already holds what was sent before, so a later tag sends only what is new.
         const lines = last
@@ -1028,7 +1109,8 @@ export function createServer(deps: {
         const message = agentMessage(
           ctx,
           lines.length ? lines : thread.lines.filter((line) => line.id === post.id),
-          thread.space ?? "Home",
+          space,
+          post.root_id,
           !last,
         );
         let sent: { sessionId: string; messageId: string } | null = null;
@@ -1268,7 +1350,7 @@ export function createServer(deps: {
       },
       notes: [
         "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
-        "Anyone who can post in a Space can tag you there, and your answer is posted in that thread even where you have no place of your own. A Post you make yourself asks no other agent to answer.",
+        "Anyone who can post in a Space can tag you there. Being tagged is a request to do something: the message you get carries the thread, the Space and what they hold, and until your answer is in you read and post in that Space as an Editor, even where you have no place of your own. A Post you make yourself asks no other agent to answer.",
         "A refusal comes back as {ok: false, result: {code, message}}; the message says what to change.",
       ],
     };
