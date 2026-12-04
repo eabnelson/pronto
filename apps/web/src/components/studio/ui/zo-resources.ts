@@ -10,6 +10,12 @@ const KINDS: Record<ZoResourceType, { label: string; icon: Glyph }> = {
   workflow: { label: "Workflow", icon: "tools" },
   file: { label: "File", icon: "file" },
   folder: { label: "Folder", icon: "folder" },
+  task: { label: "Task", icon: "done" },
+  schedule: { label: "Schedule", icon: "calendar" },
+  connection: { label: "Connection", icon: "link" },
+  machine_image: { label: "Machine image", icon: "archive" },
+  event: { label: "Event", icon: "bell" },
+  event_subscription: { label: "Event subscription", icon: "bell" },
 };
 
 export const zoResourceKind = (type: ZoResourceType | undefined) => KINDS[type ?? "file"];

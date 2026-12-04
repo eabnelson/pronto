@@ -512,7 +512,7 @@ export function postPickerTabs({
       search: (query) => searchItems(query, "resource"),
       chosenIds,
       onItem,
-      note: "Websites, databases, machines, files and more from this workspace. People open one only if Zo lets them.",
+      note: "Websites, databases, machines, tasks, files, folders and more from this workspace. People open one only if Zo lets them.",
     }),
   ];
 }

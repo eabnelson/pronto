@@ -20,4 +20,6 @@ Check the same flow on iOS in ticket 11.
 
 ## What shipped
 
+Decided on 4 December 2026: a Post can point at any kind of thing the person can see in Zo, tasks, folders, schedules, connections, machine images, events and event subscriptions included. Zo's search finds files, tasks and named resources; folders are listed from Knowledge, two levels down, and matched by name. A Space's page still keeps only the kinds Zo lets its Viewers and Editors be given a view of. The `@` list floats under the text being typed, outside the layout, with people, agents and Spaces first and what Zo holds under a "Zo" heading when it arrives, so the composer does not change size during a lookup.
+
 Shipped on 3 and 4 December 2026: a Space's page has Posts, Websites, Media and Files. Websites and Files list the Zo resources added to the Space; Media and Files also show the Posts that carry photos, videos and other files.

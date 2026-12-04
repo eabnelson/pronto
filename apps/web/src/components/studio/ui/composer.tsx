@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { CloudActor, CloudResolvedReference, CloudWorkspaceTag } from "@zo-feed/contracts";
 import { POST_HASHTAG } from "../../../shared/post-text";
 import { Icon } from "../icons";
@@ -12,6 +12,7 @@ import {
   prunedTags,
   tagRanges,
   useMentions,
+  type MentionAnchor,
   type MentionOption,
   type MentionTag,
   type TagCandidate,
@@ -117,27 +118,46 @@ export function Composer({
     ))
       field.current?.focus();
   }, [disabled]);
+  // The field is as tall as its text whenever the text changes, typed or chosen from a list.
+  useLayoutEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${element.scrollHeight}px`;
+  }, [text]);
+  /** Where the character at `start` is drawn, read from the copy of the text that shows the tags. */
+  const anchor = useCallback((start: number): MentionAnchor | null => {
+    const copy = backdrop.current;
+    if (!copy) return null;
+    const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+    let left = start;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = node.textContent?.length ?? 0;
+      if (left < length) {
+        const range = document.createRange();
+        range.setStart(node, left);
+        range.setEnd(node, left + 1);
+        const box = range.getClientRects()[0] ?? range.getBoundingClientRect();
+        return box.height ? { left: box.left, top: box.top, bottom: box.bottom } : null;
+      }
+      left -= length;
+    }
+    return null;
+  }, []);
   const canTag = !!mentionPeople || !!mentionSpaces;
   type Option = MentionOption & { actor?: CloudActor; resource?: CloudResolvedReference };
   const search = useCallback(
     async (query: string): Promise<Option[]> => {
       const spaces = mentionSpaces?.(query) ?? [];
-      // Zo is asked once there is something to look for, and never holds up the people.
-      const zo =
-        mentionResources && onResource && query.length >= 2
-          ? Promise.race([
-              mentionResources(query).catch(() => []),
-              new Promise<CloudResolvedReference[]>((resolve) => setTimeout(() => resolve([]), 2500)),
-            ])
-          : Promise.resolve([]);
       let people: TagCandidate[] = [];
       try {
         people = mentionPeople ? await mentionPeople(query) : [];
       } catch (error) {
         if (!spaces.length) throw error;
       }
-      return [
-        ...rankMentions<TagCandidate>([...people, ...spaces], query).map((actor): Option => ({
+      return rankMentions<TagCandidate>([...people, ...spaces], query)
+        .slice(0, 8)
+        .map((actor): Option => ({
           id: actor.id,
           label: actor.name,
           handle: actor.handle,
@@ -145,31 +165,44 @@ export function Composer({
           badge: <Avatar actor={actor} small />,
           actor,
           kind: actor.kind,
-        })),
-        ...(await zo).slice(0, 4).map((resource): Option => {
-          const kind = zoResourceKind(resource.resourceType);
-          return {
-            id: resource.id,
-            label: resource.label,
-            // The list is keyed by handle; a resource has none, so its id stands in and is never shown.
-            handle: resource.id,
-            unhandled: true,
-            detail: `${kind.label} · From Zo`,
-            badge: (
-              <span className={s.mentionResource}>
-                <Icon name={kind.icon} size={16} />
-              </span>
-            ),
-            resource,
-          };
-        }),
-      ];
+        }));
     },
-    [mentionPeople, mentionSpaces, mentionResources, onResource],
+    [mentionPeople, mentionSpaces],
+  );
+  // Zo is asked once there is something to look for. It answers after the people do and is listed under them.
+  const searchZo = useCallback(
+    async (query: string): Promise<Option[]> => {
+      if (!mentionResources || query.trim().length < 2) return [];
+      const found = await Promise.race([
+        mentionResources(query),
+        new Promise<CloudResolvedReference[]>((resolve) => setTimeout(() => resolve([]), 4000)),
+      ]);
+      return found.slice(0, 6).map((resource): Option => {
+        const kind = zoResourceKind(resource.resourceType);
+        return {
+          id: resource.id,
+          label: resource.label,
+          // The list is keyed by handle; a resource has none, so its id stands in and is never shown.
+          handle: resource.id,
+          unhandled: true,
+          detail: kind.label,
+          badge: (
+            <span className={s.mentionResource}>
+              <Icon name={kind.icon} size={16} />
+            </span>
+          ),
+          resource,
+        };
+      });
+    },
+    [mentionResources],
   );
   const mentions = useMentions({
     field,
     text,
+    anchor,
+    more: canTag && mentionResources && onResource ? searchZo : undefined,
+    moreLabel: "Zo",
     insertName: true,
     onText: (next, chosen) => {
       const tag = chosen?.actor && {
@@ -227,6 +260,7 @@ export function Composer({
   const hashtags = useMentions({
     field,
     text,
+    anchor,
     sigil: "#",
     ranked: false,
     onText: (next) => onText(next, prunedTags(next, tags)),
@@ -288,8 +322,6 @@ export function Composer({
               {...(hashtags.open ? hashtags.fieldProps : mentions.fieldProps)}
               value={text}
               onChange={(e) => {
-                e.target.style.height = "auto";
-                e.target.style.height = `${e.target.scrollHeight}px`;
                 onText(e.target.value, prunedTags(e.target.value, tags));
                 mentions.track(e.target);
                 hashtags.track(e.target);

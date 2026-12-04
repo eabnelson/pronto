@@ -68,7 +68,7 @@ import {
   studioMessageSearchResults,
 } from "@zo-feed/contracts";
 import { useStudioFilter } from "./use-studio-filter";
-import { groupFeedPosts, type CloudTopic, type CloudWorkspaceTag } from "@zo-feed/contracts";
+import { groupFeedPosts, ZO_SPACE_RESOURCE_TYPES, type CloudTopic, type CloudWorkspaceTag } from "@zo-feed/contracts";
 import { Icon } from "./icons";
 import { ArtifactViewer, type AppAccess } from "./artifact-viewer";
 import { MediaViewer, isVisualMedia } from "./ui/media-viewer";
@@ -519,15 +519,78 @@ export function StudioApp({
   // Agents are offered where they can be asked: tagging one in a Post asks it there (ADR 0029).
   const agentDestination = draft?.destinationId;
   const agentStudio = studioOf(agentDestination);
-  const loadAgents = useMemo(() => {
+  type AgentOffer = { agents: CloudAskableAgent[]; canAdd: boolean };
+  /** Counts the times an agent was given a place from the composer, so the agents are read again. */
+  const [agentsPlaced, setAgentsPlaced] = useState(0);
+  const loadAgentOffer = useMemo(() => {
+    void agentsPlaced;
     if (!drafting || !agentDestination) return undefined;
-    let loaded: Promise<CloudAskableAgent[] | null> | undefined;
+    let loaded: Promise<AgentOffer | null> | undefined;
     return () =>
       (loaded ??= actions("studio.agent.list", { destinationId: agentDestination }, undefined, agentStudio).then(
-        (result) => (result.data as { agents?: CloudAskableAgent[] } | undefined)?.agents ?? null,
+        (result) => {
+          const data = result.data as { agents?: CloudAskableAgent[]; canAdd?: boolean } | undefined;
+          return data?.agents ? { agents: data.agents, canAdd: data.canAdd === true } : null;
+        },
         () => null,
       ));
-  }, [actions, drafting, agentDestination, agentStudio]);
+  }, [actions, drafting, agentDestination, agentStudio, agentsPlaced]);
+  const loadAgents = useMemo(
+    () => loadAgentOffer && (() => loadAgentOffer().then((offer) => offer?.agents ?? null)),
+    [loadAgentOffer],
+  );
+  // An agent acts only in a Space it is a Viewer or an Editor of. One tagged where it has no place
+  // is named under the text before posting, with a way to give it one for whoever can.
+  const [agentOffer, setAgentOffer] = useState<(AgentOffer & { destinationId: string }) | null>(null);
+  const tagsAgent = !draft?.editing && (draft?.tags ?? []).some((tag) => tag.kind === "agent");
+  useEffect(() => {
+    if (!loadAgentOffer || !tagsAgent || !agentDestination) return;
+    let current = true;
+    void loadAgentOffer().then((offer) => {
+      if (current && offer) setAgentOffer({ ...offer, destinationId: agentDestination });
+    });
+    return () => {
+      current = false;
+    };
+  }, [loadAgentOffer, tagsAgent, agentDestination]);
+  const agentSpace = state.actors.find((actor) => actor.id === agentDestination);
+  const offered =
+    tagsAgent && agentSpace && agentOffer && agentOffer.destinationId === agentDestination ? agentOffer.agents : [];
+  const outsideAgents = (draft?.tags ?? []).filter(
+    (tag) => tag.kind === "agent" && offered.some((agent) => agent.id === tag.id && agent.spaceRole === null),
+  );
+  const [placingAgent, setPlacingAgent] = useState(false);
+  const placeAgent = async (agent: { id: string; name: string }, role: "viewer" | "editor") => {
+    if (!agentSpace || placingAgent) return;
+    setPlacingAgent(true);
+    try {
+      await actions(
+        "person.access.set",
+        {
+          payload: {
+            personId: agent.id,
+            rootSpaceId: agentSpace.id,
+            role: role === "editor" ? "collaborator" : "viewer",
+          },
+        },
+        undefined,
+        agentStudio,
+      );
+      setAgentOffer(
+        (offer) =>
+          offer && {
+            ...offer,
+            agents: offer.agents.map((one) => (one.id === agent.id ? { ...one, spaceRole: role } : one)),
+          },
+      );
+      setAgentsPlaced((count) => count + 1);
+      setToast(`${agent.name} is now ${role === "editor" ? "an Editor" : "a Viewer"} of ${agentSpace.name}.`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : `Couldn’t add ${agent.name}. Try again.`);
+    } finally {
+      setPlacingAgent(false);
+    }
+  };
   // Tags are unique per Studio (ADR 0055): a post going to another Studio's
   // Space is tagged with that Studio's tags, each shown with its Studio.
   const tagStudio = state.actors.find((actor) => actor.id === draft?.destinationId)?.shared ?? null;
@@ -2162,13 +2225,47 @@ export function StudioApp({
       onPasteImages={canUpload && !busy ? (files) => void attach(files) : undefined}
       pendingFiles={draftFiles.length + draft.artifactIds.length}
       notice={
-        [
-          retagged,
-          unseen &&
-            `${listNames(unseen)} won’t see this. ${draft.chosen ? "Post to" : "Tag"} a Space they’re in, or post anyway.`,
-        ]
-          .filter(Boolean)
-          .join(" ") || null
+        retagged || unseen || outsideAgents.length ? (
+          <>
+            {[
+              retagged,
+              unseen &&
+                `${listNames(unseen)} won’t see this. ${draft.chosen ? "Post to" : "Tag"} a Space they’re in, or post anyway.`,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+            {outsideAgents.map((agent) => (
+              <span key={agent.id} className={s.agentNotice}>
+                {agent.name} isn’t in {agentSpace?.name}, so tagging it here won’t ask it to do anything.{" "}
+                {agentOffer?.canAdd ? (
+                  <>
+                    Add it as a{" "}
+                    <button
+                      type="button"
+                      className={s.linkButton}
+                      disabled={placingAgent}
+                      onClick={() => void placeAgent(agent, "viewer")}
+                    >
+                      Viewer
+                    </button>{" "}
+                    or an{" "}
+                    <button
+                      type="button"
+                      className={s.linkButton}
+                      disabled={placingAgent}
+                      onClick={() => void placeAgent(agent, "editor")}
+                    >
+                      Editor
+                    </button>
+                    .
+                  </>
+                ) : (
+                  `Whoever manages ${agentSpace?.name} can add it.`
+                )}
+              </span>
+            ))}
+          </>
+        ) : null
       }
       tools={
         <>
@@ -3297,7 +3394,11 @@ export function StudioApp({
                   onClose={() => setResourceSpace(null)}
                   tabs={[
                     zoResourcesTab({
-                      search: (query) => searchItems(query, "resource"),
+                      // A Space keeps the kinds Zo lets its people be given a view of.
+                      search: async (query) =>
+                        (await searchItems(query, "resource")).filter((resource) =>
+                          (ZO_SPACE_RESOURCE_TYPES as readonly string[]).includes(resource.resourceType ?? ""),
+                        ),
                       chosenIds: (resourceSpace.resources ?? []).map((resource) => resource.id),
                       onItem: (resource) => addSpaceResource(resourceSpace, resource),
                       note: "Kept on this Space’s page. Zo is asked to let this Space’s Viewers and Editors view it.",

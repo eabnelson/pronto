@@ -242,9 +242,34 @@ export interface CloudImageCandidate {
   /** Resized copies from the CDN, when available. */
   image?: CloudImageSources | null;
 }
-/** The kinds of thing a Zo workspace holds that a Post can point at or a Space can keep. */
-export const ZO_RESOURCE_TYPES = ["website", "database", "machine", "function", "workflow", "file", "folder"] as const;
+/** The kinds of thing a Zo workspace holds that a Post can point at. */
+export const ZO_RESOURCE_TYPES = [
+  "website",
+  "database",
+  "machine",
+  "function",
+  "workflow",
+  "file",
+  "folder",
+  "task",
+  "schedule",
+  "connection",
+  "machine_image",
+  "event",
+  "event_subscription",
+] as const;
 export type ZoResourceType = (typeof ZO_RESOURCE_TYPES)[number];
+/** The kinds a Space can keep: those Zo lets a Space's Viewers and Editors be given a view of. */
+export const ZO_SPACE_RESOURCE_TYPES = [
+  "website",
+  "database",
+  "machine",
+  "function",
+  "workflow",
+  "file",
+  "folder",
+] as const satisfies readonly ZoResourceType[];
+export type ZoSpaceResourceType = (typeof ZO_SPACE_RESOURCE_TYPES)[number];
 const zoResourceFields = {
   /** What Zo calls it. */
   label: z.string().trim().min(1).max(200),
@@ -259,6 +284,11 @@ const zoResourceFields = {
 /** A Zo resource by its Zo id. Its name and address are as the person adding it saw them; Zo decides who can open it. */
 export const zoResourceSchema = z.object({ id, ...zoResourceFields }).strict();
 export type ZoResource = z.infer<typeof zoResourceSchema>;
+/** A Zo resource a Space can keep. */
+export const zoSpaceResourceSchema = zoResourceSchema
+  .extend({ resourceType: z.enum(ZO_SPACE_RESOURCE_TYPES) })
+  .strict();
+export type ZoSpaceResource = z.infer<typeof zoSpaceResourceSchema>;
 export const cloudReferenceSchema = z
   .object({
     kind: z.enum(["profile", "space", "post", "artifact", "resource"]),
@@ -1929,6 +1959,11 @@ export interface CloudAskableAgent {
   studioAgent: boolean;
   /** Its owner has a Mac connected for it; otherwise work waits for one. */
   connected: boolean;
+  /**
+   * Its place in the Space the Post is going to. Null means it has none, so
+   * tagging it there asks it nothing. Absent when the server did not say.
+   */
+  spaceRole?: "viewer" | "editor" | null;
 }
 
 /** An agent found with cloud.agent.search. */

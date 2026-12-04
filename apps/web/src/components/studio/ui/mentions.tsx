@@ -1,5 +1,15 @@
 "use client";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { spaceCategories, type CloudActor, type CloudAskableAgent } from "@zo-feed/contracts";
 import { POST_TAG } from "../../../shared/post-text";
 import s from "../studio-app.module.css";
@@ -120,7 +130,8 @@ export function matchingAgents(agents: readonly CloudAskableAgent[], query: stri
       ownerId: "",
       avatarUrl: agent.avatarUrl,
       contactId: agent.contactId,
-      detail: agentOwnerLine(agent),
+      // An agent with no place where the Post is going can be found, and is not asked there.
+      detail: agent.spaceRole === null ? "Not in this Space" : agentOwnerLine(agent),
     }));
 }
 
@@ -169,16 +180,30 @@ export function MentionResults({
   label,
   active,
   onChoose,
+  onActive,
+  group,
+  footer,
 }: {
   id: string;
   options: readonly MentionOption[];
   label: string;
   active?: number | undefined;
   onChoose: (option: MentionOption) => void;
+  /** The pointer is over a row, so the keyboard carries on from there. */
+  onActive?: ((index: number) => void) | undefined;
+  /** A heading above the rows from `at` on, such as what came from Zo. */
+  group?: { at: number; label: string } | undefined;
+  /** A line under the rows, such as a search still going. */
+  footer?: ReactNode;
 }) {
   return (
     <div className={s.mentionList} id={id} role="listbox" aria-label={label}>
-      {options.map((option, index) => (
+      {options.flatMap((option, index) => [
+        group && group.at === index ? (
+          <div key="group" role="presentation" className={s.mentionGroup}>
+            {group.label}
+          </div>
+        ) : null,
         <button
           type="button"
           tabIndex={-1}
@@ -190,6 +215,7 @@ export function MentionResults({
           disabled={option.disabled}
           className={s.mentionOption}
           onMouseDown={(event) => event.preventDefault()}
+          onMouseMove={onActive && index !== active ? () => onActive(index) : undefined}
           onClick={() => onChoose(option)}
         >
           {option.badge}
@@ -206,8 +232,73 @@ export function MentionResults({
             </small>
           </span>
           {option.selected && <small className={s.muted}>Selected</small>}
-        </button>
-      ))}
+        </button>,
+      ])}
+      {footer}
+    </div>
+  );
+}
+
+/** Where a list hangs from: the place in the text its `@` or `#` was typed. */
+export type MentionAnchor = { left: number; top: number; bottom: number };
+
+/**
+ * Holds a lookup list just under the place it was typed, over everything else
+ * and outside the layout, so the field and whatever holds it never change size
+ * as the list comes, grows and goes. It opens above when there is no room below,
+ * and keeps the side it opened on.
+ */
+function FloatingList({ at, watch, children }: { at: () => MentionAnchor | null; watch: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const where = useRef(at);
+  const above = useRef<boolean | null>(null);
+  const [box, setBox] = useState<CSSProperties | null>(null);
+  useLayoutEffect(() => {
+    where.current = at;
+  });
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    // The browser's top layer puts it over a dialog and past anything that clips.
+    try {
+      if (!element.matches(":popover-open")) element.showPopover?.();
+    } catch {
+      // No top layer here: its fixed position and stacking order still hold it in place.
+    }
+    const place = () => {
+      const anchor = where.current();
+      if (!anchor) return;
+      const height = window.innerHeight,
+        gap = 6,
+        edge = 8;
+      const below = height - anchor.bottom - gap - edge,
+        over = anchor.top - gap - edge;
+      above.current ??= below < 260 && over > below;
+      const left = Math.max(edge, Math.min(anchor.left - 10, window.innerWidth - element.offsetWidth - edge));
+      setBox({
+        left,
+        maxHeight: Math.max(96, Math.min(336, above.current ? over : below)),
+        ...(above.current ? { bottom: height - anchor.top + gap } : { top: anchor.bottom + gap }),
+      });
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [watch]);
+  return (
+    <div
+      ref={ref}
+      popover="manual"
+      className={s.mentionPopover}
+      style={box ?? { visibility: "hidden", top: 0, left: 0 }}
+      // A click in the list keeps the caret where it is.
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      {children}
     </div>
   );
 }
@@ -336,7 +427,7 @@ export function appendTag(
 /**
  * Offers matches while a name is typed after an `@` in a text field and inserts the
  * chosen handle, or with `insertName` the chosen name. Wire `track` to the field's change and select events and
- * `onKeyDown` to its key events; render `list` next to the field.
+ * `onKeyDown` to its key events; render `list` anywhere near the field: it floats under the text being typed.
  *
  * With `sigil` "#" it looks up workspace tags instead and writes `#` and the
  * chosen tag's word. A `#` that finds no tag shows no list, so a number or an
@@ -347,6 +438,9 @@ export function useMentions<T extends MentionOption>({
   text,
   onText,
   search,
+  more,
+  moreLabel = "More",
+  anchor,
   onChoose,
   label,
   insertName = false,
@@ -364,16 +458,26 @@ export function useMentions<T extends MentionOption>({
   /** Insert the name, for a field that shows tags as names. */
   insertName?: boolean;
   search: ((query: string) => Promise<T[]>) | undefined;
+  /**
+   * A second, slower lookup, such as what Zo holds. Its matches are added
+   * under their own heading when they arrive and never hold up `search`.
+   */
+  more?: ((query: string) => Promise<T[]>) | undefined;
+  /** The heading over what `more` found. */
+  moreLabel?: string;
+  /** Where in the window the text at `start` is, so the list opens under it. Without one it opens under the field. */
+  anchor?: ((start: number) => MentionAnchor | null) | undefined;
   onChoose?: (option: T) => void;
   label: string;
 }) {
   const [mention, setMention] = useState<{ start: number; query: string } | null>(null);
   const id = useId();
   const dismissed = useRef<{ text: string; caret: number } | null>(null);
-  // Results remember the query they answer, so an old list never shows for a new query.
+  // Results remember the query they answer. An earlier answer stays on show only where it still fits what is typed.
   const [found, setFound] = useState<{ query: string; source: typeof search; options: T[]; failed: boolean } | null>(
     null,
   );
+  const [extra, setExtra] = useState<{ query: string; source: typeof more; options: T[] } | null>(null);
   const [retry, setRetry] = useState(0);
   const [active, setActive] = useState(0);
   const query = mention?.query;
@@ -402,18 +506,45 @@ export function useMentions<T extends MentionOption>({
       clearTimeout(timer);
     };
   }, [query, search, retry, ranked]);
+  useEffect(() => {
+    if (query === undefined || !more) return;
+    let current = true;
+    // Asked a little later than the first lookup: it goes further, and a name still being typed changes quickly.
+    const timer = setTimeout(() => {
+      void more(query).then(
+        (options) => current && setExtra({ query, source: more, options }),
+        () => current && setExtra({ query, source: more, options: [] }),
+      );
+    }, 220);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [query, more]);
   const result = found && found.query === query && found.source === search ? found : null;
-  // Past the first word only a name that holds everything typed is offered, and while a longer
-  // name is looked up, the names already found that still match stay on show.
+  const later = extra && extra.query === query && extra.source === more ? extra : null;
+  const typed = query === undefined ? "" : usernameQuery(query);
+  const fits = (option: T) =>
+    option.label.toLowerCase().includes(typed) || (!option.unhandled && option.handle.toLowerCase().includes(typed));
+  // Past the first word only a name that holds everything typed is offered.
   const spaced = query !== undefined && /\s/u.test(query);
-  const named = (list: readonly T[]) =>
-    spaced ? list.filter((option) => option.label.toLowerCase().includes(usernameQuery(query))) : [...list];
-  const waiting = spaced && found && found.source === search && query.startsWith(found.query) ? found.options : [];
-  const offered = result?.options ?? waiting;
-  const options = named(offered);
+  const named = (list: readonly T[]) => (spaced ? list.filter(fits) : [...list]);
+  // Until a lookup answers, what the last one found stays where it still fits, so the list
+  // narrows as a name is typed and never blinks away between letters.
+  const first = named(result?.options ?? (found && found.source === search ? found.options.filter(fits) : []));
+  const second = more
+    ? named(later?.options ?? (extra && extra.source === more ? extra.options.filter(fits) : [])).filter(
+        (option) => !first.some((one) => one.id === option.id),
+      )
+    : [];
+  const options = [...first, ...second];
+  const index = Math.min(active, Math.max(0, options.length - 1));
   // A tag's word written out in full is finished at the space after it.
   const finished =
-    sigil === "#" && spaced && offered.some((option) => option.handle === query.split(/\s/u)[0]!.toLowerCase());
+    sigil === "#" &&
+    spaced &&
+    (result?.options ?? []).some((option) => option.handle === query.split(/\s/u)[0]!.toLowerCase());
+  const settled = result !== null && (!more || later !== null);
   const nothing = sigil === "#" && result !== null && !result.failed && !options.length;
   // With no such name the list closes, so an "@" before ordinary words stays out of the way.
   const open = mention !== null && !(spaced && !options.length) && !finished && !nothing;
@@ -448,14 +579,14 @@ export function useMentions<T extends MentionOption>({
     if (!open || e.nativeEvent.isComposing) return false;
     if (options.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
-      const next = (active + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
+      const next = (index + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
       setActive(next);
       document.getElementById(`${id}-${next}`)?.scrollIntoView?.({ block: "nearest" });
       return true;
     }
-    if (options[active] && (e.key === "Enter" || e.key === "Tab")) {
+    if (options[index] && (e.key === "Enter" || e.key === "Tab")) {
       e.preventDefault();
-      choose(options[active]!);
+      choose(options[index]!);
       return true;
     }
     if (e.key === "Escape") {
@@ -473,42 +604,52 @@ export function useMentions<T extends MentionOption>({
     "data-autocomplete-open": open || undefined,
     "aria-haspopup": search ? ("listbox" as const) : undefined,
     "aria-controls": open ? id : undefined,
-    "aria-activedescendant": open && options[active] ? `${id}-${active}` : undefined,
+    "aria-activedescendant": open && options[index] ? `${id}-${index}` : undefined,
+  };
+  const start = mention?.start;
+  const at = (): MentionAnchor | null => {
+    const placed = start === undefined ? null : (anchor?.(start) ?? null);
+    if (placed) return placed;
+    const box = field.current?.getBoundingClientRect();
+    return box ? { left: box.left + 10, top: box.top, bottom: box.bottom } : null;
   };
   const list = open ? (
-    <div>
+    <FloatingList at={at} watch={`${start}:${text.length}:${options.length}:${settled}`}>
       <MentionResults
         id={id}
         options={options}
         label={label}
-        active={active}
+        active={index}
+        onActive={setActive}
+        group={second.length ? { at: first.length, label: moreLabel } : undefined}
         onChoose={(option) => choose(options.find((item) => item.id === option.id)!)}
+        footer={
+          result?.failed ? (
+            <p role="status" className={s.mentionStatus}>
+              Couldn’t look that up.{" "}
+              <button
+                type="button"
+                className={s.linkButton}
+                onClick={() => {
+                  setFound(null);
+                  setRetry((value) => value + 1);
+                }}
+              >
+                Try again
+              </button>
+            </p>
+          ) : !settled ? (
+            <p role="status" className={s.mentionStatus}>
+              {result && more ? `Looking in ${moreLabel}…` : "Looking…"}
+            </p>
+          ) : !options.length ? (
+            <p role="status" className={s.mentionStatus}>
+              No matches.
+            </p>
+          ) : null
+        }
       />
-      {!result && !options.length && (
-        <p role="status" className={s.muted}>
-          Looking…
-        </p>
-      )}
-      {result?.failed && (
-        <p role="status">
-          Couldn’t look that up.{" "}
-          <button
-            type="button"
-            onClick={() => {
-              setFound(null);
-              setRetry((value) => value + 1);
-            }}
-          >
-            Try again
-          </button>
-        </p>
-      )}
-      {result && !result.failed && !options.length && (
-        <p role="status" className={s.muted}>
-          No matches.
-        </p>
-      )}
-    </div>
+    </FloatingList>
   ) : null;
   return { track, onKeyDown, fieldProps, list, open };
 }

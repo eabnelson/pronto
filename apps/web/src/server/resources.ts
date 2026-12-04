@@ -1,5 +1,6 @@
 import "server-only";
-import type { CloudResolvedReference, ZoResource, ZoResourceType } from "@zo-feed/contracts";
+import { createHash } from "node:crypto";
+import type { CloudResolvedReference, ZoResource, ZoResourceType, ZoSpaceResourceType } from "@zo-feed/contracts";
 import type { ActionReply, ActionRequest } from "./workspace";
 import { ZoError, zoInvoke } from "./zo";
 
@@ -10,16 +11,31 @@ import { ZoError, zoInvoke } from "./zo";
  * can never show someone a resource they could not open.
  */
 
-/** The resource types Zo lists by type. Files and folders are found by search. */
+/** The resource types shown, newest first, before anything is typed. */
 const LISTED = ["website", "database", "machine", "function", "workflow"] as const satisfies readonly ZoResourceType[];
-const isListed = (type: string): type is (typeof LISTED)[number] => (LISTED as readonly string[]).includes(type);
+/**
+ * Every resource type Zo finds by name that a Post can point at. Agents are
+ * left out because they are tagged as who they are, and groups and service
+ * accounts because they are who has access, not something to point at.
+ */
+const NAMED = [
+  ...LISTED,
+  "schedule",
+  "connection",
+  "machine_image",
+  "event",
+  "event_subscription",
+] as const satisfies readonly ZoResourceType[];
+const isNamed = (type: string): type is (typeof NAMED)[number] => (NAMED as readonly string[]).includes(type);
 
 type ZoListed = { id: string; type: string; display_name: string | null };
 type ZoSite = { id: string; generated_hostname: string | null; custom_hostname: string | null };
+type ZoTask = { id: string; number: number; title: string };
 type ZoHit = {
   source?: string;
   resource?: ZoListed;
   file?: { id: string; name: string; media_type?: string | null };
+  task?: ZoTask;
   app_url?: string | null;
 };
 
@@ -55,7 +71,7 @@ async function siteAddresses(accessToken: string, workspaceId: string): Promise<
 }
 
 const listed = (row: ZoListed, sites: Map<string, string>): CloudResolvedReference[] =>
-  isListed(row.type)
+  isNamed(row.type)
     ? [
         reference({
           id: row.id,
@@ -76,10 +92,72 @@ const fileHit = (hit: ZoHit): CloudResolvedReference[] =>
       ]
     : [];
 
+/** A task is named as Zo shows it: its number, then its title. */
+const taskHit = (task: ZoTask | undefined): CloudResolvedReference[] =>
+  task
+    ? [
+        reference({
+          id: task.id,
+          label: `#${task.number} ${task.title}`.slice(0, 200),
+          resourceType: "task",
+          href: null,
+        }),
+      ]
+    : [];
+
+type ZoEntry = { kind?: string; folder?: { id: string; name: string } };
+type Folder = { id: string; name: string };
+const FOLDERS_TTL_MS = 60_000;
+/** How many folders are opened to look inside, past the top ones. */
+const FOLDERS_OPENED = 14;
+const folderLists = new Map<string, { at: number; folders: Promise<Folder[]> }>();
+
 /**
- * The newest few of each type and the files changed last when nothing is
- * typed; otherwise what Zo's own search finds by name. Zo answers as the
- * person, so they are offered what they can open and nothing else.
+ * The Knowledge folders the person can see, two levels under each top folder.
+ * Zo's search finds files, tasks and resources but no folders, so they are
+ * listed and matched by name here. Remembered for a minute per person, under
+ * a digest of their sign-in and never the sign-in itself.
+ */
+function knowledgeFolders(accessToken: string, workspaceId: string): Promise<Folder[]> {
+  const key = `${workspaceId}:${createHash("sha256").update(accessToken).digest("hex")}`;
+  const now = Date.now();
+  for (const [held, list] of folderLists) if (now - list.at > FOLDERS_TTL_MS) folderLists.delete(held);
+  const kept = folderLists.get(key);
+  if (kept) return kept.folders;
+  const inside = async (folderId: string | null): Promise<Folder[]> => {
+    try {
+      const page = await zoInvoke<{ entries?: ZoEntry[] }>(
+        accessToken,
+        workspaceId,
+        "zo.kb.list",
+        folderId ? { folder_id: folderId } : {},
+        { limit: 100 },
+      );
+      return (page.entries ?? []).flatMap((entry) =>
+        entry.kind === "folder" && entry.folder ? [{ id: entry.folder.id, name: entry.folder.name }] : [],
+      );
+    } catch {
+      return [];
+    }
+  };
+  const folders = (async () => {
+    // The top folders are Zo's own (the shared ones and the person's private one), so they are opened and not offered.
+    const first = (await Promise.all((await inside(null)).map((top) => inside(top.id)))).flat();
+    const second = (await Promise.all(first.slice(0, FOLDERS_OPENED).map((folder) => inside(folder.id)))).flat();
+    return [...new Map([...first, ...second].map((folder) => [folder.id, folder])).values()];
+  })();
+  folderLists.set(key, { at: now, folders });
+  return folders;
+}
+
+const folderReference = (folder: Folder): CloudResolvedReference =>
+  reference({ id: folder.id, label: folder.name.slice(0, 200), resourceType: "folder", href: null });
+
+/**
+ * The newest few of each type, the newest tasks and the files changed last
+ * when nothing is typed; otherwise what Zo's own search finds by name among
+ * files, tasks and every kind of resource, and the folders of that name. Zo
+ * answers as the person, so they are offered what they can open and nothing else.
  */
 export async function searchResources(
   accessToken: string,
@@ -109,25 +187,64 @@ export async function searchResources(
         ).catch(() => ({ resources: [] })),
       ),
     );
+    // Someone Zo does not let list tasks is simply shown none.
+    const tasks = zoInvoke<{ tasks?: ZoTask[]; items?: ZoTask[] }>(
+      accessToken,
+      workspaceId,
+      "zo.task.list",
+      { workspace_id: workspaceId },
+      { limit: 5 },
+    )
+      .then((page) => page.tasks ?? page.items ?? [])
+      .catch(() => []);
     const addresses = await sites;
     return [
       ...pages.flatMap((page) => (page.resources ?? []).flatMap((row) => listed(row, addresses))),
+      ...(await tasks).flatMap(taskHit),
       ...(await recent).flatMap(fileHit),
     ];
   }
+  const wanted = query.trim().slice(0, 200);
+  const named = wanted.toLowerCase();
+  const folders = knowledgeFolders(accessToken, workspaceId).then((all) =>
+    all.filter((folder) => folder.name.toLowerCase().includes(named)).map(folderReference),
+  );
+  // A source the person may not read is skipped by Zo, so the rest are still found.
   const found = await zoInvoke<{ hits?: ZoHit[] }>(
     accessToken,
     workspaceId,
     "zo.kb.search",
-    { query: query.trim().slice(0, 200), sources: ["file", "resource"], field: "name", interpret: false },
-    { limit: 20, filter: { resource_types: [...LISTED] } },
+    { query: wanted, sources: ["file", "task", "resource"], field: "name", interpret: false },
+    { limit: 24, filter: { resource_types: [...NAMED] } },
   );
   const addresses = await sites;
-  return (found.hits ?? []).flatMap((hit) => (hit.resource ? listed(hit.resource, addresses) : fileHit(hit)));
+  const hits = (found.hits ?? []).flatMap((hit) =>
+    hit.resource ? listed(hit.resource, addresses) : hit.task ? taskHit(hit.task) : fileHit(hit),
+  );
+  // Zo ranks what it found; a folder is ranked beside it by whether its name starts with what was typed.
+  const starts = (one: CloudResolvedReference) => (one.label.toLowerCase().startsWith(named) ? 0 : 1);
+  const all = [...hits, ...(await folders)];
+  return all
+    .map((one, index) => ({ one, index }))
+    .sort((a, b) => starts(a.one) - starts(b.one) || a.index - b.index)
+    .map(({ one }) => one);
 }
 
 /** The kinds of resource Zo keeps tags on. A Knowledge folder has none. */
-const TAGGED: ReadonlySet<string> = new Set(["website", "database", "machine", "function", "workflow", "file"]);
+const TAGGED: ReadonlySet<string> = new Set([
+  "website",
+  "database",
+  "machine",
+  "function",
+  "workflow",
+  "file",
+  "task",
+  "schedule",
+  "connection",
+  "machine_image",
+  "event",
+  "event_subscription",
+]);
 type ZoTag = { id: string; name: string };
 type PostReference = { kind?: unknown; id?: unknown; resourceType?: unknown; tags?: unknown };
 
@@ -194,6 +311,10 @@ export function sampleResources(query: string): CloudResolvedReference[] {
       { id: "res_build_box", label: "Build box", resourceType: "machine", href: null },
       { id: "res_weekly_digest", label: "Weekly digest", resourceType: "workflow", href: null },
       { id: "kb_fil_brand", label: "Brand guide.pdf", resourceType: "file", href: "https://files.example.test/brand" },
+      { id: "kb_folder_launch", label: "Launch assets", resourceType: "folder", href: null },
+      { id: "tsk_launch_copy", label: "#12 Write the launch copy", resourceType: "task", href: null },
+      { id: "res_monday_report", label: "Monday report", resourceType: "schedule", href: null },
+      { id: "res_mail", label: "Team mailbox", resourceType: "connection", href: null },
     ] satisfies ZoResource[]
   )
     .filter((resource) => !q || resource.label.toLowerCase().includes(q))
@@ -204,7 +325,7 @@ export function sampleResources(query: string): CloudResolvedReference[] {
  * What "view" means for each type, as Zo's built-in policies. A Website's
  * people can also visit it; a file's can read it.
  */
-const VIEW_POLICIES: Record<ZoResourceType, string[]> = {
+const VIEW_POLICIES: Record<ZoSpaceResourceType, string[]> = {
   website: ["policy_zo_websites_view", "policy_zo_website_routes_access"],
   database: ["policy_zo_databases_view"],
   machine: ["policy_zo_machines_view"],
@@ -224,7 +345,7 @@ export type ResourceGrant = { id: string; scopeType: string; scopeId: string };
 async function grantView(
   accessToken: string,
   workspaceId: string,
-  resource: ZoResource,
+  resource: ZoResource & { resourceType: ZoSpaceResourceType },
   groups: readonly string[],
 ): Promise<{ grants: ResourceGrant[]; refused: string | null }> {
   const grants: ResourceGrant[] = [];
@@ -308,7 +429,7 @@ export async function resourceAction(
   if (action === "cloud.space.resource.add") {
     const reply = await forward(request);
     const added = dataOf<{ groups?: string[] }>(reply);
-    const resource = input.resource as ZoResource | undefined;
+    const resource = input.resource as (ZoResource & { resourceType: ZoSpaceResourceType }) | undefined;
     if (!added || !resource || !added.groups?.length) return reply;
     if (!accessToken) return completed(workspaceId, { ...added, shared: true, refused: null });
     const { grants, refused } = await grantView(accessToken, workspaceId, resource, added.groups);

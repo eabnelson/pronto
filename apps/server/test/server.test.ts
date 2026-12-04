@@ -793,7 +793,7 @@ describe("agents", () => {
     ]);
   });
 
-  test("anyone posting in a Space can tag any agent they meet, in the Space or not", async () => {
+  test("an agent is asked only where it is a Viewer or an Editor of the Space", async () => {
     const agents = localAgents(() => "Here.");
     const groups = localGroups();
     const { server: s } = await createLocalServer({
@@ -802,36 +802,54 @@ describe("agents", () => {
       directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
     });
     const { id } = (await s.handle(sam, "cloud.space.create", { name: "Board" })) as { id: string };
-    const offered = async () =>
-      ((await s.handle(sam, "cloud.agent.list", { destinationId: id })) as { agents: { id: string }[] }).agents
-        .map((agent) => agent.id)
-        .sort();
+    type Offer = { canAdd: boolean; agents: { id: string; spaceRole?: string | null }[] };
+    const offered = async (caller: Caller) => {
+      const list = (await s.handle(caller, "cloud.agent.list", { destinationId: id })) as Offer;
+      return {
+        canAdd: list.canAdd,
+        roles: Object.fromEntries(list.agents.map((agent) => [agent.id, agent.spaceRole])),
+      };
+    };
 
-    // Scout has no place in the Space. It is still offered there, asked, and its answer is posted.
-    expect(await offered()).toEqual(["agt_ledger", "agt_scout"]);
-    const asked = await say(s, sam, "@scout are you there?", { destinationId: id });
+    // Scout has no place in the Space. It can still be found, and the list says it has none.
+    expect(await offered(sam)).toEqual({ canAdd: true, roles: { agt_ledger: null, agt_scout: null } });
+    // Tagging it there asks it nothing, and the Post says why.
+    const unheard = await say(s, sam, "@scout are you there?", { destinationId: id });
+    expect(agents.sent).toEqual([]);
+    const first = (await read(s, sam)).posts.find((p) => p.id === unheard.id)!;
+    expect(first.workState).toBeNull();
+    expect(first.agentReplies).toEqual([
+      {
+        agentId: "agt_scout",
+        name: "Scout",
+        state: "failed",
+        reason:
+          "Scout isn't in this Space, so it wasn't asked. Add it to the Space as a Viewer or an Editor, then tag it again.",
+      },
+    ]);
+
+    // Whoever made the Space gives it a place; someone who only posts there cannot.
+    await s.handle(sam, "cloud.space.access.set", { spaceId: id, actorId: "usr_jo", role: "editor" });
+    expect((await offered(jo)).canAdd).toBe(false);
+    await s.handle(sam, "cloud.space.access.set", { spaceId: id, actorId: "agt_scout", role: "viewer" });
+    expect((await offered(sam)).roles).toEqual({ agt_ledger: null, agt_scout: "viewer" });
+
+    // Now a tag reaches it. A Viewer reads the Space and its answer is posted; it posts nothing by itself.
+    const asked = await say(s, sam, "@scout and now?", { destinationId: id });
     expect(agents.sent.map((sent) => sent.agentId)).toEqual(["agt_scout"]);
+    expect(agents.sent[0]!.text).toContain("You are a Viewer of this Space");
+    expect(agents.sent[0]!.text).not.toContain("cloud.post.create");
     const thread = (await read(s, sam)).posts;
     expect(thread.find((p) => p.parentId === asked.id)).toMatchObject({ text: "Here.", author: { id: "agt_scout" } });
     expect(thread.find((p) => p.id === asked.id)!.agentReplies).toBeUndefined();
-    // Once its answer is in, it has no way in by itself: its own place in a Space decides what it reads and posts.
-    expect(((await s.handle(scout, "cloud.state.read", {})) as FeedState).posts).toEqual([]);
+    expect(((await s.handle(scout, "cloud.state.read", { scopeId: id })) as FeedState).posts.length).toBe(3);
     expect((await refusal(s.handle(scout, "cloud.post.create", { text: "Me again", destinationId: id }))).message).toBe(
       "Choose a Space you can post to.",
     );
   });
 
-  test("a tagged agent is told what the Post and its Space hold, and works there until it has answered", async () => {
-    // An agent that answers only when the test says so, so its turn can be looked at while it runs.
-    let answer: string | null = null;
-    const sent: string[] = [];
-    const agents = {
-      send: async (_agentId: string, text: string) => (sent.push(text), { sessionId: "ses_1", messageId: "msg_1" }),
-      outcome: async () =>
-        answer === null
-          ? ({ state: "running" } as const)
-          : ({ state: "completed", turnId: "turn_1", text: answer } as const),
-    };
+  test("a tagged agent is told what the Post and its Space hold", async () => {
+    const agents = localAgents(() => "Done: the site counts down to the 14th.");
     const groups = localGroups({ grp_agents: [] });
     const { server: s } = await createLocalServer({
       agents,
@@ -846,6 +864,9 @@ describe("agents", () => {
       description: "Everything for the spring launch.",
     });
     await ask(sam, "cloud.space.access.set", { spaceId: id, actorId: "usr_jo", role: "viewer" });
+    // Given a place in the Space, the agent is also let call the server, so it can go and look.
+    await ask(sam, "cloud.space.access.set", { spaceId: id, actorId: "agt_scout", role: "editor" });
+    expect(groups.groups.grp_agents).toEqual(["agt_scout"]);
     const orders = { id: "res_orders", label: "Orders", resourceType: "database" as const, href: null };
     await ask(sam, "cloud.space.resource.add", { actorId: id, resource: orders });
     const earlier = await say(s, sam, "The launch date moved to the 14th", { destinationId: id });
@@ -856,41 +877,29 @@ describe("agents", () => {
     });
 
     // The message is a piece of work: who asked, the Space and what it keeps, and what the Post carries.
-    const brief = sent[0]!;
+    const brief = agents.sent[0]!.text;
     expect(brief).toContain("Sam Okafor tagged you in Zo Feed");
     expect(brief).toContain("People tag an agent when they need something done.");
     expect(brief).toContain(`Space: Launch (id ${id}). Everything for the spring launch.`);
-    expect(brief).toContain("Editors: Alex Rivera, Sam Okafor");
+    expect(brief).toContain("Editors: Alex Rivera, Sam Okafor, Scout");
     expect(brief).toContain("Viewers: Jo Lindqvist");
     expect(brief).toContain("  - Orders (database, Zo id res_orders)");
     expect(brief).toContain(`[Sam Okafor, Post ${asked.id}] @scout update the countdown on the site #launch`);
     expect(brief).toContain("  points at: Launch site (website, Zo id res_launch_site, https://launch.example.test/)");
     expect(brief).toContain("  workspace tags: launch, design");
+    expect(brief).toContain("You are an Editor of this Space: you can read it and post in it.");
     expect(brief).toContain(`{"action": "cloud.state.read", "input": {"scopeId": "${id}", "limit": 30}}`);
-    // It is let call the server, so it can go and look.
-    expect(groups.groups.grp_agents).toEqual(["agt_scout"]);
+    expect(brief).toContain('"action": "cloud.post.create"');
 
-    // While it works it reads the rest of the Space and can post there, and nowhere else.
+    // What it reads and posts is its own place's: this Space, and nothing it was not given.
     const seen = (await ask<FeedState>(scout, "cloud.state.read", { scopeId: id })).posts.map((p) => p.id);
-    expect(seen.sort()).toEqual([earlier.id, asked.id].sort());
-    const report = await ask<{ id: string }>(scout, "cloud.post.create", {
-      text: "Countdown now ends on the 14th.",
-      destinationId: id,
-    });
+    expect(seen).toEqual(expect.arrayContaining([earlier.id, asked.id]));
     expect((await ask<FeedState>(scout, "cloud.state.read", {})).actors.filter((a) => a.kind === "space")).toHaveLength(
       1,
     );
     expect((await refusal(ask(scout, "cloud.space.update", { actorId: id, name: "Mine" }))).code).not.toBe("none");
-
-    // Its answer comes in, and with it the pass ends. What it posted stays.
-    answer = "Done: the site counts down to the 14th.";
     const after = (await ask<FeedState>(sam, "cloud.state.read", { scopeId: id })).posts;
     expect(after.find((p) => p.parentId === asked.id)?.text).toBe("Done: the site counts down to the 14th.");
-    expect(after.some((p) => p.id === report.id)).toBe(true);
-    expect((await ask<FeedState>(scout, "cloud.state.read", {})).posts).toEqual([]);
-    expect((await refusal(ask(scout, "cloud.post.create", { text: "One more", destinationId: id }))).message).toBe(
-      "Choose a Space you can post to.",
-    );
   });
 
   test("a tag goes on naming who it named, whatever people are called later", async () => {

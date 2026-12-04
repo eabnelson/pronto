@@ -4748,6 +4748,67 @@ button.deviceAgentLink:focus-visible strong {
   border-radius: 16px;
   background: var(--popover-surface);
 }
+/* A lookup list floats under the text being typed, in the top layer, so nothing around it moves. */
+.mentionPopover {
+  position: fixed;
+  inset: auto;
+  z-index: 90;
+  width: min(340px, calc(100vw - 16px));
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  overflow: visible;
+  display: flex;
+}
+.mentionPopover > .mentionList {
+  flex: 1;
+  min-width: 0;
+  max-height: inherit;
+  margin: 0;
+  border-radius: 14px;
+  box-shadow: 0 12px 40px #0003;
+}
+.mentionGroup {
+  flex-shrink: 0;
+  padding: 8px 10px 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.mentionStatus {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+/* One line per agent tagged where it has no place, under the composer's text. */
+.agentNotice {
+  display: block;
+}
+.agentNotice:not(:first-child) {
+  margin-top: 4px;
+}
+.linkButton {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.linkButton:hover {
+  text-decoration: underline;
+}
+.linkButton:disabled {
+  color: var(--muted);
+  cursor: default;
+  text-decoration: none;
+}
 .mentionOption {
   flex-shrink: 0;
   display: flex;
@@ -4766,6 +4827,13 @@ button.deviceAgentLink:focus-visible strong {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mentionOption > span > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mentionOption small {
   font-size: 13px;
