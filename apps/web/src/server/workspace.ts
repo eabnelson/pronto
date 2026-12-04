@@ -1,5 +1,6 @@
 import "server-only";
 import type { ActionEnvelope, Caller, Server } from "@zo-feed/server";
+import { seenAgents } from "./agents";
 import { changes, publish } from "./live";
 import { resourceAction } from "./resources";
 import type { Session } from "./session";
@@ -133,12 +134,18 @@ async function send(session: Session | null, workspaceId: string, request: Actio
   if (!session) return refuse(401, "signed_out", "Sign in with Zo again.");
   const workspace = session.workspaces.find((candidate) => candidate.id === workspaceId);
   if (!workspace?.host) return refuse(404, "not_found", "Zo Feed isn't set up in that workspace.");
+  const agentIds = await seenAgents(session.accessToken, session.person.id, workspaceId);
   let response: Response;
   try {
     response = await fetch(`https://${workspace.host}/actions`, {
       method: "POST",
       headers: { authorization: `Bearer ${session.idToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ actionId: request.actionId, input: request.input, knownDigest: request.knownDigest }),
+      body: JSON.stringify({
+        actionId: request.actionId,
+        input: request.input,
+        knownDigest: request.knownDigest,
+        agentIds,
+      }),
       cache: "no-store",
       signal: AbortSignal.timeout(45_000),
     });

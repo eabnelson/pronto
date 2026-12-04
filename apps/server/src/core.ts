@@ -23,7 +23,17 @@ import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Per
 import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
 
 /** Who is acting. Zo proves it: an ID token for a person, the run record for an agent. */
-export type Caller = { kind: "person" | "agent"; id: string; via?: { kind: string; label: string | null } };
+export type Caller = {
+  kind: "person" | "agent";
+  id: string;
+  via?: { kind: string; label: string | null };
+  /**
+   * The agents this person can see in Zo, as Zo answered them. They meet and
+   * tag only these. Left out, every agent the server knows: the server asks Zo
+   * as itself and cannot ask as the person, so the app that signed them in does.
+   */
+  agents?: ReadonlySet<string>;
+};
 
 export type ServerConfig = { workspaceId: string };
 
@@ -210,6 +220,8 @@ export function createServer(deps: {
     members: Map<string, { editors: Set<string>; viewers: Set<string> }>;
     actors: Map<string, CloudActor>;
     byHandle: Map<string, CloudActor>;
+    /** Agents the caller cannot see in Zo. Only their name is shown, on what they wrote where the caller can read. */
+    unseen: Map<string, CloudActor>;
     me: CloudActor;
     home: SpaceRow;
     visible: string[];
@@ -250,15 +262,20 @@ export function createServer(deps: {
     );
     const actors = new Map<string, CloudActor>();
     const byHandle = new Map<string, CloudActor>();
+    const unseen = new Map<string, CloudActor>();
+    // A handle is the same for every reader, so an agent the caller cannot see still holds its own.
+    const taken = new Set<string>();
     const claim = (wanted: string) => {
       let handle = wanted;
-      for (let n = 2; byHandle.has(handle); n++) handle = `${wanted.slice(0, 36)}_${n}`;
+      for (let n = 2; taken.has(handle); n++) handle = `${wanted.slice(0, 36)}_${n}`;
+      taken.add(handle);
       return handle;
     };
     const add = (actor: CloudActor) => {
       actors.set(actor.id, actor);
       byHandle.set(actor.handle, actor);
     };
+    for (const space of spaces) taken.add(space.handle);
     for (const space of spaces) {
       const role = roles.get(space.id);
       if (!role) continue;
@@ -293,8 +310,11 @@ export function createServer(deps: {
     }
     for (const p of [...dir.people].sort((a, b) => a.id.localeCompare(b.id)))
       add(personActor(p, claim(slug(p.name, "member"))));
-    for (const a of [...dir.agents].sort((x, y) => x.id.localeCompare(y.id)))
-      add(agentActor(a, claim(slug(a.name, "agent"))));
+    for (const a of [...dir.agents].sort((x, y) => x.id.localeCompare(y.id))) {
+      const actor = agentActor(a, claim(slug(a.name, "agent")));
+      if (!caller.agents || caller.agents.has(a.id) || a.id === caller.id) add(actor);
+      else unseen.set(a.id, actor);
+    }
     const me = actors.get(caller.id)!;
     const visible = [...roles.keys()];
     const writable = spaces.filter((s) => roles.get(s.id) === "editor" && !s.archived).map((s) => s.id);
@@ -307,6 +327,7 @@ export function createServer(deps: {
       members,
       actors,
       byHandle,
+      unseen,
       me,
       home: spaces.find((space) => space.home)!,
       visible,
@@ -372,7 +393,8 @@ export function createServer(deps: {
   });
 
   function toPost(ctx: Context, row: PostRow): CloudPost {
-    const author = ctx.actors.get(row.author_id) ?? former(row.author_id, row.author_kind);
+    const author =
+      ctx.actors.get(row.author_id) ?? ctx.unseen.get(row.author_id) ?? former(row.author_id, row.author_kind);
     const destination = ctx.actors.get(row.space_id)!;
     const mine = row.author_id === ctx.caller.id;
     const writable = ctx.roles.get(row.space_id) === "editor";
@@ -410,7 +432,7 @@ export function createServer(deps: {
       ];
     });
     const agentReplies = (row.turns ?? []).flatMap((turn) => {
-      const agent = ctx.actors.get(turn.agent_id);
+      const agent = ctx.actors.get(turn.agent_id) ?? ctx.unseen.get(turn.agent_id);
       const state = turn.status === "running" ? ("replying" as const) : ("failed" as const);
       return agent ? [{ agentId: agent.id, name: agent.name, state }] : [];
     });
@@ -684,7 +706,7 @@ export function createServer(deps: {
     const said = lines
       .map(
         (line) =>
-          `[${ctx.actors.get(line.author_id)?.name ?? "Someone"}] ${line.text.slice(0, 4000)}${
+          `[${(ctx.actors.get(line.author_id) ?? ctx.unseen.get(line.author_id))?.name ?? "Someone"}] ${line.text.slice(0, 4000)}${
             line.files?.length ? `\n(attached to Post ${line.id}: ${line.files.join(", ")})` : ""
           }`,
       )
@@ -999,19 +1021,19 @@ export function createServer(deps: {
             sql: `insert into post_like (post_id, actor_id)
                   select p.id, $2 from post p where p.id = $1 and p.space_id = any($3::text[])
                   on conflict do nothing`,
-            params: [input.postId, ctx.caller.id, ctx.writable],
+            params: [input.postId, ctx.caller.id, ctx.visible],
           }
         : {
             sql: `delete from post_like where post_id = $1 and actor_id = $2
                   and exists (select 1 from post p where p.id = $1 and p.space_id = any($3::text[]))`,
-            params: [input.postId, ctx.caller.id, ctx.writable],
+            params: [input.postId, ctx.caller.id, ctx.visible],
           },
       {
         sql: `select json_build_object('id', id)::text as data from post where id = $1 and space_id = any($2::text[])`,
-        params: [input.postId, ctx.writable],
+        params: [input.postId, ctx.visible],
       },
     ])) as [unknown, { id: string } | null];
-    if (!found) throw actionNotFound("That Post is unavailable, or you can only view its Space.");
+    if (!found) throw actionNotFound("That Post is unavailable.");
     return found;
   }
 
@@ -1247,8 +1269,9 @@ export function createServer(deps: {
     const taken = new Set(
       [...ctx.byHandle.entries()].filter(([, actor]) => actor.id !== except).map(([handle]) => handle),
     );
-    // Spaces the caller cannot see hold handles too.
+    // Spaces and agents the caller cannot see hold handles too.
     for (const space of ctx.spaces) if (space.id !== except) taken.add(space.handle);
+    for (const agent of ctx.unseen.values()) taken.add(agent.handle);
     let handle = wanted;
     for (let n = 2; taken.has(handle); n++) handle = `${wanted.slice(0, 36)}_${n}`;
     return handle;

@@ -66,7 +66,21 @@ const listed = (row: ZoListed, sites: Map<string, string>): CloudResolvedReferen
       ]
     : [];
 
-/** The newest few of each type when nothing is typed; otherwise what Zo's own search finds by name. */
+const fileHit = (hit: ZoHit): CloudResolvedReference[] =>
+  hit.file
+    ? [
+        reference(
+          { id: hit.file.id, label: hit.file.name, resourceType: "file", href: hit.app_url ?? null },
+          hit.file.media_type,
+        ),
+      ]
+    : [];
+
+/**
+ * The newest few of each type and the files changed last when nothing is
+ * typed; otherwise what Zo's own search finds by name. Zo answers as the
+ * person, so they are offered what they can open and nothing else.
+ */
 export async function searchResources(
   accessToken: string,
   workspaceId: string,
@@ -74,6 +88,16 @@ export async function searchResources(
 ): Promise<CloudResolvedReference[]> {
   const sites = siteAddresses(accessToken, workspaceId);
   if (!query.trim()) {
+    // The files changed last in the shared part of Knowledge: every file there has `workspace` in its path.
+    const recent = zoInvoke<{ hits?: ZoHit[] }>(
+      accessToken,
+      workspaceId,
+      "zo.kb.search",
+      { query: "workspace", sources: ["file"], field: "path", mode: "keyword", interpret: false },
+      { limit: 8, sort: "updated_at.desc" },
+    )
+      .then((found) => found.hits ?? [])
+      .catch(() => []);
     const pages = await Promise.all(
       LISTED.map((type) =>
         zoInvoke<{ resources?: ZoListed[] }>(
@@ -86,7 +110,10 @@ export async function searchResources(
       ),
     );
     const addresses = await sites;
-    return pages.flatMap((page) => (page.resources ?? []).flatMap((row) => listed(row, addresses)));
+    return [
+      ...pages.flatMap((page) => (page.resources ?? []).flatMap((row) => listed(row, addresses))),
+      ...(await recent).flatMap(fileHit),
+    ];
   }
   const found = await zoInvoke<{ hits?: ZoHit[] }>(
     accessToken,
@@ -96,17 +123,7 @@ export async function searchResources(
     { limit: 20, filter: { resource_types: [...LISTED] } },
   );
   const addresses = await sites;
-  return (found.hits ?? []).flatMap((hit) => {
-    if (hit.resource) return listed(hit.resource, addresses);
-    if (hit.file)
-      return [
-        reference(
-          { id: hit.file.id, label: hit.file.name, resourceType: "file", href: hit.app_url ?? null },
-          hit.file.media_type,
-        ),
-      ];
-    return [];
-  });
+  return (found.hits ?? []).flatMap((hit) => (hit.resource ? listed(hit.resource, addresses) : fileHit(hit)));
 }
 
 /** Made-up resources for the app's local mode, where there is no Zo. */

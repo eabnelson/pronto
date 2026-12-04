@@ -7,7 +7,11 @@
  *   signature, issuer, audience and expiry itself.
  * - Direct invocation, for agents. Zo's run record says who called.
  *
- * It never receives a Zo access token and never logs a token.
+ * It never receives a Zo access token and never logs a token. So it cannot ask
+ * Zo what a person may see: the app that signed them in asks, and sends which
+ * agents Zo showed them. Someone who called this route without the app could
+ * name agents Zo hides from them; what they could then do is tag one, which
+ * every member could do before agents were shown per person.
  */
 import { zoAgents } from "./agents";
 import { createServer, type Caller, type Server } from "./core";
@@ -163,7 +167,9 @@ export default async function handler(request: Request, ctx: Context): Promise<R
       });
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const server = await serverFor(ctx);
-    const caller: Caller = { kind: "person", id: person, via: { kind: "web", label: null } };
+    // The app asks Zo, as the person, which agents they can see. Without that answer they are shown none.
+    const seen = Array.isArray(body.agentIds) ? body.agentIds.filter((id) => typeof id === "string") : [];
+    const caller: Caller = { kind: "person", id: person, via: { kind: "web", label: null }, agents: new Set(seen) };
     const result = await answer(server, caller, body, CONFIG.workspaceId, reporter(ctx));
     if (result.ok) return reply(200, result);
     const { status, ...rest } = result;

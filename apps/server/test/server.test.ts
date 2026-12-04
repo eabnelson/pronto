@@ -252,8 +252,13 @@ describe("Spaces", () => {
         )
       ).code,
     ).toBe("invalid_input");
+    // A Viewer likes what they can read.
+    await s.handle(jo, "cloud.post.react", { postId: made.id, kind: "like", active: true });
+    const liked = (await s.handle(jo, "cloud.state.read", { mode: "latest" })) as FeedState;
+    expect(liked.posts[0]).toMatchObject({ liked: true, likes: 1 });
+    await s.handle(jo, "cloud.post.react", { postId: made.id, kind: "like", active: false });
     expect(
-      (await refusal(s.handle(jo, "cloud.post.react", { postId: made.id, kind: "like", active: true }))).code,
+      (await refusal(s.handle(scout, "cloud.post.react", { postId: made.id, kind: "like", active: true }))).code,
     ).toBe("not_found");
     // Search finds a Post only for someone who can see its Space.
     const find = async (caller: Caller) =>
@@ -525,6 +530,42 @@ describe("agents", () => {
     const guide = (await s.handle(scout, "guide")) as { you: { name: string }; spaces: { handle: string }[] };
     expect(guide.you.name).toBe("Scout");
     expect(guide.spaces.map((space) => space.handle)).toContain("home");
+  });
+
+  test("a person meets only the agents Zo shows them", async () => {
+    const agents = localAgents(() => "Here.");
+    const { server: s } = await createLocalServer({ agents });
+    // Sam sees Ledger in Zo and not Scout; Jo sees no agent.
+    const samSeesLedger: Caller = { ...sam, agents: new Set(["agt_ledger"]) };
+    const joSeesNone: Caller = { ...jo, agents: new Set() };
+    const agentsOf = (state: FeedState) => state.actors.filter((actor) => actor.kind === "agent").map((a) => a.id);
+    expect(agentsOf(await read(s, alex))).toEqual(["agt_ledger", "agt_scout"]);
+    expect(agentsOf(await read(s, samSeesLedger))).toEqual(["agt_ledger"]);
+    expect(agentsOf(await read(s, joSeesNone))).toEqual([]);
+    const contacts = (await s.handle(joSeesNone, "person.list", { includeAgents: true })) as {
+      graph: { people: { kind: string }[] };
+    };
+    expect(contacts.graph.people.some((contact) => contact.kind === "agent")).toBe(false);
+
+    // Tagging an agent they cannot see asks nobody, and the tag stays plain words for them.
+    const unanswered = await say(s, samSeesLedger, "@scout are you there?");
+    expect(agents.sent).toHaveLength(0);
+    expect((await read(s, samSeesLedger)).posts.find((p) => p.id === unanswered.id)!.tags).toEqual([]);
+    await say(s, samSeesLedger, "@ledger are you there?");
+    expect(agents.sent.map((sent) => sent.agentId)).toEqual(["agt_ledger"]);
+
+    // What an unseen agent wrote where they can read still carries its name, and a reply to it asks nobody.
+    const asked = await say(s, alex, "@scout say hello");
+    const forJo = await read(s, joSeesNone);
+    const hello = forJo.posts.find((p) => p.parentId === asked.id)!;
+    expect(hello.author).toMatchObject({ id: "agt_scout", name: "Scout" });
+    const before = agents.sent.length;
+    await say(s, joSeesNone, "Thanks", { parentId: hello.id });
+    expect(agents.sent).toHaveLength(before);
+    // Everyone gets the same handle for an agent, seen or not.
+    expect((await read(s, alex)).actors.find((a) => a.id === "agt_ledger")!.handle).toBe(
+      (await read(s, samSeesLedger)).actors.find((a) => a.id === "agt_ledger")!.handle,
+    );
   });
 
   test("a session's history is read one turn at a time, oldest first", () => {

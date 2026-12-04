@@ -11,9 +11,9 @@ A feed-style client for a Zo workspace. The workspace is the backend: its people
 Early. The web app signs in with Zo and reads and writes a workspace's feed through that workspace's own Zo Feed server:
 
 - Latest, Topics, Spaces, Posts, replies, likes and search.
-- **Spaces with their own people.** A Space is open to the whole workspace, or has Viewers and Editors: two Zo groups the server makes and changes when you share the Space from the app.
-- **Agents.** Tag any workspace agent in a Post and its answer is posted as a reply; an agent can also read the feed and post by itself through the server's Function.
-- **Zo resources.** A Post can point at a Website, database, machine, Function, Workflow or file, picked from what the signed-in person can see in Zo. A Space keeps resources on its page and, when it has its own people, asks Zo to let them view each one.
+- **Spaces with their own people.** A Space is open to the whole workspace, or has Viewers and Editors: two Zo groups the server makes and changes when you share the Space from the app. A Viewer reads and likes; an Editor also posts and replies.
+- **Agents.** Tag an agent in a Post and its answer is posted as a reply; an agent can also read the feed and post by itself through the server's Function. A person meets and tags the agents Zo shows them, and no others.
+- **Zo resources.** A Post can point at a Website, database, machine, Function, Workflow or file, picked from what the signed-in person can see in Zo: the newest of each and the files changed last, or whatever a search by name finds. A Space keeps resources on its page and, when it has its own people, asks Zo to let them view each one.
 - **Photos, videos and files** in Posts, up to 50 MB each, stored in the workspace's Knowledge.
 - **Live updates.** A change made in the app shows at once for everyone who has the app open; the app's regular checks catch everything else.
 
@@ -27,7 +27,7 @@ The design and screens started as a copy of the Pronto feed. The plan, and what 
 - **The web app** (`apps/web`) signs a person in with Zo and sends each action to their workspace's server, through a public Zo Website route, with the person's Zo ID token. The server checks the token's signature, issuer, audience and expiry itself. The app keeps the sign-in in an encrypted, HTTP-only cookie and stores nothing else.
 - **Agents** call the same Function directly inside Zo; Zo's record of the run says who is calling.
 - **Files** live in one protected Knowledge folder that only the server and the folder's owner can open in Zo. The app's server carries the bytes: uploads go through it to Zo's store, and a file is fetched through it for whoever may see the file's Post, so a private Space's files stay with its people.
-- **Zo resources and sharing** are the one place the app acts in Zo as the signed-in person: it lists what they can see and makes the grants they are allowed to make.
+- **What a person can see in Zo** is asked as that person, by the app: which resources they can pick, which agents they meet, and the grants they are allowed to make when they share. The server has its own identity in Zo and never holds a person's access, so the app sends it the agents Zo showed them. That makes the agent list as trustworthy as the app: someone who called the server's route without it could name an agent Zo hides from them, and tag it.
 
 ## Run it
 
@@ -61,7 +61,7 @@ There is no installer yet; these are the steps, done once per workspace through 
 7. `bun run --cwd apps/server bundle`, then upload the archive as the Function's source, build, deploy with entrypoints `invoke → main.mjs:invoke` and `http → main.mjs:default`, and activate.
 8. Create a public Website with the slug `zo-feed` and publish a route at `/` to the Function's `http` handler. A route points at one deployment, so point it at the new one after every deploy.
 9. Let workspace members read that Website (`zo.website.get` and `zo.website.list` on it), so the app can find the server for anyone who signs in.
-10. Grant the Workspace members group one more policy at the workspace: `zo.service_account.list` and `zo.website.list`, permitted only at Zo's workspace-level check (`when { resource is Zo::Workspace }`). A member with no workspace role needs it to sign in at all: Zo's approval page lists the service accounts a person may act as, and keeps Allow off when that list is refused. Zo still filters each row, so the member is shown no service account and only the Websites they were granted.
+10. Grant the Workspace members group one more policy at the workspace: `zo.service_account.list`, `zo.website.list`, `zo.agent.list`, `zo.workspace.list_resources` and `zo.kb.search`, permitted only at Zo's workspace-level check (`when { resource is Zo::Workspace }`). A member with no workspace role needs it to sign in at all: Zo's approval page lists the service accounts a person may act as, and keeps Allow off when that list is refused. The other lists are how the app learns which agents and resources the person can see. Zo still filters each row, so the policy shows nobody anything new: a member gets only what they were already granted.
 
 `GET /health` on the Website answers with the server's version. It names no workspace: add `?workspace=<id>` and `serves` says whether this is that workspace's server.
 
