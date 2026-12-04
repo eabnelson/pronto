@@ -2760,7 +2760,9 @@ export function StudioApp({
                         <>
                           <ProfileHeader
                             onAudience={
-                              activeActor.kind === "space" && (ownsActor || activeActor.ownerId === state.me.id)
+                              activeActor.kind === "space" &&
+                              activeActor.id !== state.homeId &&
+                              (ownsActor || activeActor.ownerId === state.me.id)
                                 ? () => setSharing(true)
                                 : undefined
                             }
@@ -2771,7 +2773,7 @@ export function StudioApp({
                                 {activeActor.kind === "space" && (ownsActor || activeActor.ownerId === state.me.id) && (
                                   <>
                                     <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>
-                                    {/* Home is everyone's; any other Space can be kept to chosen people. */}
+                                    {/* Home is everyone's; every other Space has its own Viewers and Editors. */}
                                     {activeActor.id !== state.homeId && (
                                       <Button onClick={() => setSharing(true)}>Share</Button>
                                     )}

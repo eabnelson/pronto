@@ -491,8 +491,6 @@ export const cloudActionSchemas = {
       /** Links the profile features, in order. */
       links: spaceLinksSchema.optional(),
       visibility: z.enum(["private", "public"]).default("private"),
-      /** Zo Feed: false makes a Space only its own Viewers and Editors can see. Left out, it is open to the workspace. */
-      open: z.boolean().optional(),
     })
     .strict(),
   "cloud.space.update": z
@@ -509,8 +507,6 @@ export const cloudActionSchemas = {
       links: spaceLinksSchema.optional(),
       /** Left out by Zo Feed, where a Space's access is its Zo groups and nothing is public. */
       visibility: z.enum(["private", "public"]).optional(),
-      /** Zo Feed: whether everyone in the workspace is an Editor here. Left out, it stays as it is. */
-      open: z.boolean().optional(),
       archived: z.boolean().optional(),
     })
     .strict(),
@@ -960,7 +956,10 @@ export interface CloudActor {
   verified?: boolean;
   /** Current viewer may publish posts and replies here; always rechecked on write. */
   canPost?: boolean;
-  /** A Space every member of the workspace can see and post in, rather than one two groups decide. */
+  /**
+   * True for Home alone: the one Space everyone in the workspace is in. Every other Space has its
+   * own Viewers and Editors, with whoever the workspace's roles add to them.
+   */
   open?: boolean;
   /** The Zo resources kept with a Space: its Websites, files and the rest. */
   resources?: CloudSpaceResource[];
@@ -1522,7 +1521,8 @@ export interface CloudPost {
   /** `running` while an agent tagged here is writing its reply, so the apps keep checking. Never shown. */
   workState: CloudWorkState | null;
   /** Agents asked to answer this Post that could not. One still writing is not listed: its reply simply arrives. */
-  agentReplies?: { agentId: string; name: string; state: "failed" }[];
+  /** `reason` says why, in a sentence a person can read. */
+  agentReplies?: { agentId: string; name: string; state: "failed"; reason?: string }[];
   activity?: CloudActivity | null;
   /** Why a ranked feed shows this post, such as "Replied to you"; null in Latest. */
   reason?: CloudFeedReason | null;

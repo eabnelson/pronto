@@ -51,7 +51,6 @@ type SpaceRow = {
   emoji: string | null;
   links: string[];
   home: boolean;
-  open: boolean;
   viewers_group_id: string | null;
   editors_group_id: string | null;
   archived: boolean;
@@ -86,7 +85,7 @@ type PostRow = {
   likes: number;
   liked: boolean;
   replies: number;
-  turns: { agent_id: string; status: string }[] | null;
+  turns: { agent_id: string; status: string; reason?: string | null }[] | null;
   files: FileRow[] | null;
 };
 /**
@@ -157,7 +156,7 @@ const postJson = (row: string, viewer: string) => `json_build_object(
   'replies', (select count(*) from post r where r.parent_id = ${row}.id),
   'files', (select json_agg(json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size)
             order by f.position, f.id) from file f where f.post_id = ${row}.id),
-  'turns', (select json_agg(json_build_object('agent_id', t.agent_id, 'status', t.status) order by t.created_at)
+  'turns', (select json_agg(json_build_object('agent_id', t.agent_id, 'status', t.status, 'reason', t.reason) order by t.created_at)
             from agent_turn t where t.post_id = ${row}.id
               and (t.status = 'running' or (t.status = 'failed' and t.settled_at > now() - interval '1 day'))))`;
 
@@ -182,7 +181,7 @@ function postId(): string {
 
 const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'id', id, 'name', name, 'handle', handle, 'description', description, 'avatar', avatar, 'emoji', emoji,
-  'links', links, 'home', home, 'open', open, 'viewers_group_id', viewers_group_id,
+  'links', links, 'home', home, 'viewers_group_id', viewers_group_id,
   'editors_group_id', editors_group_id, 'archived', archived, 'created_by', created_by,
   'resources', (select coalesce(json_agg(json_build_object('id', r.resource_id, 'type', r.type, 'label', r.label,
      'href', r.href, 'added_by', r.added_by, 'grants', r.grants) order by r.added_at, r.resource_id), '[]')
@@ -218,8 +217,8 @@ export function createServer(deps: {
   async function ensureHome(createdBy: string) {
     await db.run([
       {
-        sql: `insert into space (id, name, handle, description, emoji, home, open, created_by)
-              values ($1, 'Home', 'home', 'Where a Post goes when no other Space is chosen.', '🏠', true, true, $2)
+        sql: `insert into space (id, name, handle, description, emoji, home, created_by)
+              values ($1, 'Home', 'home', 'Where a Post goes when no other Space is chosen.', '🏠', true, $2)
               on conflict do nothing`,
         params: [HOME_ID, createdBy],
       },
@@ -233,8 +232,10 @@ export function createServer(deps: {
     isOwner: boolean;
     spaces: SpaceRow[];
     roles: Map<string, Role>;
-    /** Who a Space's two Zo groups hold, for each Space the caller can see that has them. */
+    /** Who a Space's two Zo groups hold, for each Space the caller can see. */
     members: Map<string, { editors: Set<string>; viewers: Set<string> }>;
+    /** What a person or agent is in a Space the caller can see: the same rule for both. */
+    roleOf(spaceId: string, actorId: string): Role | null;
     actors: Map<string, CloudActor>;
     byHandle: Map<string, CloudActor>;
     /** Agents the caller cannot see in Zo. Only their name is shown, on what they wrote where the caller can read. */
@@ -263,6 +264,19 @@ export function createServer(deps: {
       spaces = await readSpaces();
     }
     const isOwner = person?.owner === true;
+    const owners = new Set(dir.people.filter((p) => p.owner).map((p) => p.id));
+    /**
+     * What someone is in a Space. Every Space has Editors and Viewers: its
+     * two lists, whoever made it, and everyone whose role in the workspace
+     * makes them one in every Space. Home is the one Space that has everybody.
+     * A person and an agent are placed by the same rule.
+     */
+    const roleIn = (space: SpaceRow, held: { editors: Set<string>; viewers: Set<string> }, id: string): Role | null =>
+      space.home || owners.has(id) || dir.standing[id] === "editor" || held.editors.has(id) || space.created_by === id
+        ? "editor"
+        : held.viewers.has(id) || dir.standing[id] === "viewer"
+          ? "viewer"
+          : null;
     const roles = new Map<string, Role>();
     const members: Context["members"] = new Map();
     await Promise.all(
@@ -271,10 +285,10 @@ export function createServer(deps: {
           space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
           space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
         ]);
-        if (isOwner || space.open || editors.has(caller.id) || space.created_by === caller.id)
-          roles.set(space.id, "editor");
-        else if (viewers.has(caller.id)) roles.set(space.id, "viewer");
-        if (roles.has(space.id)) members.set(space.id, { editors, viewers });
+        const role = roleIn(space, { editors, viewers }, caller.id);
+        if (!role) return;
+        roles.set(space.id, role);
+        members.set(space.id, { editors, viewers });
       }),
     );
     const actors = new Map<string, CloudActor>();
@@ -303,7 +317,8 @@ export function createServer(deps: {
         handle: space.handle,
         bio: space.description,
         visibility: "private",
-        open: space.open,
+        // Only Home is everyone's; the screens read this to say so.
+        open: space.home,
         spaceId: space.id,
         ownerId: space.created_by,
         avatarUrl: space.avatar,
@@ -321,8 +336,8 @@ export function createServer(deps: {
           addedBy: resource.added_by,
           canRemove: isOwner || space.created_by === caller.id || resource.added_by === caller.id,
         })),
-        // An open Space has the whole workspace; only a Space with its own people shows a count.
-        ...(space.open ? {} : { audience: audienceOf(space, members.get(space.id)) }),
+        // Home has the whole workspace; every other Space shows how many it has.
+        ...(space.home ? {} : { audience: audienceOf(space) }),
       });
     }
     for (const p of [...dir.people].sort((a, b) => a.id.localeCompare(b.id)))
@@ -334,6 +349,20 @@ export function createServer(deps: {
     }
     const me = actors.get(caller.id)!;
     const visible = [...roles.keys()];
+    const roleOf = (spaceId: string, actorId: string) => {
+      const space = spaces.find((row) => row.id === spaceId);
+      const held = members.get(spaceId);
+      return space && held ? roleIn(space, held, actorId) : null;
+    };
+    /** Everyone a Space has, people and agents, counted once each by what they are there. */
+    function audienceOf(space: SpaceRow) {
+      const held = members.get(space.id)!;
+      const all = [...dir.people, ...dir.agents].map((one) => roleIn(space, held, one.id));
+      return {
+        viewers: all.filter((role) => role === "viewer").length,
+        editors: all.filter((role) => role === "editor").length,
+      };
+    }
     const writable = spaces.filter((s) => roles.get(s.id) === "editor" && !s.archived).map((s) => s.id);
     return {
       caller,
@@ -342,6 +371,7 @@ export function createServer(deps: {
       spaces,
       roles,
       members,
+      roleOf,
       actors,
       byHandle,
       unseen,
@@ -350,13 +380,6 @@ export function createServer(deps: {
       visible,
       writable,
     };
-  }
-
-  /** The Space's maker always edits, so they count as an Editor whether or not the group holds them. */
-  function audienceOf(space: SpaceRow, held: { editors: Set<string>; viewers: Set<string> } | undefined) {
-    const editors = new Set([...(held?.editors ?? []), space.created_by]);
-    const viewers = [...(held?.viewers ?? [])].filter((id) => !editors.has(id));
-    return { viewers: viewers.length, editors: editors.size };
   }
 
   function personActor(person: Person, handle: string): CloudActor {
@@ -409,6 +432,15 @@ export function createServer(deps: {
     avatarUrl: null,
   });
 
+  /** Why an agent that was tagged did not answer, as a person reads it. */
+  function whyNoReply(name: string, reason: string | null | undefined): string {
+    if (reason === "not_sent")
+      return `Zo Feed couldn't reach ${name}. It may have been removed, or the server may not be allowed to message it.`;
+    if (reason === "timed_out") return `${name} didn't answer within ${TURN_DEADLINE_SECONDS / 60} minutes.`;
+    if (reason === "not_editor") return `${name} isn't an Editor of this Space, so it can't reply here.`;
+    return `${name}'s run in Zo ended without a reply${reason && reason !== "failed" ? ` (${reason.replaceAll("_", " ")})` : ""}.`;
+  }
+
   function toPost(ctx: Context, row: PostRow): CloudPost {
     const author =
       ctx.actors.get(row.author_id) ?? ctx.unseen.get(row.author_id) ?? former(row.author_id, row.author_kind);
@@ -451,7 +483,14 @@ export function createServer(deps: {
     const agentReplies = turns.flatMap((turn) => {
       const agent = ctx.actors.get(turn.agent_id) ?? ctx.unseen.get(turn.agent_id);
       return agent && turn.status !== "running"
-        ? [{ agentId: agent.id, name: agent.name, state: "failed" as const }]
+        ? [
+            {
+              agentId: agent.id,
+              name: agent.name,
+              state: "failed" as const,
+              reason: whyNoReply(agent.name, turn.reason),
+            },
+          ]
         : [];
     });
     // Agents are asked side by side, so the order their turns were recorded in means nothing.
@@ -646,7 +685,7 @@ export function createServer(deps: {
                 where ($11::text is null or parent.id is not null)
                   and coalesce(parent.space_id, $2) = any($12::text[])
                 on conflict (author_id, client_key) where client_key is not null do nothing
-                returning id, root_id, parent_id
+                returning id, root_id, parent_id, space_id
               ), attached as (
                 update file set post_id = (select id from made), attached_at = now(),
                        position = array_position($13::text[], file.id)
@@ -654,7 +693,8 @@ export function createServer(deps: {
                   and file.attached_at is null and file.store_file_id is not null and exists (select 1 from made)
                 returning 1
               )
-              select json_build_object('id', made.id, 'root_id', made.root_id, 'attached', (select count(*) from attached),
+              select json_build_object('id', made.id, 'root_id', made.root_id, 'space_id', made.space_id,
+                'attached', (select count(*) from attached),
                 'parent_author', (select parent.author_id from post parent where parent.id = made.parent_id))::text as data
               from made`,
         params: [
@@ -677,7 +717,10 @@ export function createServer(deps: {
         sql: `select json_build_object('id', id)::text as data from post where author_id = $1 and client_key = $2`,
         params: [ctx.caller.id, input.clientId],
       },
-    ])) as [{ id: string; root_id: string; parent_author: string | null } | null, { id: string } | null];
+    ])) as [
+      { id: string; root_id: string; space_id: string; parent_author: string | null } | null,
+      { id: string } | null,
+    ];
     const post = created ?? existing;
     if (!post)
       throw input.parentId
@@ -689,7 +732,23 @@ export function createServer(deps: {
       // A reply to an agent's Post is for that agent, tagged or not.
       if (created.parent_author && ctx.actors.get(created.parent_author)?.kind === "agent")
         asked.add(created.parent_author);
-      await askAgents(ctx, created, [...asked].slice(0, 3));
+      // An agent answers where it is an Editor, as a person would. One that is not is told nothing, and the Post says why.
+      const [can, cannot] = [...asked]
+        .slice(0, 3)
+        .reduce<[string[], string[]]>(
+          (split, agentId) => (split[ctx.roleOf(created.space_id, agentId) === "editor" ? 0 : 1].push(agentId), split),
+          [[], []],
+        );
+      if (cannot.length)
+        await db.run(
+          cannot.map((agentId) => ({
+            sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, status, reason, settled_at)
+                  values ($1, $2, $3, $4, $5, 'failed', 'not_editor', now())
+                  on conflict (post_id, agent_id) do nothing`,
+            params: [`trn_${crypto.randomUUID()}`, created.id, created.root_id, agentId, ctx.caller.id],
+          })),
+        );
+      await askAgents(ctx, created, can);
     }
     return { id: post.id };
   }
@@ -699,14 +758,20 @@ export function createServer(deps: {
    * by id. An edit keeps what a word already named in the Post, so a tag never
    * moves to someone else because names changed in between.
    */
-  function taggedIn(ctx: Context, text: string, before: readonly StoredRef[] = []): StoredTag[] {
+  function taggedIn(ctx: Context, text: string, before: readonly StoredRef[] = [], everyone = false): StoredTag[] {
+    const anyone = (handle: string): { id: string; name: string; kind: CloudActor["kind"] } | undefined => {
+      if (!everyone) return undefined;
+      const agent = [...ctx.unseen.values()].find((actor) => actor.handle === handle);
+      const space = ctx.spaces.find((row) => row.handle === handle);
+      return agent ?? (space && { id: space.id, name: space.name, kind: "space" });
+    };
     const kept = new Map(before.filter(isTag).map((tag) => [tag.handle, tag]));
     const tags = new Map<string, StoredTag>();
     for (const match of text.matchAll(MENTION)) {
       const handle = match[1]!.toLowerCase();
       if (tags.has(handle)) continue;
       const was = kept.get(handle);
-      const actor = was ? ctx.actors.get(was.id) : ctx.byHandle.get(handle);
+      const actor = was ? ctx.actors.get(was.id) : (ctx.byHandle.get(handle) ?? anyone(handle));
       if (actor) tags.set(handle, { kind: "mention", id: actor.id, handle, label: actor.name, actorKind: actor.kind });
       // Someone the writer can no longer meet stays tagged as they were.
       else if (was) tags.set(handle, was);
@@ -760,6 +825,21 @@ export function createServer(deps: {
       "",
       said,
     ].join("\n");
+  }
+
+  /**
+   * The agents that can be tagged where a Post is going: the ones the caller
+   * meets that are Editors of that Space, since only those can answer there.
+   * With no Space named, every agent the caller meets.
+   */
+  function askableAgents(ctx: Context, raw: Record<string, unknown>) {
+    const spaceId =
+      typeof raw.destinationId === "string" && ctx.roles.has(raw.destinationId) ? raw.destinationId : null;
+    return {
+      agents: [...ctx.actors.values()]
+        .filter((actor) => actor.kind === "agent" && (!spaceId || ctx.roleOf(spaceId, actor.id) === "editor"))
+        .map((actor) => ({ ...actor, yours: false, studioAgent: true, connected: true, ownerName: "" })),
+    };
   }
 
   /**
@@ -843,10 +923,10 @@ export function createServer(deps: {
    * feed, and the apps keep reading while a Post's `workState` is `running`.
    * A turn leaves `running` exactly once: answered, failed, or out of time.
    */
-  function settleTurns(): Promise<void> {
+  function settleTurns(ctx: Context): Promise<void> {
     if (!agents) return Promise.resolve();
     if (!turnsPending && Date.now() - turnsCheckedAt < TURN_CHECK_MS) return Promise.resolve();
-    settling ??= settleNow(agents)
+    settling ??= settleNow(agents, ctx)
       .catch((error) => console.error("agent turns not settled", error instanceof Error ? error.message : error))
       .finally(() => {
         settling = null;
@@ -854,7 +934,7 @@ export function createServer(deps: {
     return settling;
   }
 
-  async function settleNow(runner: AgentRunner) {
+  async function settleNow(runner: AgentRunner, ctx: Context) {
     turnsCheckedAt = Date.now();
     const [running] = (await db.run([
       {
@@ -890,8 +970,8 @@ export function createServer(deps: {
                     update agent_turn set status = 'answered', turn_id = $2, reply_id = $3, settled_at = now()
                     where id = $1 and status = 'running' returning post_id, agent_id
                   ), made as (
-                    insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via)
-                    select $3, parent.space_id, claimed.agent_id, 'agent', parent.id, parent.root_id, $4, $5::text[], $6::jsonb
+                    insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
+                    select $3, parent.space_id, claimed.agent_id, 'agent', parent.id, parent.root_id, $4, $5::text[], $6::jsonb, $7::jsonb
                     from claimed join post parent on parent.id = claimed.post_id
                     where $3::text is not null
                     returning id
@@ -903,6 +983,8 @@ export function createServer(deps: {
               text,
               hashtags(text),
               JSON.stringify({ kind: "agent", label: null }),
+              // Whoever reads first collects the answer, so its tags are settled against everyone, not that reader's view.
+              JSON.stringify(taggedIn(ctx, text, [], true)),
             ],
           },
         ]);
@@ -1331,13 +1413,11 @@ export function createServer(deps: {
     const handle = await uniqueSpaceHandle(ctx, slug(input.handle?.replace(/^@/, "") ?? name, "space"));
     const id = `spc_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
     const emoji = EMOJI[[...name].reduce((sum, char) => sum + char.codePointAt(0)!, 0) % EMOJI.length]!;
-    const open = input.open !== false;
-    if (!open && !groups) throw unavailable("A Space for chosen people");
     try {
       await db.run([
         {
-          sql: `insert into space (id, name, handle, description, avatar, emoji, links, open, created_by)
-                values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
+          sql: `insert into space (id, name, handle, description, avatar, emoji, links, created_by)
+                values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
           params: [
             id,
             name,
@@ -1346,7 +1426,6 @@ export function createServer(deps: {
             input.avatarUrl ?? null,
             emoji,
             JSON.stringify(input.links ?? []),
-            open,
             ctx.caller.id,
           ],
         },
@@ -1357,8 +1436,9 @@ export function createServer(deps: {
       throw error;
     }
     forgetSpaces();
-    // The Space is already only its maker's; its two groups come next, for the people it is shared with.
-    if (!open)
+    // The Space already has its maker and everyone the workspace gives it; its two groups come next,
+    // for whoever it is shared with. Without them it still works, and they are made on the first share.
+    if (groups)
       await ensureGroups({ id, name, editors_group_id: null, viewers_group_id: null }).catch((error) =>
         console.error("space groups not made", error instanceof Error ? error.message : error),
       );
@@ -1407,16 +1487,12 @@ export function createServer(deps: {
       input.handle && !space.home
         ? await uniqueSpaceHandle(ctx, slug(input.handle.replace(/^@/, ""), "space"), space.id)
         : space.handle;
-    if (space.home && input.open === false)
-      throw actionRefused("Home stays open: it's where a Post goes when no other Space is chosen.");
-    if (input.open === false && space.open && !groups) throw unavailable("A Space for chosen people");
     await db.run([
       {
         // The photo is kept when the request leaves it out, so a change of one thing sends only that.
         sql: `update space set name = $2, handle = $3, description = coalesce($4, description),
               avatar = case when $8::boolean then $5 else avatar end,
-              links = coalesce($6::jsonb, links), archived = coalesce($7::boolean, archived),
-              open = coalesce($9::boolean, open), updated_at = now()
+              links = coalesce($6::jsonb, links), archived = coalesce($7::boolean, archived), updated_at = now()
               where id = $1`,
         params: [
           space.id,
@@ -1427,15 +1503,10 @@ export function createServer(deps: {
           input.links ? JSON.stringify(input.links) : null,
           space.home ? null : (input.archived ?? null),
           "avatarUrl" in raw,
-          space.home ? null : (input.open ?? null),
         ],
       },
     ]);
     forgetSpaces();
-    if (input.open === false)
-      await ensureGroups(space).catch((error) =>
-        console.error("space groups not made", error instanceof Error ? error.message : error),
-      );
     return { id: space.id, spaceId: space.id };
   }
 
@@ -1469,8 +1540,8 @@ export function createServer(deps: {
       },
     ]);
     forgetSpaces();
-    // An open Space is everyone's already; sharing a resource with the whole workspace is done in Zo, on purpose.
-    const held = space.open ? null : await ensureGroups(space).catch(() => null);
+    // Home is everyone's; sharing a resource with the whole workspace is done in Zo, on purpose.
+    const held = space.home ? null : await ensureGroups(space).catch(() => null);
     return { spaceId: space.id, resourceId: resource.id, groups: held ? [held.viewers, held.editors] : [] };
   }
 
@@ -1533,13 +1604,17 @@ export function createServer(deps: {
     return { spaceId: space.id, grants };
   }
 
-  /** One row per person or agent a Space's groups hold, in the shape the screens' sharing list reads. */
+  /**
+   * One row per person or agent a Space has, in the shape the screens' sharing
+   * list reads. Someone there because of their role in the workspace is marked
+   * as inherited from it: that is changed in Zo, not here.
+   */
   function relationships(ctx: Context, only?: string) {
     return ctx.spaces
       .filter((space) => ctx.members.has(space.id) && (!only || space.id === only))
       .flatMap((space) => {
         const held = ctx.members.get(space.id)!;
-        const row = (personId: string, role: "collaborator" | "viewer") => ({
+        const row = (personId: string, role: "collaborator" | "viewer", inheritedFrom: string[] = []) => ({
           personId,
           spaceId: space.id,
           role,
@@ -1547,12 +1622,23 @@ export function createServer(deps: {
           cloudAccess: true,
           channelAccess: false,
           membership: "current" as const,
-          inheritedFrom: [],
+          inheritedFrom,
         });
-        return [
-          ...[...held.editors].map((id) => row(id, "collaborator")),
-          ...[...held.viewers].filter((id) => !held.editors.has(id)).map((id) => row(id, "viewer")),
-        ].filter((entry) => ctx.actors.has(entry.personId) && entry.personId !== space.created_by);
+        const owners = new Set(ctx.dir.people.filter((person) => person.owner).map((person) => person.id));
+        const given = (id: string): Role | null =>
+          owners.has(id) || ctx.dir.standing[id] === "editor" ? "editor" : (ctx.dir.standing[id] ?? null);
+        const listed = (id: string): Role | null =>
+          held.editors.has(id) ? "editor" : held.viewers.has(id) ? "viewer" : null;
+        return [...ctx.actors.values()]
+          .filter((actor) => actor.kind !== "space" && actor.id !== space.created_by)
+          .flatMap((actor) => {
+            const auto = given(actor.id);
+            const own = listed(actor.id);
+            // The workspace's word stands unless the Space's own list gives more.
+            if (auto && (auto === "editor" || own !== "editor"))
+              return [row(actor.id, auto === "editor" ? "collaborator" : "viewer", ["workspace"])];
+            return own ? [row(actor.id, own === "editor" ? "collaborator" : "viewer")] : [];
+          });
       });
   }
 
@@ -1577,7 +1663,7 @@ export function createServer(deps: {
   async function setAccess(ctx: Context, raw: Record<string, unknown>, revoke: boolean) {
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const space = requireSpace(ctx, String(payload.rootSpaceId ?? ""));
-    if (space.home) throw actionRefused("Home is open to everyone in the workspace.");
+    if (space.home) throw actionRefused("Home has everyone in the workspace.");
     const actor = ctx.actors.get(String(payload.personId ?? ""));
     if (!actor || (actor.kind !== "person" && actor.kind !== "agent"))
       throw actionNotFound("That person or agent isn't in this workspace.");
@@ -1728,21 +1814,21 @@ export function createServer(deps: {
   }
 
   /**
-   * The tags to make a Topic from: every tag on a Post the caller can see,
-   * the most used first, with how many Posts carry it. A tag used only in a
-   * Space they cannot see is not listed.
+   * The tags to make a Topic from: every tag in the workspace, the most used
+   * first, with how many Posts carry it. A tag's name is not private, so one
+   * used only in a Space the caller cannot see is listed too; the Topic still
+   * shows them only the Posts they can see.
    */
-  async function topicTags(ctx: Context) {
+  async function topicTags() {
     const [tags] = (await db.run([
       {
         sql: `select coalesce(json_agg(json_build_object('tag', used.tag, 'posts', used.posts)
                 order by used.posts desc, used.tag), '[]')::text as data
               from (
                 select tag, count(*) as posts from post p, unnest(p.tags) as tag
-                where p.space_id = any($1::text[])
                 group by tag order by count(*) desc, tag limit 300
               ) used`,
-        params: [ctx.visible],
+        params: [],
       },
     ])) as [{ tag: string; posts: number }[]];
     return { tags: tags.map((used) => ({ tag: used.tag, posts: Number(used.posts) })) };
@@ -1823,11 +1909,6 @@ export function createServer(deps: {
     "cloud.notification.custom.list": () => ({ notifications: [], conversations: [] }),
     "cloud.widget.read": () => ({ widgets: [] }),
     "cloud.image.list": () => ({ images: [] }),
-    "cloud.agent.list": (ctx) => ({
-      agents: [...ctx.actors.values()]
-        .filter((actor) => actor.kind === "agent")
-        .map((actor) => ({ ...actor, yours: false, studioAgent: true, connected: true, ownerName: "" })),
-    }),
     "cloud.space.people": (ctx) => ({
       people: [...ctx.actors.values()].filter((actor) => actor.kind === "person" && actor.id !== ctx.caller.id),
       spaces: [],
@@ -1846,7 +1927,7 @@ export function createServer(deps: {
     const input = { ...raw, studioId: config.workspaceId };
     const ctx = await context(caller);
     // A read is when finished agent answers are collected, so the reader sees them in this same answer.
-    if (/^cloud\.(bootstrap|state\.read|post\.read|post\.thread\.read)$/.test(action)) await settleTurns();
+    if (/^cloud\.(bootstrap|state\.read|post\.read|post\.thread\.read)$/.test(action)) await settleTurns(ctx);
     switch (action) {
       case "guide":
       case "cloud.guide":
@@ -1912,8 +1993,10 @@ export function createServer(deps: {
         return saveTopic(ctx, raw);
       case "cloud.topic.delete":
         return deleteTopic(ctx, raw);
+      case "cloud.agent.list":
+        return askableAgents(ctx, raw);
       case "cloud.topic.tags":
-        return topicTags(ctx);
+        return topicTags();
       default: {
         const empty = EMPTY[action];
         if (empty) return empty(ctx);

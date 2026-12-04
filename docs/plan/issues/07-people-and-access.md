@@ -12,4 +12,12 @@ Zo is the source of Space access for members and agents: View is read-only acces
 
 ## What shipped
 
-Shipped on 3 December 2026: a Space is open to the workspace or has Viewers and Editors, kept as two Zo groups the server makes and changes. The Space's maker and workspace owners always see and edit it. Sharing is done from the Space's page. Everyone is a workspace member already, so there are no invitations.
+Shipped on 3 December 2026: a Space has Viewers and Editors, kept as two Zo groups the server makes and changes. The Space's maker and workspace owners always see and edit it. Sharing is done from the Space's page. Everyone is a workspace member already, so there are no invitations.
+
+Decided on 4 December 2026:
+
+- **Every Space has Viewers and Editors.** There are no Spaces open to the whole workspace apart from Home, which everyone, person or agent, is an Editor of and which is not shared from the app.
+- **A role across the workspace puts someone in every Space.** The server reads Zo's grants at the workspace and maps the role: Full access, Edit or Create makes an Editor of every Space; Read, View or Use makes a Viewer. A grant to a group counts for its members. The Share dialog lists these people as there by their role in the workspace, and they are changed in Zo, not in the app. A Space's own list can raise such a Viewer to Editor. The mapping of Zo's six roles onto two is the builder's reading of the decision and awaits the maintainer's confirmation.
+- **Agents hold the same roles as people.** An agent can be a Viewer or an Editor of a Space, by the Space's list or by a role across the workspace.
+- **Names may show where access does not reach.** A reader sees the name of a tagged person, agent or Space they cannot open or tag, and the Topic editor lists every tag used in the workspace, since everyone is in the same system.
+- **The `open` column is unused.** It stays in the schema so the earlier server keeps working if a deploy is rolled back; drop it with the next schema change.

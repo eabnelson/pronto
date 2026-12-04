@@ -12,7 +12,14 @@ export type Person = {
 /** An agent the server can see. A person's default agent is theirs alone and is left out. */
 export type AgentInfo = { id: string; name: string; description: string; model: string | null };
 
-export type DirectoryState = { workspaceName: string; people: Person[]; agents: AgentInfo[] };
+/**
+ * What a person's or agent's role in the workspace makes them in every Space,
+ * by id: an Editor or a Viewer. Someone with no role in the workspace is left
+ * out, and is only in the Spaces they were added to.
+ */
+export type Standing = Record<string, "editor" | "viewer">;
+
+export type DirectoryState = { workspaceName: string; people: Person[]; agents: AgentInfo[]; standing: Standing };
 
 /** Who is in the workspace. The server asks with its own identity, because a plain member cannot list anyone. */
 export interface Directory {
@@ -56,12 +63,13 @@ function cached<T>(read: () => Promise<T>): () => Promise<T> {
   };
 }
 
-async function pages<T>(zo: ZoClient, action: string, input: unknown, key: string): Promise<T[]> {
+async function pages<T>(zo: ZoClient, action: string, input: unknown, key: string, filter?: unknown): Promise<T[]> {
   const rows: T[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < 20; page++) {
     const result = await zoInvoke<Record<string, unknown>>(zo, action, input, {
       limit: 200,
+      ...(filter ? { filter } : {}),
       ...(cursor ? { cursor } : {}),
     });
     rows.push(...((result[key] as T[] | undefined) ?? []));
@@ -85,6 +93,20 @@ type ZoAgent = {
   configuration?: { model?: string | null } | null;
 };
 type ZoGroupMember = { member?: { type?: string; id?: string } };
+type ZoGrant = { assignee?: { type?: string; id?: string }; expires_at?: string | null; activation?: string };
+
+/**
+ * Zo's workspace roles, as what they make someone in a Space. Edit, Create
+ * and Full access change things, so they post; Read, View and Use look.
+ */
+const WORKSPACE_ROLES: Record<string, "editor" | "viewer"> = {
+  role_zo_full_access: "editor",
+  role_zo_edit: "editor",
+  role_zo_create: "editor",
+  role_zo_read_only: "viewer",
+  role_zo_view: "viewer",
+  role_zo_use: "viewer",
+};
 
 export function zoGroups(zo: ZoClient, workspaceId: string): GroupAdmin {
   const revision = async (groupId: string) =>
@@ -132,15 +154,48 @@ export function zoDirectory(
     }
     return read();
   };
+  /**
+   * Who holds a workspace role, directly or through a group. A role that
+   * cannot be read gives nobody anything: each Space's own lists still apply.
+   */
+  const standing = async (): Promise<Standing> => {
+    const scope = { type: "workspace", id: config.workspaceId };
+    const held: Standing = {};
+    const give = (id: string, role: "editor" | "viewer") => {
+      if (held[id] !== "editor") held[id] = role;
+    };
+    await Promise.all(
+      Object.entries(WORKSPACE_ROLES).map(async ([roleId, role]) => {
+        const grants = await pages<ZoGrant>(zo, "zo.grant.list", { workspace_id: config.workspaceId }, "grants", {
+          scope,
+          role_id: roleId,
+        }).catch((error) => {
+          console.error("workspace role not read", roleId, error instanceof Error ? error.message : error);
+          return [] as ZoGrant[];
+        });
+        for (const grant of grants) {
+          const { type, id } = grant.assignee ?? {};
+          if (!id || (grant.expires_at && Date.parse(grant.expires_at) <= Date.now())) continue;
+          if (grant.activation && grant.activation !== "principal") continue;
+          if (type === "user" || type === "agent") give(id, role);
+          else if (type === "group")
+            for (const member of await groupMembers(id).catch(() => new Set<string>())) give(member, role);
+        }
+      }),
+    );
+    return held;
+  };
   const load = cached(async (): Promise<DirectoryState> => {
-    const [members, agents, owners] = await Promise.all([
+    const [members, agents, owners, roles] = await Promise.all([
       pages<ZoMember>(zo, "zo.workspace.member.list", { workspace_id: config.workspaceId }, "members"),
       pages<ZoAgent>(zo, "zo.agent.list", { workspace_id: config.workspaceId }, "agents"),
       groupMembers(config.ownersGroupId),
+      standing(),
     ]);
     const defaults = new Set(members.map((member) => member.default_agent_id).filter(Boolean));
     return {
       workspaceName: config.workspaceName,
+      standing: roles,
       people: members.map((member) => ({
         id: member.user_id,
         name: member.display_name?.trim() || member.email?.split("@")[0] || "Member",

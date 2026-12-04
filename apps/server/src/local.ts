@@ -36,6 +36,7 @@ export function localDb(): Db {
 /** A sample workspace of made-up people and agents. */
 export const SAMPLE_WORKSPACE: DirectoryState = {
   workspaceName: "Sample workspace",
+  standing: {},
   people: [
     {
       id: "usr_alex",

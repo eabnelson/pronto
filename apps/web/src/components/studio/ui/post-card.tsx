@@ -3,7 +3,7 @@ import { RecentItemSpaceContext } from "../use-recent-items";
 import { PostAttribution } from "./post-attribution";
 import { usePostExposure } from "../use-feed-signals";
 import { OrderedPostBody } from "./ordered-post-body";
-import { Children, cloneElement, isValidElement, useContext, useState, type ReactNode } from "react";
+import { Children, cloneElement, isValidElement, useContext, useId, useState, type ReactNode } from "react";
 import { MentionActors, PostTagScope, postTags } from "./mention-actors";
 export { MentionActors } from "./mention-actors";
 import ReactMarkdown from "react-markdown";
@@ -419,16 +419,41 @@ export function PostCard({
  * Agents tagged in this Post that could not answer. While an agent writes,
  * a Post shows nothing: its answer, when it comes, is an ordinary reply.
  */
+/**
+ * Under a Post whose tagged agent could not reply: a small warning mark, and
+ * what went wrong once it is pressed. Nothing shows while an agent writes.
+ */
 function AgentReplies({ replies }: { replies: NonNullable<CloudPost["agentReplies"]> }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
   // Each workspace runs its own server, and an older one also lists agents still writing: those are not shown.
-  const failed = replies.filter((reply) => (reply.state as string) === "failed").map((reply) => reply.name);
+  const failed = replies.filter((reply) => (reply.state as string) === "failed");
   if (!failed.length) return null;
+  const names = new Intl.ListFormat(undefined, { type: "conjunction" }).format(failed.map((reply) => reply.name));
   return (
     <div className={s.agentReplies}>
-      <p className={s.muted}>
-        {new Intl.ListFormat(undefined, { type: "conjunction" }).format(failed)} couldn’t reply. Tag{" "}
-        {failed.length === 1 ? "it" : "them"} again to retry.
-      </p>
+      <button
+        type="button"
+        className={s.agentReplyIssue}
+        aria-expanded={open}
+        aria-controls={id}
+        aria-label={`${names} couldn’t reply. ${open ? "Hide" : "Show"} why`}
+        title={`${names} couldn’t reply`}
+        onClick={(event) => {
+          event.stopPropagation();
+          setOpen((shown) => !shown);
+        }}
+      >
+        <Icon name="alert" size={16} />
+      </button>
+      {open && (
+        <div id={id} role="status" className={s.agentReplyWhy}>
+          {failed.map((reply) => (
+            <p key={reply.agentId}>{reply.reason ?? `${reply.name} couldn’t reply.`}</p>
+          ))}
+          <p className={s.muted}>Tag {failed.length === 1 ? "it" : "them"} in a reply to try again.</p>
+        </div>
+      )}
     </div>
   );
 }

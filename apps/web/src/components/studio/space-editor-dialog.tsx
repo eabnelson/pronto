@@ -10,8 +10,8 @@ import s from "./studio-app.module.css";
 
 /**
  * Creating a Space, or editing one's name, photo and description.
- * A Space is open to everyone in the workspace, or kept to the people it is shared with (its two Zo
- * groups; they are chosen with Share on the Space's page). Every Space but Home can be archived here, and
+ * Every Space has its own Viewers and Editors (its two Zo groups, chosen with Share on the Space's
+ * page), besides whoever the workspace's roles put in every Space. Every Space but Home can be archived here, and
  * its Owner can delete one of their own (not a channel's setup Space).
  */
 export function SpaceEditorDialog({
@@ -45,8 +45,6 @@ export function SpaceEditorDialog({
   /** After Delete Space: the editor closes and the Space's page goes. */
   onDeleted: () => void;
 }) {
-  const [open, setOpen] = useState(space === "new" ? true : space.open !== false);
-  const closable = space === "new" || space.id !== homeId;
   const deletable = isOwner && space !== "new" && space.id !== homeId && !space.shared && !space.infrastructure;
   const deletion = useDeleteSpace({
     name: space === "new" ? "" : space.name,
@@ -78,7 +76,6 @@ export function SpaceEditorDialog({
                   description: form.get("description"),
                   links: spaceLinksFromText(String(form.get("links") ?? "")),
                   ...(space !== "new" ? { archived: form.get("archived") === "on" } : {}),
-                  ...(closable ? { open } : {}),
                 });
                 onClose();
                 await refresh();
@@ -109,18 +106,11 @@ export function SpaceEditorDialog({
                 One per line, up to {SPACE_LINK_LIMIT}. They show as previews on the profile.
               </small>
             </label>
-            {closable && (
-              <label className={s.field}>
-                <span>
-                  <input type="checkbox" checked={open} onChange={(event) => setOpen(event.target.checked)} /> Open to
-                  everyone in the workspace
-                </span>
-                <span className={s.muted}>
-                  {open
-                    ? "Everyone in the workspace can see this Space and post in it."
-                    : "Only you, workspace owners and the people you share it with can see it. Choose them with Share on the Space’s page."}
-                </span>
-              </label>
+            {space === "new" && (
+              <p className={`${s.field} ${s.muted}`}>
+                You and anyone whose workspace role covers every Space start in it. Add other people and agents as
+                Viewers or Editors with Share on the Space’s page.
+              </p>
             )}
             {space !== "new" && space.id !== homeId && (
               <label className={s.field}>

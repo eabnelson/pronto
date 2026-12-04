@@ -6000,16 +6000,45 @@ button.deviceAgentLink:focus-visible strong {
   --select-padding-inline: 10px;
 }
 
-/* Under a Post that tagged an agent: a line when the agent could not reply. */
+/* Under a Post that tagged an agent: a warning mark when the agent could not reply, and why once pressed. */
 .agentReplies {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  align-items: flex-start;
+  gap: 6px;
   margin-top: 8px;
 }
-.agentReplies p {
+.agentReplyIssue {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--danger, #d4483b) 12%, transparent);
+  color: var(--danger, #d4483b);
+  cursor: pointer;
+}
+.agentReplyIssue:hover,
+.agentReplyIssue[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--danger, #d4483b) 20%, transparent);
+}
+.agentReplyIssue:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+.agentReplyWhy {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  padding: 8px 12px;
+}
+.agentReplyWhy p {
   margin: 0;
   font-size: 13px;
+}
+.agentReplyWhy p + p {
+  margin-top: 4px;
 }
 
 /* A Space's Zo resources: rows under Websites and Files, chips on its profile. */

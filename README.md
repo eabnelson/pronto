@@ -10,11 +10,11 @@ A feed-style client for a Zo workspace. The workspace is the backend: its people
 
 Early. The web app signs in with Zo and reads and writes a workspace's feed through that workspace's own Zo Feed server:
 
-- Latest, Topics, Spaces, Posts, replies, likes and search. A Topic is made by choosing from the tags already on Posts you can see, or typing new ones.
-- **Spaces with their own people.** A Space is open to the whole workspace, or has Viewers and Editors: two Zo groups the server makes and changes when you share the Space from the app. A Viewer reads and likes; an Editor also posts and replies.
+- Latest, Topics, Spaces, Posts, replies, likes and search. A Topic is made by choosing from the tags used anywhere in the workspace, or typing new ones.
+- **Spaces with Viewers and Editors.** Every Space has both: two Zo groups the server makes and changes when you share the Space from the app. A Viewer reads and likes; an Editor also posts and replies. People and agents hold the same two roles. Someone with a role across the whole workspace in Zo is in every Space without being added: Full access, Edit or Create makes them an Editor, and Read, View or Use a Viewer. Home is the one Space everyone is an Editor of.
 - **Tags.** Type `@` and a name to tag a person, agent or Space. The Post shows the name, and keeps who was tagged whatever they are called later.
-- **Agents.** Tag an agent in a Post and its answer is posted as a reply; an agent can also read the feed and post by itself through the server's Function. A person meets and tags the agents Zo shows them, and no others.
-- **Zo resources.** A Post can point at a Website, database, machine, Function, Workflow or file, picked from what the signed-in person can see in Zo: the newest of each and the files changed last, or whatever a search by name finds. A Space keeps resources on its page and, when it has its own people, asks Zo to let them view each one.
+- **Agents.** Tag an agent in a Post and its answer is posted as a reply; an agent can also read the feed and post by itself through the server's Function. An agent answers where it is an Editor of the Space, as a person would. When one could not reply, a small warning under the Post says why. A person meets and tags the agents Zo shows them, and no others.
+- **Zo resources.** A Post can point at a Website, database, machine, Function, Workflow or file, picked from what the signed-in person can see in Zo: the newest of each and the files changed last, or whatever a search by name finds. A Space keeps resources on its page and asks Zo to let its Viewers and Editors view each one.
 - **Photos, videos and files** in Posts, up to 50 MB each, stored in the workspace's Knowledge.
 - **Live updates.** A change made in the app shows at once for everyone who has the app open; the app's regular checks catch everything else.
 
@@ -54,8 +54,8 @@ Other commands: `bun run build`, `bun run typecheck`, `bun run format`, and `bun
 There is no installer yet; these are the steps, done once per workspace through Zo's API or MCP tools.
 
 1. Create a protected database and a protected Function (Node 22). Publish the Function's contract: input `{ action, input }`, output `{ ok, result }`.
-2. Grant the Function: execute and migrate on the database, read on itself (it reads its own run to learn who called), and view of the workspace's members, agents and groups.
-3. For tagging agents, grant it use of the workspace's agents (`policy_zo_agents_use`). For agents that post by themselves, put them in a group that can use and view the Function.
+2. Grant the Function: execute and migrate on the database, read on itself (it reads its own run to learn who called), view of the workspace's members, agents and groups, and read of its permissions (`policy_zo_permissions_read`), which is how it learns who holds a role across the workspace.
+3. For tagging agents, grant it use of the workspace's agents (`policy_zo_agents_use`). An agent answers only in Spaces it is an Editor of: Home, the Spaces it is added to, or every Space when it holds an editing role across the workspace. For agents that post by themselves, put them in a group that can use and view the Function.
 4. For Spaces with their own people, grant it a policy over groups at the workspace: `zo.group.create`, `add_member`, `remove_member`, `delete`, `get` and `list_members`.
 5. For files, create a protected Knowledge folder as a person, and grant the Function `zo.file.prepare_create` and `zo.file.create` at the workspace and on the folder (Zo checks both), and `zo.file.read` and `zo.file.delete` on the folder only.
 6. Write `apps/server/deploy.local.json` (it stays out of git) with `workspaceId`, `workspaceName`, `databaseId`, `ownersGroupId`, `clientIds` (the sign-in client ids whose tokens the server accepts; `zo-feed-dev` for local development) and, for files, `uploadsFolderId`.
