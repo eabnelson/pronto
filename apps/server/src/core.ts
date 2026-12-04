@@ -1738,8 +1738,9 @@ export function createServer(deps: {
 
   /**
    * One row per person or agent a Space has, in the shape the screens' sharing
-   * list reads. Someone there as a workspace owner, or because they are in
-   * every Space, is marked as inherited from that: it is not changed per Space.
+   * list reads. Someone there as its maker, as a workspace owner, or because
+   * they are in every Space, is marked as inherited from that: it is not
+   * changed per Space.
    */
   function relationships(ctx: Context, only?: string) {
     return ctx.spaces
@@ -1759,8 +1760,9 @@ export function createServer(deps: {
         const listed = (id: string): Role | null =>
           held.editors.has(id) ? "editor" : held.viewers.has(id) ? "viewer" : null;
         return [...ctx.actors.values()]
-          .filter((actor) => actor.kind !== "space" && (space.home || actor.id !== space.created_by))
+          .filter((actor) => actor.kind !== "space")
           .flatMap((actor) => {
+            if (!space.home && actor.id === space.created_by) return [row(actor.id, "collaborator", ["maker"])];
             const auto = givenEverywhere(ctx, actor.id);
             const own = listed(actor.id);
             // What the workspace gives stands unless the Space's own list gives more.

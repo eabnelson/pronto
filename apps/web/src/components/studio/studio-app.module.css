@@ -4585,6 +4585,10 @@ button.deviceAgentLink:focus-visible strong {
   margin: 0 0 10px;
   font-size: 13px;
 }
+/* The "all Spaces" switch sits above its list. */
+.permissions section > .permissionRow {
+  margin-bottom: 10px;
+}
 .permissionList {
   list-style: none;
   margin: 0;

@@ -45,7 +45,6 @@ import {
 } from "react";
 import type {
   CloudActor,
-  PeopleGraph,
   CloudAskableAgent,
   CustomNotificationApp,
   CloudAttachment,
@@ -142,8 +141,7 @@ import { LoadingPlaceholder } from "./ui/loading-placeholder";
 import { InfiniteScroll } from "./ui/infinite-scroll";
 import { RefreshNotice } from "./ui/refresh-notice";
 import { PeopleDirectory } from "./ui/people-directory";
-import { ActorSpacesDialog } from "./ui/actor-spaces-dialog";
-import { PermissionsDialog } from "./ui/permissions-dialog";
+import { ActorSpacesDialog, SpacePeopleDialog } from "./ui/access-dialogs";
 import { SpaceDirectory } from "./ui/space-directory";
 import { Menu, type MenuItem } from "./ui/menu";
 import { AgentSetupPost } from "./ui/agent-setup-post";
@@ -1848,12 +1846,6 @@ export function StudioApp({
       await refresh();
       setToast(`${resource.label} removed from ${space.name}.`);
     });
-  /** Who the open Space is shared with, and everyone in the workspace it could be. */
-  const loadSpaceAccess = useCallback(
-    async () =>
-      ((await actions("studio.space.access.read", { actorId: activeActor.id })).data as { graph: PeopleGraph }).graph,
-    [actions, activeActor.id],
-  );
   const spaces = state.actors
     .filter((a) => a.kind === "space")
     .sort((a, b) => Number(b.id === state.homeId) - Number(a.id === state.homeId) || a.name.localeCompare(b.name));
@@ -2772,7 +2764,7 @@ export function StudioApp({
                       {view === "profile" && scopeAvailable && (
                         <>
                           <ProfileHeader
-                            onAudience={managesActor ? () => setSharing(true) : undefined}
+                            onAudience={activeActor.kind === "space" ? () => setSharing(true) : undefined}
                             actor={activeActor}
                             actions={
                               <>
@@ -2780,7 +2772,7 @@ export function StudioApp({
                                 {managesActor && (
                                   <>
                                     <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>
-                                    <Button onClick={() => setSharing(true)}>Share</Button>
+                                    <Button onClick={() => setSharing(true)}>People</Button>
                                   </>
                                 )}
                                 {/* The other way round: choose the Spaces one person or agent is in. */}
@@ -3307,17 +3299,13 @@ export function StudioApp({
                   onClose={() => setPlacing(null)}
                 />
               )}
-              {sharing && (
-                <PermissionsDialog
-                  actor={activeActor}
-                  isOwner={
-                    activeActor.kind === "space" ? managesActor : ownsActor || activeActor.ownerId === state.me.id
-                  }
+              {sharing && activeActor.kind === "space" && (
+                <SpacePeopleDialog
+                  space={activeActor}
+                  canChange={managesActor}
                   actions={actions}
-                  loadPeople={loadSpaceAccess}
                   refresh={refresh}
                   onClose={() => setSharing(false)}
-                  onToast={setToast}
                 />
               )}
               {accountDialog && account && (

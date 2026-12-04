@@ -365,7 +365,12 @@ describe("sharing a Space", () => {
     // The owner is listed too, as there for being an owner rather than by this Space's own list.
     expect(
       access.graph.relationships.map((row) => `${row.personId}:${row.role}:${row.inheritedFrom.join()}`).sort(),
-    ).toEqual(["agt_scout:viewer:", "usr_alex:collaborator:owner", "usr_jo:collaborator:"]);
+    ).toEqual([
+      "agt_scout:viewer:",
+      "usr_alex:collaborator:owner",
+      "usr_jo:collaborator:",
+      "usr_sam:collaborator:maker",
+    ]);
     expect(access.graph.people.map((person) => person.id)).toContain("agt_ledger");
     expect((await refusal(share(sam, "usr_sam", "viewer"))).message).toContain("made this Space");
 
