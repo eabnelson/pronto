@@ -536,7 +536,6 @@ export function createServer(deps: {
     if (reason === "not_sent")
       return `Zo Feed couldn't reach ${name}. It may have been removed, or the server may not be allowed to message it.`;
     if (reason === "timed_out") return `${name} didn't answer within ${TURN_DEADLINE_SECONDS / 60} minutes.`;
-    if (reason === "not_editor") return `${name} isn't an Editor of this Space, so it can't reply here.`;
     return `${name}'s run in Zo ended without a reply${reason && reason !== "failed" ? ` (${reason.replaceAll("_", " ")})` : ""}.`;
   }
 
@@ -872,23 +871,9 @@ export function createServer(deps: {
       // A reply to an agent's Post is for that agent, tagged or not.
       if (created.parent_author && ctx.actors.get(created.parent_author)?.kind === "agent")
         asked.add(created.parent_author);
-      // An agent answers where it is an Editor, as a person would. One that is not is told nothing, and the Post says why.
-      const [can, cannot] = [...asked]
-        .slice(0, 3)
-        .reduce<[string[], string[]]>(
-          (split, agentId) => (split[ctx.roleOf(created.space_id, agentId) === "editor" ? 0 : 1].push(agentId), split),
-          [[], []],
-        );
-      if (cannot.length)
-        await db.run(
-          cannot.map((agentId) => ({
-            sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, status, reason, settled_at)
-                  values ($1, $2, $3, $4, $5, 'failed', 'not_editor', now())
-                  on conflict (post_id, agent_id) do nothing`,
-            params: [`trn_${crypto.randomUUID()}`, created.id, created.root_id, agentId, ctx.caller.id],
-          })),
-        );
-      await askAgents(ctx, created, can);
+      // Whoever can post in a Space can bring an agent into a thread there: the agent is sent that
+      // thread and its answer is posted under its name, whether or not it has a place in the Space.
+      await askAgents(ctx, created, [...asked].slice(0, 3));
     }
     return { id: post.id };
   }
@@ -992,16 +977,14 @@ export function createServer(deps: {
   }
 
   /**
-   * The agents that can be tagged where a Post is going: the ones the caller
-   * meets that are Editors of that Space, since only those can answer there.
-   * With no Space named, every agent the caller meets.
+   * The agents that can be tagged: every agent the caller meets, wherever the
+   * Post is going. An agent's own place in a Space decides what it can read
+   * and post by itself, not whether someone posting there can ask it.
    */
-  function askableAgents(ctx: Context, raw: Record<string, unknown>) {
-    const spaceId =
-      typeof raw.destinationId === "string" && ctx.roles.has(raw.destinationId) ? raw.destinationId : null;
+  function askableAgents(ctx: Context) {
     return {
       agents: [...ctx.actors.values()]
-        .filter((actor) => actor.kind === "agent" && (!spaceId || ctx.roleOf(spaceId, actor.id) === "editor"))
+        .filter((actor) => actor.kind === "agent")
         .map((actor) => ({ ...actor, yours: false, studioAgent: true, connected: true, ownerName: "" })),
     };
   }
@@ -1251,8 +1234,8 @@ export function createServer(deps: {
         },
         "person.list": { does: "The workspace's people.", input: {} },
         "cloud.agent.list": {
-          does: "The workspace's agents; with `destinationId`, the ones that can answer in that Space.",
-          input: { destinationId: "<space id>" },
+          does: "The agents you can tag. Tagging one in a Post, with `@handle`, sends it the thread, and its answer is posted as a reply.",
+          input: {},
         },
         "cloud.tag.list": {
           does: "The workspace's tags, which are Zo's own: each with its `id`, its `name`, the `token` that writes it in a Post after a `#`, and how many Posts carry it, the most used first. `query` narrows by name. A new tag is made in Zo, by tagging something with it.",
@@ -1285,7 +1268,7 @@ export function createServer(deps: {
       },
       notes: [
         "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
-        "You are asked to answer only where you are an Editor. A Post you make yourself asks no other agent to answer.",
+        "Anyone who can post in a Space can tag you there, and your answer is posted in that thread even where you have no place of your own. A Post you make yourself asks no other agent to answer.",
         "A refusal comes back as {ok: false, result: {code, message}}; the message says what to change.",
       ],
     };
@@ -2411,7 +2394,7 @@ export function createServer(deps: {
       case "cloud.topic.delete":
         return deleteTopic(ctx, raw);
       case "cloud.agent.list":
-        return askableAgents(ctx, raw);
+        return askableAgents(ctx);
       case "cloud.tag.list":
         return listTags(raw);
       default: {

@@ -792,7 +792,7 @@ describe("agents", () => {
     ]);
   });
 
-  test("an agent answers only where it is an Editor, as a person would", async () => {
+  test("anyone posting in a Space can tag any agent they meet, in the Space or not", async () => {
     const agents = localAgents(() => "Here.");
     const groups = localGroups();
     const { server: s } = await createLocalServer({
@@ -802,41 +802,22 @@ describe("agents", () => {
     });
     const { id } = (await s.handle(sam, "cloud.space.create", { name: "Board" })) as { id: string };
     const offered = async () =>
-      ((await s.handle(sam, "cloud.agent.list", { destinationId: id })) as { agents: { id: string }[] }).agents.map(
-        (agent) => agent.id,
-      );
-    const share = (role: string) =>
-      s.handle(sam, "person.access.set", { payload: { personId: "agt_scout", rootSpaceId: id, role } });
-
-    // Scout is not in the Space: it is not offered there, is sent nothing, and the Post says why.
-    expect(await offered()).toEqual([]);
-    const unheard = await say(s, sam, "@scout are you there?", { destinationId: id });
-    expect(agents.sent).toHaveLength(0);
-    const why = (await read(s, sam)).posts.find((p) => p.id === unheard.id)!.agentReplies;
-    expect(why).toEqual([
-      {
-        agentId: "agt_scout",
-        name: "Scout",
-        state: "failed",
-        reason: "Scout isn't an Editor of this Space, so it can't reply here.",
-      },
-    ]);
-
-    // A Viewer reads and cannot answer; an Editor is offered and asked.
-    await share("viewer");
-    expect(await offered()).toEqual([]);
-    await say(s, sam, "@scout and now?", { destinationId: id });
-    expect(agents.sent).toHaveLength(0);
-    await share("collaborator");
-    expect(await offered()).toEqual(["agt_scout"]);
-    await say(s, sam, "@scout and now?", { destinationId: id });
-    expect(agents.sent.map((sent) => sent.agentId)).toEqual(["agt_scout"]);
-    // With no Space named, every agent the person meets is listed.
-    expect(
-      ((await s.handle(sam, "cloud.agent.list", {})) as { agents: { id: string }[] }).agents
+      ((await s.handle(sam, "cloud.agent.list", { destinationId: id })) as { agents: { id: string }[] }).agents
         .map((agent) => agent.id)
-        .sort(),
-    ).toEqual(["agt_ledger", "agt_scout"]);
+        .sort();
+
+    // Scout has no place in the Space. It is still offered there, asked, and its answer is posted.
+    expect(await offered()).toEqual(["agt_ledger", "agt_scout"]);
+    const asked = await say(s, sam, "@scout are you there?", { destinationId: id });
+    expect(agents.sent.map((sent) => sent.agentId)).toEqual(["agt_scout"]);
+    const thread = (await read(s, sam)).posts;
+    expect(thread.find((p) => p.parentId === asked.id)).toMatchObject({ text: "Here.", author: { id: "agt_scout" } });
+    expect(thread.find((p) => p.id === asked.id)!.agentReplies).toBeUndefined();
+    // By itself it still has no way in: its own place in a Space decides what it reads and posts.
+    expect(((await s.handle(scout, "cloud.state.read", {})) as FeedState).posts).toEqual([]);
+    expect((await refusal(s.handle(scout, "cloud.post.create", { text: "Me again", destinationId: id }))).message).toBe(
+      "Choose a Space you can post to.",
+    );
   });
 
   test("a tag goes on naming who it named, whatever people are called later", async () => {
