@@ -263,18 +263,6 @@ export function PostCard({
                           },
                         ]
                       : []),
-                    {
-                      label: post.feedHidden ? "Show in For you" : "Hide from For you",
-                      onSelect: () => action("hide"),
-                    },
-                    ...(post.destination.kind === "space"
-                      ? [
-                          {
-                            label: post.destination.feedMuted ? "Include Space in For you" : "Mute Space in For you",
-                            onSelect: () => action("mute"),
-                          },
-                        ]
-                      : []),
                     ...(onMove ? [{ label: "Move to…", disabled: busy, onSelect: onMove }] : []),
                     ...(onDelete
                       ? [

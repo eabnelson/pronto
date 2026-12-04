@@ -8,6 +8,7 @@ import {
   spaceCategories,
 } from "@zo-feed/contracts";
 import { Avatar, Tabs, profileAudienceLine } from "./primitives";
+import { spaceAccess } from "./format";
 import s from "../studio-app.module.css";
 
 /**
@@ -101,7 +102,7 @@ export function SpaceRow({
         <small>
           <span>@{space.handle}</span>
           <span className={`${s.badge} ${space.visibility === "public" ? s.badgePublic : ""}`}>
-            {space.visibility === "public" ? "Public" : "Private"}
+            {spaceAccess(space).label}
           </span>
         </small>
         {space.conversation ? (

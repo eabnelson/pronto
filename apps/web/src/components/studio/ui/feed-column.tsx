@@ -11,7 +11,7 @@ import { Menu } from "./menu";
 import { ScrollPanel } from "./scroll-panel";
 import s from "../studio-app.module.css";
 
-/** What a column shows: one of Home's feeds (For you, Latest, a topic) or a Space's posts. */
+/** What a column shows: Latest, a Topic, or a Space's posts. */
 export type FeedColumnSource =
   { kind: "feed"; mode: "for-you" | "latest"; topic?: SpaceTopic } | { kind: "space"; actorId: string };
 
@@ -31,7 +31,7 @@ export function parseFeedColumn(stored: string | null): FeedColumnSource | null 
     if (value.kind === "feed" && (value.mode === "for-you" || value.mode === "latest")) {
       const topic =
         typeof value.topic === "string" && value.topic.trim() && value.topic.length <= 80 ? value.topic : undefined;
-      return { kind: "feed", mode: value.mode, ...(topic ? { topic } : {}) };
+      return { kind: "feed", mode: "latest", ...(topic ? { topic } : {}) };
     }
   } catch {
     // Not a column this version knows.
@@ -51,15 +51,13 @@ export interface FeedChoice {
 }
 
 /**
- * Every feed, in the order the iOS sidebar lists them: For you, Latest, then
- * the topic feeds your Spaces cover. The header's feed menu and Add a feed
- * both offer exactly this list.
+ * Every feed: Latest, which is every Post, then the workspace's Topics by
+ * name. The header's feed menu and Add a feed both offer exactly this list.
  */
 export function feedChoices(topics: readonly SpaceTopic[]): FeedChoice[] {
   return [
-    { label: "For you", mode: "for-you" },
     { label: "Latest", mode: "latest" },
-    ...topics.map((topic): FeedChoice => ({ label: topic, mode: "for-you", topic })),
+    ...topics.map((topic): FeedChoice => ({ label: topic, mode: "latest", topic })),
   ];
 }
 
@@ -76,8 +74,8 @@ function columnInput(source: FeedColumnSource, studioFilter: string | null) {
 }
 
 /**
- * A second column beside the main feed showing any feed you have: For you,
- * Latest, a topic, or a Space. It loads its own pages and reloads whenever
+ * A second column beside the main feed showing any feed you have: Latest,
+ * a Topic, or a Space. It loads its own pages and reloads whenever
  * the main feed refreshes, so a like or reply made in either column shows
  * in both.
  */

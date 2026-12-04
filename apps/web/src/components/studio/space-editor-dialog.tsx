@@ -1,16 +1,15 @@
 "use client";
 import type { CloudActor, CloudImageCandidate } from "@zo-feed/contracts";
-import { SPACE_LINK_LIMIT, spaceCategories } from "@zo-feed/contracts";
+import { SPACE_LINK_LIMIT } from "@zo-feed/contracts";
 import { Dialog } from "./ui/dialog";
 import { IdentityFields } from "./ui/identity-fields";
-import { SelectMenu } from "./ui/select-menu";
 import { useDeleteSpace } from "./ui/delete-space";
 import type { StudioActions } from "./use-studio-actions";
 import s from "./studio-app.module.css";
 
 /**
- * Creating a Space, or editing one's name, handle, photo, description,
- * and visibility. Every Space but Home can be archived here, and
+ * Creating a Space, or editing one's name, handle, photo and description.
+ * A Space made here is open: everyone in the workspace can see it and post. Every Space but Home can be archived here, and
  * its Owner can delete one of their own (not a channel's setup Space).
  */
 export function SpaceEditorDialog({
@@ -75,11 +74,6 @@ export function SpaceEditorDialog({
                   ...(form.has("avatarUrl") ? { avatarUrl: form.get("avatarUrl") || null } : {}),
                   description: form.get("description"),
                   links: spaceLinksFromText(String(form.get("links") ?? "")),
-                  categories: String(form.get("categories") ?? "")
-                    .split(",")
-                    .map((name) => name.trim())
-                    .filter(Boolean),
-                  visibility: form.get("visibility"),
                   ...(space !== "new" ? { archived: form.get("archived") === "on" } : {}),
                 });
                 onClose();
@@ -122,38 +116,8 @@ export function SpaceEditorDialog({
               </label>
             )}
             {deletion.button && <div className={s.field}>{deletion.button}</div>}
-            <label className={s.field}>
-              Categories
-              <input
-                name="categories"
-                placeholder="Travel, Wedding"
-                maxLength={970}
-                defaultValue={space === "new" ? "" : spaceCategories(space).join(", ")}
-              />
-              <small className={s.muted}>Separate names with commas. New names become categories.</small>
-            </label>
-            <div className={s.field}>
-              <span>Who can see this space?</span>
-              <SelectMenu
-                label="Who can see this space?"
-                name="visibility"
-                defaultValue={space === "new" ? "private" : space.visibility}
-                options={[
-                  {
-                    value: "private",
-                    label: "Private",
-                    description: "Only people given View or Edit access",
-                  },
-                  {
-                    value: "public",
-                    label: "Public",
-                    description: "Anyone with the link",
-                  },
-                ]}
-              />
-            </div>
             <div className={s.dialogFooter}>
-              <span className={s.muted}>Artifacts inherit this privacy. Apps have their own Public setting.</span>
+              <span className={s.muted}>Everyone in the workspace can see this Space and post in it.</span>
               <button className={`${s.button} ${s.primary}`} disabled={busy || avatarPending}>
                 Save
               </button>

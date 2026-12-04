@@ -1,0 +1,101 @@
+import "server-only";
+import type { ActionEnvelope, Caller, Server } from "@zo-feed/server";
+import type { Session } from "./session";
+import { zoInvoke } from "./zo";
+
+/** ZO_FEED_LOCAL=1 runs the workspace server in this process with a made-up workspace and no Zo. */
+export const LOCAL = process.env.ZO_FEED_LOCAL === "1";
+/** The Website a workspace's Zo Feed server answers on. Setup creates it under this slug. */
+const WEBSITE_SLUG = "zo-feed";
+
+type ZoWebsite = { slug: string; generated_hostname: string | null; custom_hostname: string | null };
+
+/**
+ * Where a workspace's Zo Feed server answers, or null when the workspace has
+ * none. Found with one listing as the signed-in person, then confirmed by the
+ * server's own health answer.
+ */
+export async function discover(accessToken: string, workspaceId: string): Promise<string | null> {
+  let sites: ZoWebsite[];
+  try {
+    const result = await zoInvoke<{ items?: ZoWebsite[]; websites?: ZoWebsite[] }>(
+      accessToken,
+      workspaceId,
+      "zo.website.list",
+      { workspace_id: workspaceId },
+      { limit: 200 },
+    );
+    sites = result.items ?? result.websites ?? [];
+  } catch {
+    return null;
+  }
+  const site = sites.find((candidate) => candidate.slug === WEBSITE_SLUG);
+  const host = site?.custom_hostname ?? site?.generated_hostname;
+  if (!host) return null;
+  try {
+    const health = await fetch(`https://${host}/health?workspace=${encodeURIComponent(workspaceId)}`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = (await health.json()) as { service?: string; serves?: boolean };
+    return health.ok && body.service === "zo-feed" && body.serves === true ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+type LocalServer = { server: Server; answer: typeof import("@zo-feed/server").answer; workspaceId: string };
+const globals = globalThis as { zoFeedLocal?: Promise<LocalServer> };
+function local(): Promise<LocalServer> {
+  globals.zoFeedLocal ??= (async () => {
+    const [{ createLocalServer, LOCAL_WORKSPACE_ID }, { answer }] = await Promise.all([
+      import("@zo-feed/server/local"),
+      import("@zo-feed/server"),
+    ]);
+    const { server } = await createLocalServer();
+    return { server, answer, workspaceId: LOCAL_WORKSPACE_ID };
+  })();
+  return globals.zoFeedLocal;
+}
+
+export const LOCAL_SESSION = {
+  person: { id: "usr_alex", name: "Alex Rivera" },
+  workspaces: [{ id: "wsp_local", name: "Sample workspace", ready: true }],
+};
+
+export type ActionRequest = { actionId?: unknown; input?: unknown; knownDigest?: unknown };
+export type ActionReply = { status: number; body: unknown };
+
+/** Sends one action to a workspace's server as the signed-in person. */
+export async function act(session: Session | null, workspaceId: string, request: ActionRequest): Promise<ActionReply> {
+  if (LOCAL) {
+    const { server, answer, workspaceId: id } = await local();
+    const caller: Caller = { kind: "person", id: LOCAL_SESSION.person.id, via: { kind: "web", label: null } };
+    const result: ActionEnvelope = await answer(server, caller, request, id);
+    if (result.ok) return { status: 200, body: result };
+    const { status, ...rest } = result;
+    return { status, body: rest };
+  }
+  const refuse = (status: number, code: string, message: string): ActionReply => ({
+    status,
+    body: { ok: false, error: { code, message }, message },
+  });
+  if (!session) return refuse(401, "signed_out", "Sign in with Zo again.");
+  const workspace = session.workspaces.find((candidate) => candidate.id === workspaceId);
+  if (!workspace?.host) return refuse(404, "not_found", "Zo Feed isn't set up in that workspace.");
+  let response: Response;
+  try {
+    response = await fetch(`https://${workspace.host}/actions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${session.idToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ actionId: request.actionId, input: request.input, knownDigest: request.knownDigest }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(45_000),
+    });
+  } catch {
+    return refuse(502, "execution_failed", "The workspace's server did not answer. Try again.");
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (body === null) return refuse(502, "execution_failed", "The workspace's server did not answer. Try again.");
+  return { status: response.status, body };
+}

@@ -484,7 +484,8 @@ export const cloudActionSchemas = {
       description: z.string().max(1000).optional(),
       /** Links the profile features, in order. Left out, they stay as they are; [] clears them. */
       links: spaceLinksSchema.optional(),
-      visibility: z.enum(["private", "public"]),
+      /** Left out by Zo Feed, where a Space's access is its Zo groups and nothing is public. */
+      visibility: z.enum(["private", "public"]).optional(),
       archived: z.boolean().optional(),
     })
     .strict(),
@@ -934,6 +935,8 @@ export interface CloudActor {
   verified?: boolean;
   /** Current viewer may publish posts and replies here; always rechecked on write. */
   canPost?: boolean;
+  /** A Space every member of the workspace can see and post in, rather than one two groups decide. */
+  open?: boolean;
   id: string;
   kind: "person" | "agent" | "space" | "app";
   name: string;
@@ -1697,7 +1700,16 @@ export interface CloudChatTranscript extends CloudChatHistory {
 export type CloudFeedState = CloudState;
 
 /** The Studio feed. Message history is loaded with chat.read. */
+/** A Topic: a named feed of the Posts that carry any of its tags. Shared by the whole workspace. */
+export interface CloudTopic {
+  id: string;
+  name: string;
+  /** Tags without the `#`, lower case. */
+  tags: string[];
+}
 export interface CloudState {
+  /** The workspace's Topics, by name. */
+  topics?: CloudTopic[];
   feedSignalsBefore?: string;
   /** Authorized context for replies whose parent is outside this cursor page. */
   postParents?: CloudPost[];

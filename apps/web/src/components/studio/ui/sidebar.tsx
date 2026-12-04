@@ -1,15 +1,13 @@
 "use client";
 import type { ReactNode } from "react";
-import { ProntoLogo } from "../../pronto/pronto-logo";
 import { cloudActorDisplayName, type CloudActor } from "@zo-feed/contracts";
-import { testFlightUrl } from "@/src/shared/testflight";
 import { Icon, type Glyph } from "../icons";
 import { Avatar, Brand } from "./primitives";
 import type { MenuItem } from "./menu";
 import s from "../studio-app.module.css";
 export type CloudView =
   | "thread"
-  /** The Feed (Latest and For you). Home, the first Space, opens as a profile. */
+  /** The Feed (Latest and Topics). Home, the first Space, opens as a profile. */
   | "home"
   | "agent"
   | "activity"
@@ -92,7 +90,7 @@ export function Sidebar({
         <Brand name={name} onClick={() => onNavigate("home")} choices={studios} />
         <div className={s.sidebarSettings}>{settings}</div>
       </div>
-      {nav("home", "Feed", "home", () => onFeed("for-you"))}
+      {nav("home", "Feed", "home", () => onFeed("latest"))}
       <button className={s.navButton} aria-label="New post" onClick={onCompose}>
         <span className={s.navIcon}>
           <Icon name="plus" />
@@ -102,12 +100,10 @@ export function Sidebar({
       </button>
       {nav("search", "Search", "search")}
       <div className={s.navGroup}>
-        {nav("agent", "Messages", "messages")}
-        {nav("activity", "Activity", "bell")}
+        {/* Messages, Activity and Connections have nothing behind them in a Zo workspace yet. */}
         {nav("profile", "Profile", "profile")}
         {nav("spaces", "Spaces", "square")}
         {nav("people", "Contacts", "at")}
-        {nav("connections", "Connections", "link")}
       </div>
       {[
         { label: "Recent Spaces", actors: recentSpaces },
@@ -140,21 +136,6 @@ export function Sidebar({
             ))}
           </div>
         ))}
-      <div className={s.sidebarBottom}>
-        <a
-          className={s.navButton}
-          href={testFlightUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Get the app"
-        >
-          <span className={s.navIcon}>
-            <ProntoLogo size={24} />
-          </span>
-          <span className={s.navBridge} aria-hidden />
-          <span className={s.navLabel}>Get the app</span>
-        </a>
-      </div>
     </aside>
   );
 }

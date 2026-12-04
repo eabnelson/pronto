@@ -1,0 +1,77 @@
+/**
+ * The workspace database, as numbered migrations. Each entry runs once, in
+ * order, as one transaction; never edit one that has been applied, add the
+ * next number instead.
+ */
+export const MIGRATIONS: readonly { name: string; statements: readonly string[] }[] = [
+  {
+    name: "0001-feed",
+    statements: [
+      `create table space (
+        id text primary key,
+        name text not null,
+        handle text not null unique,
+        description text not null default '',
+        avatar text,
+        emoji text,
+        links jsonb not null default '[]',
+        home boolean not null default false,
+        -- Open: everyone in the workspace is an Editor. Otherwise the two Zo groups decide.
+        open boolean not null default true,
+        viewers_group_id text,
+        editors_group_id text,
+        folder_id text,
+        archived boolean not null default false,
+        created_by text not null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      )`,
+      `create unique index space_one_home on space (home) where home`,
+      `create table post (
+        id text primary key,
+        space_id text not null references space(id) on delete cascade,
+        author_id text not null,
+        author_kind text not null check (author_kind in ('person', 'agent', 'workflow', 'service')),
+        -- The person an agent or Workflow was working for, when Zo says.
+        started_for text,
+        parent_id text references post(id) on delete cascade,
+        root_id text not null,
+        text text not null default '',
+        body jsonb,
+        refs jsonb not null default '[]',
+        tags text[] not null default '{}',
+        revision integer not null default 1,
+        client_key text,
+        via jsonb,
+        created_at timestamptz not null default now(),
+        edited_at timestamptz
+      )`,
+      `create unique index post_client_key on post (author_id, client_key) where client_key is not null`,
+      `create index post_latest on post (created_at desc, id desc)`,
+      `create index post_space on post (space_id, created_at desc, id desc)`,
+      `create index post_root on post (root_id, created_at, id)`,
+      `create index post_parent on post (parent_id)`,
+      `create index post_author on post (author_id, created_at desc, id desc)`,
+      `create index post_tags on post using gin (tags)`,
+      `create table post_like (
+        post_id text not null references post(id) on delete cascade,
+        actor_id text not null,
+        created_at timestamptz not null default now(),
+        primary key (post_id, actor_id)
+      )`,
+      `create table topic (
+        id text primary key,
+        name text not null,
+        tags text[] not null,
+        created_by text not null,
+        created_at timestamptz not null default now()
+      )`,
+      `create unique index topic_name on topic (lower(name))`,
+    ],
+  },
+];
+
+export const MIGRATION_TABLE = `create table if not exists migration (
+  name text primary key,
+  applied_at timestamptz not null default now()
+)`;

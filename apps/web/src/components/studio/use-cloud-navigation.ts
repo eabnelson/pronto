@@ -73,7 +73,7 @@ export function readCloudLocation(search: string, fallback: CloudLocation): Clou
     scope: (view === "people" ? p.get("space") : p.get("actor"))?.slice(0, 160) ?? fallback.scope,
     postId: p.get("post")?.slice(0, 160) ?? null,
     artifactId: p.get("artifact")?.slice(0, 160) ?? null,
-    mode: p.get("feed") === "latest" ? "latest" : "for-you",
+    mode: "latest",
     topic: view ? null : (p.get("topic")?.slice(0, 80) ?? null),
     profileTab: ["replies", "apps", "media", "files", "artifacts"].includes(p.get("tab") ?? "")
       ? (p.get("tab") as CloudLocation["profileTab"])
@@ -104,7 +104,6 @@ export function cloudLocationUrl(location: CloudLocation, current: string) {
     if (location.profileTab !== "posts") url.searchParams.set("tab", location.profileTab);
   }
   if (location.artifactId) url.searchParams.set("artifact", location.artifactId);
-  if (location.mode !== "for-you") url.searchParams.set("feed", location.mode);
   if (location.view === "home" && location.topic) url.searchParams.set("topic", location.topic);
   if (location.view === "search") {
     if (location.query) url.searchParams.set("q", location.query);

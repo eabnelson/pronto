@@ -1,0 +1,200 @@
+/**
+ * The workspace server as a Zo Function (Node 22).
+ *
+ * Two ways in, one set of actions:
+ * - HTTP, on a public Website route, for the apps. The caller is the person
+ *   named by the Zo ID token in `Authorization`; the server checks the token's
+ *   signature, issuer, audience and expiry itself.
+ * - Direct invocation, for agents. Zo's run record says who called.
+ *
+ * It never receives a Zo access token and never logs a token.
+ */
+import { createServer, type Caller, type Server } from "./core";
+import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
+import { zoDirectory } from "./directory";
+import { answer } from "./envelope";
+
+declare const __ZO_FEED_CONFIG__: {
+  workspaceId: string;
+  workspaceName: string;
+  databaseId: string;
+  ownersGroupId: string;
+  /** The sign-in clients whose ID tokens this server accepts. */
+  clientIds: string[];
+  version: string;
+};
+const CONFIG = __ZO_FEED_CONFIG__;
+const ISSUER = "https://auth.zo.computer";
+
+type Context = { runId: string; zo: ZoClient };
+
+let ready: Promise<Server> | null = null;
+/** The newest `context.zo`; each run brings its own short-lived credential. */
+let currentZo: ZoClient | null = null;
+function serverFor(ctx: Context): Promise<Server> {
+  currentZo = ctx.zo;
+  if (!ready) {
+    const zo: ZoClient = { request: (method, path, body) => currentZo!.request(method, path, body) };
+    const db = zoDb(zo, CONFIG.databaseId);
+    const starting = migrate(db).then(() =>
+      createServer({
+        db,
+        directory: zoDirectory(zo, CONFIG),
+        config: { workspaceId: CONFIG.workspaceId },
+      }),
+    );
+    ready = starting;
+    starting.catch(() => {
+      if (ready === starting) ready = null;
+    });
+  }
+  return ready;
+}
+
+const bytes = (value: string) =>
+  Uint8Array.from(
+    atob(
+      value
+        .replace(/-/g, "+")
+        .replace(/_/g, "/")
+        .padEnd(Math.ceil(value.length / 4) * 4, "="),
+    ),
+    (c) => c.charCodeAt(0),
+  );
+const json = (value: string) => JSON.parse(new TextDecoder().decode(bytes(value))) as Record<string, unknown>;
+
+let keys: { at: number; set: (JsonWebKey & { kid?: string })[] } | null = null;
+async function signingKeys(refresh = false) {
+  if (!keys || refresh || Date.now() - keys.at > 3_600_000) {
+    const meta = (await (await fetch(`${ISSUER}/.well-known/oauth-authorization-server`)).json()) as {
+      jwks_uri: string;
+    };
+    const set = (await (await fetch(meta.jwks_uri)).json()) as { keys?: (JsonWebKey & { kid?: string })[] };
+    keys = { at: Date.now(), set: set.keys ?? [] };
+  }
+  return keys.set;
+}
+
+/** The person a Zo ID token names, or null when the token is not one this server accepts. */
+async function personFrom(token: string): Promise<string | null> {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  let header: Record<string, unknown>, claims: Record<string, unknown>;
+  try {
+    header = json(parts[0]!);
+    claims = json(parts[1]!);
+  } catch {
+    return null;
+  }
+  if (header.alg !== "ES256" || claims.iss !== ISSUER) return null;
+  if (typeof claims.aud !== "string" || !CONFIG.clientIds.includes(claims.aud)) return null;
+  if (typeof claims.exp !== "number" || claims.exp * 1000 < Date.now()) return null;
+  if (typeof claims.sub !== "string" || !claims.sub) return null;
+  const find = (set: (JsonWebKey & { kid?: string })[]) =>
+    set.find((key) => key.kid === header.kid) ?? (set.length === 1 && header.kid === undefined ? set[0] : undefined);
+  const jwk = find(await signingKeys()) ?? find(await signingKeys(true));
+  if (!jwk) return null;
+  const key = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  const valid = await crypto.subtle.verify(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    bytes(parts[2]!),
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+  );
+  return valid ? claims.sub.replace(/^user:/, "") : null;
+}
+
+/**
+ * Records a failure in the run's logs: the action and what went wrong, never
+ * what anyone wrote. A Zo refusal carries its request id; Postgres its code.
+ */
+function reporter(ctx: Context) {
+  return (actionId: string, error: unknown) => {
+    const failure = error as { name?: string; code?: string; sqlstate?: string; message?: string };
+    const entry = {
+      event: "action_failed",
+      action: actionId,
+      kind: failure?.name ?? typeof error,
+      code: failure?.sqlstate ?? failure?.code ?? null,
+      error: String(failure?.message ?? error).slice(0, 500),
+    };
+    console.error(JSON.stringify(entry));
+    try {
+      ctx.zo.log?.(entry);
+    } catch {
+      // Logging must never be why a request fails.
+    }
+  };
+}
+
+const reply = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+
+/** HTTP: the apps' way in. */
+export default async function handler(request: Request, ctx: Context): Promise<Response> {
+  const path = new URL(request.url).pathname.replace(/\/+$/, "");
+  try {
+    // Anyone can read this, so it names no workspace: a caller asks whether this is the server for one it already knows.
+    if (request.method === "GET" && path.endsWith("/health"))
+      return reply(200, {
+        service: "zo-feed",
+        version: CONFIG.version,
+        serves: new URL(request.url).searchParams.get("workspace") === CONFIG.workspaceId,
+      });
+    if (request.method !== "POST" || !path.endsWith("/actions"))
+      return reply(404, { ok: false, message: "Not found." });
+    const auth = request.headers.get("authorization") ?? "";
+    const person = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;
+    if (!person)
+      return reply(401, {
+        ok: false,
+        error: { code: "signed_out", message: "Sign in with Zo again." },
+        message: "Sign in with Zo again.",
+      });
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const server = await serverFor(ctx);
+    const caller: Caller = { kind: "person", id: person, via: { kind: "web", label: null } };
+    const result = await answer(server, caller, body, CONFIG.workspaceId, reporter(ctx));
+    if (result.ok) return reply(200, result);
+    const { status, ...rest } = result;
+    return reply(status, rest);
+  } catch (error) {
+    reporter(ctx)("request", error);
+    const message = "The workspace's server could not answer. Try again.";
+    return reply(500, { ok: false, error: { code: "execution_failed", message }, message });
+  }
+}
+
+type Run = { started_by?: { type?: string; kind?: string; id?: string } | null };
+
+/** Direct invocation: Zo's record of this run says who is calling. */
+export async function invoke(input: { action?: string; input?: unknown } | null, ctx: Context) {
+  const server = await serverFor(ctx);
+  const run = await zoInvoke<Run>(ctx.zo, "zo.function.get_run", {
+    function_id: process.env.ZO_RESOURCE_ID,
+    run_id: ctx.runId,
+  });
+  const by = run.started_by;
+  const type = by?.type ?? by?.kind ?? "";
+  if (!by?.id || (type !== "user" && type !== "agent"))
+    return {
+      ok: false,
+      result: { code: "caller_not_supported", message: "Only people and agents can use the feed.", caller: type },
+    };
+  const caller: Caller =
+    type === "user"
+      ? { kind: "person", id: by.id, via: { kind: "zo", label: "Zo" } }
+      : { kind: "agent", id: by.id, via: { kind: "agent", label: null } };
+  const result = await answer(
+    server,
+    caller,
+    { actionId: input?.action, input: input?.input },
+    CONFIG.workspaceId,
+    reporter(ctx),
+  );
+  if (!result.ok) return { ok: false, result: { ...result.error } };
+  return { ok: true, result: "unchanged" in result ? null : result.value.data };
+}

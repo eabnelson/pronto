@@ -7,12 +7,11 @@ import { Dialog } from "./dialog";
 import { IdentityBadge } from "./identity-badge";
 import { MentionResults, rankMentions, usernameQuery, type TagCandidate } from "./mentions";
 import { Avatar, SearchField, Tabs } from "./primitives";
+import { spaceAccess } from "./format";
 import s from "../studio-app.module.css";
 
 /** Who can see a Space. */
-function access(actor: CloudActor): string {
-  return actor.visibility === "private" ? "Private" : "Public";
-}
+const access = (actor: CloudActor): string => spaceAccess(actor).label;
 
 /**
  * Where a new post is going, as a dropdown of the Spaces it can go to. A
@@ -50,7 +49,7 @@ export function PostingTo({
       >
         {destination ? (
           <>
-            <Icon name={destination.visibility === "private" ? "lock" : "globe"} size={16} />
+            <Icon name={spaceAccess(destination).icon} size={16} />
             Posting to {destination.name} · {access(destination)}
           </>
         ) : (

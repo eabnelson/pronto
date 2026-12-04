@@ -13,7 +13,7 @@ export const DELETE_SPACE_COPY = {
   cancel: "Cancel",
   deleting: "Deleting…",
   question: (name: string) => `Delete ${name}?`,
-  detail: "This deletes its Posts, Apps and files for everyone who can see it, and can’t be undone.",
+  detail: "This deletes its Posts for everyone who can see it, and can’t be undone.",
   failed: "Couldn’t delete this Space. Try again.",
 } as const;
 

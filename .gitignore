@@ -1,5 +1,6 @@
 node_modules/
 .next/
+.next-local/
 .turbo/
 coverage/
 dist/
@@ -15,3 +16,6 @@ npm-debug.log*
 *.p12
 *.pem
 *.cer
+
+# A deployment's own ids stay out of the repository.
+deploy.local.json

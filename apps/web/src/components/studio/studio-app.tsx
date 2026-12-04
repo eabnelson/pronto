@@ -30,7 +30,6 @@ import {
 import { WORKSPACE_MESSAGE } from "../embedded/protocol";
 import { ComposerMedia, PendingComposerMedia } from "./ui/composer-media";
 import { WidgetViewerContext } from "./ui/widget-host";
-import { PhoneLoginSettings } from "./ui/phone-login-settings";
 import { BetaInvites } from "./ui/beta-invites";
 
 import {
@@ -69,7 +68,7 @@ import {
   studioMessageSearchResults,
 } from "@zo-feed/contracts";
 import { useStudioFilter } from "./use-studio-filter";
-import { feedTopics, groupFeedPosts, type SpaceTopic } from "@zo-feed/contracts";
+import { groupFeedPosts, type CloudTopic } from "@zo-feed/contracts";
 import { Icon } from "./icons";
 import { ArtifactViewer, type AppAccess } from "./artifact-viewer";
 import { MediaViewer, isVisualMedia } from "./ui/media-viewer";
@@ -112,7 +111,6 @@ import {
   type PickerTabId,
 } from "./ui/add-picker";
 import { AppearancePicker } from "./ui/appearance-picker";
-import { AgentPermissionSettings, ModelSettings } from "./ui/settings-view";
 import { ConnectionsView } from "./ui/connections-view";
 import { ChoiceList, SettingsPage, type SettingsSection } from "./ui/settings-page";
 import {
@@ -125,7 +123,7 @@ import {
 } from "./ui/feed-column";
 import { Dialog } from "./ui/dialog";
 import { CommandSearch } from "./ui/command-search";
-import { MessageSearchResults, SearchResults } from "./ui/search-results";
+import { SearchResults } from "./ui/search-results";
 import {
   ACCOUNT_PROMPT_SKIPPED_KEY,
   AccountProfileDialog,
@@ -170,9 +168,9 @@ import { useStudioChat } from "./use-studio-chat";
 import { useContacts } from "./use-contacts";
 import { zoSetupApi } from "./zo-setup-client";
 import { ChatView } from "./chat-view";
-import { SearchConversation } from "./ui/search-conversation";
 import { ReferenceChips } from "./reference-chips";
 import { SpaceEditorDialog } from "./space-editor-dialog";
+import { TopicEditorDialog } from "./topic-editor-dialog";
 import { SpaceNotificationMenu } from "./space-notification-menu";
 import { ProfileEditorDialog } from "./profile-editor-dialog";
 import s from "./studio-app.module.css";
@@ -183,6 +181,8 @@ const inTime = <T,>(work: Promise<T>) => settleWithin(work, POST_ANSWER_MS, NO_A
 type View = CloudView;
 /** No files: one array, so effects that watch files stay still. */
 const NO_FILES: File[] = [];
+/** No Topics: one array, for a workspace that has none yet. */
+const NO_TOPICS: CloudTopic[] = [];
 /**
  * The Studio's actions, each with its own busy and error state (ADR 0060), so
  * one never blocks another or replaces its error. A Post's actions share a key
@@ -207,6 +207,7 @@ type StudioAction =
   | "chat"
   | "chat.message"
   | "space"
+  | "topic"
   | "profile"
   | "sign-out"
   | `post:${string}`;
@@ -240,7 +241,7 @@ export function StudioApp({
       scope: initialScope ?? null,
       postId: null,
       artifactId: null,
-      mode: "for-you",
+      mode: "latest",
       profileTab: "posts",
       activityFilter: "all",
       searchFilter: "all",
@@ -316,8 +317,14 @@ export function StudioApp({
       state.actors.filter((actor) => actor.kind !== "space" || cloudStudioFilterIncludes(studioFilter.filter, actor)),
     [state.actors, studioFilter.filter],
   );
-  const topics = feedTopics(filteredActors);
-  const feedTitle = topic ?? (mode === "for-you" ? "For you" : "Latest");
+  // Topics are the workspace's own: a name and the tags it gathers.
+  const topicList = state.topics ?? NO_TOPICS;
+  const topics = useMemo(() => topicList.map((entry) => entry.name), [topicList]);
+  const feedTitle = topic ?? "Latest";
+  /** The Topic whose feed is open, when the workspace still has it. */
+  const openTopic = topic
+    ? (topicList.find((entry) => entry.name.toLowerCase() === topic.toLowerCase()) ?? null)
+    : null;
   const feedKey = `${nav.key}:${mode}:${feedScope ?? ""}:${postFilter}:${topic ?? ""}:${studioFilter.filter ?? ""}`;
   /**
    * The post composer, one state (ADR 0060): which draft is open, what's in
@@ -408,13 +415,13 @@ export function StudioApp({
   const knownNotifications = useRef(new Set(initial.notifications.map((n) => n.id)));
   const { preference: theme, light } = useTheme();
   const [results, setResults] = useState<CloudResolvedReference[]>([]);
-  const [messageResults, setMessageResults] = useState<StudioMessageSearchResult[]>([]);
   /** The composer's Add to post or Add to message picker, and the tab it opened on. */
   const [picker, setPicker] = useState<{ for: "post" | "chat"; tab: PickerTabId } | null>(null);
   const query = nav.location.query;
   const setQuery = (query: string) => nav.update({ query });
   const [viewer, setViewer] = useState<CloudAttachment | null>(null),
     [spaceEditor, setSpaceEditor] = useState<CloudActor | "new" | null>(null);
+  const [topicEditor, setTopicEditor] = useState<CloudTopic | "new" | null>(null);
   // The post an open item came from, shown under it on phones, and the viewer's reload count.
   const [viewerSource, setViewerSource] = useState<{ artifactId: string; post: CloudPost } | null>(null);
   const [likesPostId, setLikesPostId] = useState<string | null>(null);
@@ -463,7 +470,6 @@ export function StudioApp({
       // The column still shows for this page.
     }
   };
-  const [searchSubmission, setSearchSubmission] = useState(0);
   const draftStorageKey = `studiofour:draft:${initial.studioId}:${initial.me.ownerId}:${openComposer?.key ?? "new"}`;
   const upload = useRef<HTMLInputElement>(null),
     mediaUpload = useRef<HTMLInputElement>(null);
@@ -801,25 +807,12 @@ export function StudioApp({
         .catch((e) => {
           if (current) report("search", e.message);
         });
-      // Messages are their own request: neither search replaces or clears the other's failure.
-      void searchMessages(query)
-        .then((found) => {
-          if (!current) return;
-          setMessageResults(found);
-          dismissError("search.messages");
-        })
-        .catch((e) => {
-          if (!current) return;
-          // No Message from an earlier query stays under this one.
-          setMessageResults([]);
-          report("search.messages", e.message);
-        });
     }, 180);
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, view, actions, searchMessages, report, dismissError]);
+  }, [query, view, actions, report, dismissError]);
   // A photo your profile already shows counts, so nothing asks you to add one.
   const account = cloudAccountProfileShown(state.account, state.me);
   const accountMissing = cloudAccountProfileMissing(account);
@@ -1586,9 +1579,7 @@ export function StudioApp({
       ? `${location.origin}/demo?post=${encodeURIComponent(post.id)}`
       : `${location.origin}/p/${post.id}`;
     await navigator.clipboard.writeText(url);
-    setToast(
-      `${post.destination.visibility === "private" ? "Private link" : "Link"} copied. Access follows the space.`,
-    );
+    setToast("Link copied. Only people who can see the Space can open it.");
   }
   /** Toasts and Activity rows open the same place and mark what they stand for read. */
   function openNotification(target: CloudNotification["target"], ids: readonly string[], studioId = state.studioId) {
@@ -1669,22 +1660,8 @@ export function StudioApp({
     });
   }
   const notificationSettings = state.notificationSettings;
-  const settingsProps = {
-    state,
-    busy: studioActions.busy("agent.permissions"),
-    actions,
-    run: (work: () => Promise<void>) => void run("agent.permissions", work),
-    refresh,
-  };
   // Settings sections, in the order Threads-style navigation lists them.
   const settingsSections: SettingsSection[] = [
-    {
-      id: "phone-sign-in",
-      label: "Phone sign-in",
-      icon: "key",
-      description: "Use a phone number to sign in to this account",
-      render: () => <PhoneLoginSettings />,
-    },
     ...(betaAdmin
       ? [
           {
@@ -1760,13 +1737,6 @@ export function StudioApp({
         ]
       : []),
     {
-      id: "agent-permissions",
-      label: "Agent permissions",
-      icon: "key" as const,
-      description: "What your agents can do without asking",
-      render: () => <AgentPermissionSettings {...settingsProps} />,
-    },
-    {
       id: "appearance",
       label: "Appearance",
       icon: light ? "sun" : "moon",
@@ -1785,25 +1755,6 @@ export function StudioApp({
         />
       ),
     },
-    ...(state.isOwner
-      ? [
-          {
-            id: "models",
-            label: "Models",
-            icon: "bulb" as const,
-            description: "Which models each part uses",
-            render: () => <ModelSettings state={state} />,
-          },
-        ]
-      : [
-          {
-            id: "access",
-            label: "Access",
-            icon: "shield" as const,
-            description: "Who manages this Studio",
-            render: () => <p className={s.bio}>Space access and agents are managed by the Studio owner.</p>,
-          },
-        ]),
   ];
   const openSettings =
     view === "settings" ? settingsSections.find((section) => section.id === nav.location.section) : undefined;
@@ -1832,7 +1783,7 @@ export function StudioApp({
     .filter((a) => a.kind === "space")
     .sort((a, b) => Number(b.id === state.homeId) - Number(a.id === state.homeId) || a.name.localeCompare(b.name));
   // The feeds a second column can show: the same list, in the same order, as
-  // the header's feed menu and the iOS sidebar (For you, Latest, then topics).
+  // the header's feed menu (Latest, then Topics).
   // A Space column remembered from before still shows until it's removed.
   const columnSpaces = spaces.filter((a) => !a.archived);
   const columnTitle = !extraColumn
@@ -1842,7 +1793,7 @@ export function StudioApp({
           const space = columnSpaces.find((a) => a.id === extraColumn.actorId);
           return space ? cloudActorDisplayName(space) : null;
         })()
-      : (extraColumn.topic ?? (extraColumn.mode === "for-you" ? "For you" : "Latest"));
+      : (extraColumn.topic ?? "Latest");
   const recentSpaceCandidates = filteredActors.filter(
     (actor) => actor.kind === "space" && !actor.archived && !actor.infrastructure,
   );
@@ -1859,15 +1810,8 @@ export function StudioApp({
         selected: studioFilter.filter === option.value,
         onSelect: () => {
           studioFilter.setFilter(option.value);
-          // A topic the chosen Studio's Spaces don't cover falls back to For you, as on iOS.
-          const keepsTopic =
-            !!topic &&
-            feedTopics(
-              state.actors.filter((actor) => actor.kind === "space" && cloudStudioFilterIncludes(option.value, actor)),
-            ).includes(topic as SpaceTopic);
-          if (topic && !keepsTopic) selectFeed("for-you");
           // The Spaces list follows the filter in place; anywhere else, show the filtered Feed.
-          else if (view !== "home" && view !== "spaces") selectFeed(mode);
+          if (view !== "home" && view !== "spaces") selectFeed(mode, topic);
         },
       }))
     : [];
@@ -1927,7 +1871,6 @@ export function StudioApp({
     .filter((n) => activityFilter === "all" || !n.read || n.approval?.state === "pending")
     .sort((a, b) => Number(b.approval?.state === "pending") - Number(a.approval?.state === "pending"));
   const searchResults = results.filter((r) => searchFilter === "all" || r.kind === searchFilter);
-  const shownMessageResults = searchFilter === "all" || searchFilter === "message" ? messageResults : [];
   /** A Chat's Contact as the Studio shows them, for a found Message. */
   const messageActor = (chatId: string) =>
     chatId.startsWith("agent:") ? state.actors.find((actor) => actor.id === chatId.slice("agent:".length)) : undefined;
@@ -1997,26 +1940,6 @@ export function StudioApp({
       return;
     }
     void run(`post:${post.id}`, async () => {
-      if (action === "hide" || action === "mute") {
-        await actions("studio.feed.update", {
-          events: [
-            {
-              kind: action,
-              targetId: action === "hide" ? post.id : post.destination.id,
-              active: action === "hide" ? !post.feedHidden : !post.destination.feedMuted,
-            },
-          ],
-        });
-        setToast(
-          action === "hide"
-            ? post.feedHidden
-              ? "Included in For you"
-              : "Hidden from For you"
-            : post.destination.feedMuted
-              ? "Space included in For you"
-              : "Space muted in For you",
-        );
-      }
       if (action === "share") {
         await share(post);
         return;
@@ -2487,6 +2410,10 @@ export function StudioApp({
                                 separator: index === 0 && studioFilterItems.length > 0,
                                 onSelect: () => selectFeed(choice.mode, choice.topic),
                               })),
+                              ...(openTopic
+                                ? [{ label: "Edit Topic…", separator: true, onSelect: () => setTopicEditor(openTopic) }]
+                                : []),
+                              { label: "New Topic…", separator: !openTopic, onSelect: () => setTopicEditor("new") },
                             ]}
                           >
                             {feedTitle}
@@ -2496,13 +2423,10 @@ export function StudioApp({
                       ) : view === "search" ? (
                         <SearchField
                           className={s.headerSearch}
-                          label="Search your cloud"
+                          label="Search your workspace"
                           placeholder="Search"
                           value={query}
                           onChange={(e) => setQuery(e.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") setSearchSubmission((value) => value + 1);
-                          }}
                         />
                       ) : view === "people" && !nav.location.personId ? (
                         <SearchField
@@ -2582,9 +2506,6 @@ export function StudioApp({
                             <Icon name="plus" size={18} />
                           </Menu>
                         </>
-                      )}
-                      {view === "people" && !nav.location.personId && state.isOwner && (
-                        <IconButton icon="plus" label="Add contact" onClick={() => setAddingContact(true)} />
                       )}
                       {view !== "spaces" && (view !== "people" || nav.location.personId) && (
                         <Menu
@@ -2781,30 +2702,10 @@ export function StudioApp({
                             actor={activeActor}
                             actions={
                               <>
-                                {activeActor.kind === "space" && (
-                                  <SpaceNotificationMenu
-                                    level={spaceLevel(activeActor.id)}
-                                    onChoose={(level) => chooseSpaceLevel(activeActor.id, level)}
-                                  />
+                                {/* A person or agent's profile is theirs in Zo; a Space is edited by whoever made it, or an owner. */}
+                                {activeActor.kind === "space" && (ownsActor || activeActor.ownerId === state.me.id) && (
+                                  <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>
                                 )}
-                                {ownsActor ? (
-                                  <>
-                                    <Button
-                                      onClick={() =>
-                                        activeActor.kind === "space"
-                                          ? setSpaceEditor(activeActor)
-                                          : activeActor.id === state.me.id
-                                            ? setAccountEditor("profile")
-                                            : setProfileEditor(true)
-                                      }
-                                    >
-                                      {activeActor.kind === "agent" ? "Edit contact" : "Edit"}
-                                    </Button>
-                                    {activeActor.kind === "space" && (
-                                      <Button onClick={() => setSharing(true)}>Permissions</Button>
-                                    )}
-                                  </>
-                                ) : null}
                                 {/* No Share: profiles and Spaces are reached only through a Studio (ADR 0055). */}
                               </>
                             }
@@ -2854,15 +2755,14 @@ export function StudioApp({
                       {/* The setup post already leads an empty Home. */}
                       {showsFeed &&
                         renderFeed(
-                          view === "home" && state.agentSetup && !topic ? null : view === "home" &&
-                            (mode === "for-you" || topic) ? (
+                          view === "home" && state.agentSetup && !topic ? null : view === "home" && topic ? (
                             <Empty
                               icon="square"
-                              title="You're all caught up"
+                              title={openTopic ? "Nothing in this Topic yet" : "This Topic is gone"}
                               text={
-                                topic
-                                  ? `New posts and what happens in your ${topic} Spaces show up here. Latest shows everything in order.`
-                                  : "New posts, replies and what others and your agents do show up here. Latest shows everything in order."
+                                openTopic
+                                  ? `Posts tagged ${openTopic.tags.map((tag) => `#${tag}`).join(" or ")} show up here.`
+                                  : "Someone deleted it. Latest still shows every Post."
                               }
                             >
                               <button className={s.button} onClick={() => selectFeed("latest")}>
@@ -2876,16 +2776,18 @@ export function StudioApp({
                                 view === "liked"
                                   ? "Your liked posts live here"
                                   : view === "profile"
-                                    ? `No ${profileTab} yet`
+                                    ? `No ${profileTab === "apps" ? "websites" : profileTab} yet`
                                     : "A space for your ideas"
                               }
                               text={
                                 view === "liked"
                                   ? "Like a post to find it here."
-                                  : "Drop in a thought, a file, or something you want your agent to do."
+                                  : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
+                                    ? "Zo Feed doesn’t show these yet."
+                                    : "Share a thought, a question or an update with your workspace."
                               }
                             >
-                              {view !== "liked" && (
+                              {view !== "liked" && !(view === "profile" && profileTab !== "posts") && (
                                 <button className={`${s.button} ${s.primary}`} onClick={() => compose()}>
                                   Create a post
                                 </button>
@@ -2900,13 +2802,6 @@ export function StudioApp({
                           spaceActorId={scope}
                           adding={addingContact}
                           onCloseAdd={() => setAddingContact(false)}
-                          editContact={
-                            state.isOwner
-                              ? async (personId, changes) => {
-                                  await actions("person.update", { payload: { personId, ...changes } });
-                                }
-                              : undefined
-                          }
                           contactActions={state.isOwner ? contactActions : undefined}
                           onPerson={(personId) =>
                             nav.push({
@@ -2956,11 +2851,7 @@ export function StudioApp({
                       {contactScope &&
                         renderFeed(
                           <p className={s.directoryEmpty}>
-                            {profileTab === "replies"
-                              ? "No replies yet."
-                              : profileTab === "artifacts"
-                                ? "No artifacts yet."
-                                : "No posts yet."}
+                            {profileTab === "replies" ? "No replies yet." : "No posts yet."}
                           </p>,
                         )}
                       {view === "spaces" && (
@@ -2982,44 +2873,13 @@ export function StudioApp({
                               { id: "space", label: "Spaces" },
                               { id: "profile", label: "Profiles" },
                               { id: "post", label: "Posts" },
-                              { id: "artifact", label: "Artifacts" },
-                              { id: "message", label: "Messages" },
                             ]}
                           />
-                          <SearchConversation
-                            actions={actions}
-                            agents={state.agents ?? []}
-                            query={query}
-                            submission={searchSubmission}
-                            onArtifact={(artifact) =>
-                              openReference({
-                                kind: "artifact",
-                                id: artifact.id,
-                                label: artifact.name,
-                                available: true,
-                              })
-                            }
-                            onMessages={(chatId) =>
-                              nav.push({
-                                ...nav.location,
-                                view: "agent",
-                                chat: chatId,
-                                scope: null,
-                                postId: null,
-                                artifactId: null,
-                              })
-                            }
-                          />
                           <SearchResults results={searchResults} onOpen={openReference} />
-                          <MessageSearchResults
-                            results={shownMessageResults}
-                            actorFor={messageActor}
-                            onOpen={openMessage}
-                          />
-                          {!searchResults.length && !shownMessageResults.length && (
+                          {!searchResults.length && (
                             <Empty
                               icon="search"
-                              title={query ? "No results" : "Find anything in your cloud"}
+                              title={query ? "No results" : "Find anything in your workspace"}
                               text="Search by name or something you remember."
                             />
                           )}
@@ -3160,10 +3020,10 @@ export function StudioApp({
                 {(
                   [
                     { id: "home", label: "Feed", icon: "home" },
-                    { id: "agent", label: "agent", icon: "messages" },
+                    { id: "spaces", label: "Spaces", icon: "square" },
                     { id: "create", label: "Create post", icon: "plus" },
-                    { id: "activity", label: "activity", icon: "heart" },
-                    { id: "search", label: "search", icon: "search" },
+                    { id: "people", label: "Contacts", icon: "at" },
+                    { id: "search", label: "Search", icon: "search" },
                   ] as const
                 ).map((n) => (
                   <button
@@ -3220,7 +3080,6 @@ export function StudioApp({
                       postId: null,
                       artifactId: null,
                     });
-                    setSearchSubmission((value) => value + 1);
                   }}
                   onCompose={() => {
                     setCommandSearch(false);
@@ -3265,6 +3124,18 @@ export function StudioApp({
                     onReference: chat.addChatItem,
                     audience: chats.transcript?.chat.kind === "person" ? "person" : "agent",
                   })}
+                />
+              )}
+              {topicEditor && (
+                <TopicEditorDialog
+                  topic={topicEditor}
+                  busy={studioActions.busy("topic")}
+                  actions={actions}
+                  run={(work) => void run("topic", work)}
+                  refresh={refresh}
+                  onClose={() => setTopicEditor(null)}
+                  onSaved={(name) => selectFeed("latest", name)}
+                  onDeleted={() => selectFeed("latest")}
                 />
               )}
               {spaceEditor && (

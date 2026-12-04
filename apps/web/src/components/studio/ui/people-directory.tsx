@@ -24,7 +24,7 @@ export const agentOwnerLine = (p: Contact) =>
 export type { ContactActions, ContactChanges };
 
 type RelationshipFilter = "read" | "collab";
-type ListFilter = "all" | "people" | "apps" | "verified" | "unverified";
+type ListFilter = "all" | "people" | "apps" | "agents";
 // Classify current access, not follow intent. Edit access includes view access.
 const accessLevel = (row: PeopleGraph["relationships"][number]): RelationshipFilter | null => {
   if (row.accessRelationship === "mutual") return "collab";
@@ -33,8 +33,6 @@ const accessLevel = (row: PeopleGraph["relationships"][number]): RelationshipFil
   return null;
 };
 const matches = (row: PeopleGraph["relationships"][number], filter: RelationshipFilter) => accessLevel(row) === filter;
-const summary = (rows: PeopleGraph["relationships"]) =>
-  `${rows.filter((r) => matches(r, "read")).length} view · ${rows.filter((r) => matches(r, "collab")).length} edit`;
 /** "Views 2 spaces · Edits 1 space", the person's line where a profile shows its audience. */
 const spacesLine = (view: number, edit: number) => {
   const count = (n: number) => `${n} ${n === 1 ? "space" : "spaces"}`;
@@ -252,7 +250,8 @@ export function PeopleDirectory({
           />
         )}
         {person.kind !== "app" && <ContactInfo person={person} reveal={revealIdentifier} />}
-        {person.kind !== "app" && (
+        {/* A workspace member sees every open Space, so there is a count to show only when Spaces name them. */}
+        {person.kind !== "app" && (person.agent?.yours || counts.read + counts.collab > 0) && (
           <div className={s.profileAudience}>
             {/* Your own agent has your reach, so it has no grants to count (ADR 0051). */}
             {person.agent?.yours ? (
@@ -377,28 +376,24 @@ export function PeopleDirectory({
     )
     .filter((p) => !relatedIds || relatedIds.has(p.id))
     .filter((p) => found(p.name, p.agent?.handle, p.agent?.ownerName, p.agent?.model?.label));
-  const verified = people.filter((p) => p.verified);
   const filters = [
     { id: "all" as const, label: "All", count: people.length + agentRows.length + agentContacts.length },
     { id: "people" as const, label: "People", count: people.filter((p) => p.kind !== "app").length },
     { id: "apps" as const, label: "Apps", count: people.filter((p) => p.kind === "app").length },
-    { id: "verified" as const, label: "Verified", count: verified.length },
-    { id: "unverified" as const, label: "Unverified", count: people.length - verified.length },
+    { id: "agents" as const, label: "Agents", count: agentRows.length + agentContacts.length },
   ].filter((item) => item.id === "all" || item.id === listFilter || item.count > 0);
   const shownPeople =
     listFilter === "apps"
       ? people.filter((p) => p.kind === "app")
       : listFilter === "people"
         ? people.filter((p) => p.kind !== "app")
-        : listFilter === "verified"
-          ? verified
-          : listFilter === "unverified"
-            ? people.filter((p) => !p.verified)
-            : people;
+        : listFilter === "agents"
+          ? []
+          : people;
   // Agents are Contacts like anyone else (ADR 0029): one list, by name, with no section of their own.
   const entries = [
     ...shownPeople.map((p) => ({ key: p.id, name: p.name, row: personRow(p) })),
-    ...(listFilter === "all"
+    ...(listFilter === "all" || listFilter === "agents"
       ? [
           ...agentRows.map((a) => ({ key: a.id, name: a.name, row: agentRow(a) })),
           ...agentContacts.map((p) => ({ key: p.id, name: p.name, row: agentContactRow(p) })),
@@ -421,8 +416,8 @@ export function PeopleDirectory({
           <small>
             <span>
               {/* Their tag here, which every Contact has, account or not (ADR 0055). */}
-              {(p.tag ?? p.profile?.handle) && p.kind !== "app" && `@${p.tag ?? p.profile?.handle} · `}
-              {p.kind === "app" ? "App" : summary(graph!.relationships.filter((r) => r.personId === p.id))}
+              {(p.tag ?? p.profile?.handle) && p.kind !== "app" && `@${p.tag ?? p.profile?.handle}`}
+              {p.kind === "app" && "App"}
             </span>
             {p.status !== "active" && <span className={s.badge}>Archived</span>}
             {p.linkSource === "owner" && <span className={s.badge}>Linked by you</span>}

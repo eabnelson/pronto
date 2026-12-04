@@ -63,7 +63,8 @@ export function IdentityBadge({
       }}
     >
       {image ? (
-        <img src={image} alt="" />
+        // A Zo profile photo is often hosted elsewhere; some hosts refuse a request that names the page it came from.
+        <img src={image} alt="" referrerPolicy="no-referrer" />
       ) : label ? (
         <span>{displayLabel}</span>
       ) : (

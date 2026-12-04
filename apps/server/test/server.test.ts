@@ -1,0 +1,300 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import type { CloudPost } from "@zo-feed/contracts";
+import { answer, type Caller, type FeedState, type Server } from "../src/index";
+import { createLocalServer, localDirectory, LOCAL_WORKSPACE_ID, SAMPLE_WORKSPACE } from "../src/local";
+
+const alex: Caller = { kind: "person", id: "usr_alex" };
+const sam: Caller = { kind: "person", id: "usr_sam" };
+const jo: Caller = { kind: "person", id: "usr_jo" };
+const scout: Caller = { kind: "agent", id: "agt_scout" };
+
+let server: Server;
+const call = <T>(caller: Caller, actionId: string, input: Record<string, unknown> = {}) =>
+  server.handle(caller, actionId, input) as Promise<T>;
+const post = (caller: Caller, text: string, extra: Record<string, unknown> = {}) =>
+  call<{ id: string }>(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text, ...extra });
+const refusal = async (work: Promise<unknown>) => {
+  try {
+    await work;
+  } catch (error) {
+    return (
+      (error as { actionError?: { code: string; message: string } }).actionError ?? {
+        code: "threw",
+        message: String(error),
+      }
+    );
+  }
+  return { code: "none", message: "" };
+};
+
+beforeAll(async () => {
+  ({ server } = await createLocalServer({
+    directory: localDirectory(SAMPLE_WORKSPACE, { grp_editors: ["usr_sam"], grp_viewers: ["usr_jo"] }),
+  }));
+});
+
+describe("the feed", () => {
+  test("a first read makes Home and lists the workspace", async () => {
+    const state = await call<FeedState>(alex, "cloud.bootstrap");
+    expect(state.studioId).toBe(LOCAL_WORKSPACE_ID);
+    expect(state.isOwner).toBe(true);
+    expect(state.me.name).toBe("Alex Rivera");
+    expect(state.actors.find((actor) => actor.id === state.homeId)?.name).toBe("Home");
+    expect(
+      state.actors
+        .filter((actor) => actor.kind === "person")
+        .map((actor) => actor.handle)
+        .sort(),
+    ).toEqual(["alex_rivera", "jo_lindqvist", "sam_okafor"]);
+    expect(state.agents?.map((agent) => agent.name).sort()).toEqual(["Ledger", "Scout"]);
+    expect(state.posts).toEqual([]);
+  });
+
+  test("Contacts are the workspace's people; agents come with the feed state", async () => {
+    type Graph = { graph: { people: { id: string; kind: string; owner: boolean; tag: string | null }[] } };
+    const { graph } = await call<Graph>(sam, "person.list", { includeAgents: true });
+    expect(graph.people.map((person) => person.id).sort()).toEqual(["usr_alex", "usr_jo", "usr_sam"]);
+    expect(graph.people.find((person) => person.id === "usr_alex")).toMatchObject({ owner: true, kind: "person" });
+    const state = await call<FeedState>(sam, "cloud.bootstrap");
+    expect(state.agents?.map((agent) => agent.id).sort()).toEqual(["agt_ledger", "agt_scout"]);
+    const read = await call<{ person: { name: string } }>(sam, "person.read", { payload: { personId: "agt_scout" } });
+    expect(read.person.name).toBe("Scout");
+    expect((await refusal(call(sam, "person.read", { payload: { personId: "usr_nobody" } }))).code).toBe("not_found");
+  });
+
+  test("post, reply, like, edit and delete", async () => {
+    const first = await post(alex, "Hello @sam_okafor, see #launch notes");
+    const reply = await post(sam, "On it", { parentId: first.id });
+    await call(sam, "cloud.post.react", { postId: first.id, kind: "like", active: true });
+    await call(sam, "cloud.post.react", { postId: first.id, kind: "like", active: true });
+    const state = await call<FeedState>(sam, "cloud.state.read", { mode: "latest" });
+    const root = state.posts.find((p) => p.id === first.id)!;
+    expect(root.likes).toBe(1);
+    expect(root.liked).toBe(true);
+    expect(root.replies).toBe(1);
+    expect(root.tags).toEqual([{ handle: "sam_okafor", id: "usr_sam", kind: "person", name: "Sam Okafor" }]);
+    expect(root.destination.name).toBe("Home");
+    expect(root.can).toEqual({ edit: false, delete: false, move: false });
+    expect(state.posts.find((p) => p.id === reply.id)?.parentId).toBe(first.id);
+
+    const likes = await call<{ actors: { name: string }[] }>(alex, "cloud.post.likes.read", { postId: first.id });
+    expect(likes.actors.map((actor) => actor.name)).toEqual(["Sam Okafor"]);
+
+    const thread = await call<{ root: CloudPost; replies: CloudPost[] }>(alex, "cloud.post.thread.read", {
+      postId: reply.id,
+    });
+    expect(thread.root.id).toBe(first.id);
+    expect(thread.replies.map((p) => p.id)).toEqual([reply.id]);
+
+    expect(
+      (await refusal(call(sam, "cloud.post.update", { postId: first.id, revision: 1, text: "Mine now" }))).code,
+    ).toBe("invalid_input");
+    expect(
+      (await refusal(call(alex, "cloud.post.update", { postId: first.id, revision: 7, text: "Stale" }))).code,
+    ).toBe("revision_conflict");
+    await call(alex, "cloud.post.update", { postId: first.id, revision: 1, text: "Hello again #launch #notes" });
+    const edited = await call<CloudPost>(alex, "cloud.post.read", { postId: first.id });
+    expect(edited.text).toBe("Hello again #launch #notes");
+    expect(edited.revision).toBe(2);
+
+    await call(alex, "cloud.post.delete", { postId: first.id });
+    const after = await call<FeedState>(alex, "cloud.state.read", { mode: "latest" });
+    expect(after.posts).toEqual([]);
+  });
+
+  test("search finds Posts by their text, taken as written", async () => {
+    const made = await post(alex, "Quarterly numbers are 100% in_progress");
+    const search = async (query: string, kinds?: string[]) =>
+      (
+        await call<{ kind: string; id: string; label: string }[]>(alex, "cloud.reference.search", {
+          query,
+          ...(kinds ? { kinds } : {}),
+        })
+      ).filter((found) => found.kind === "post");
+    expect((await search("QUARTERLY numbers")).map((found) => found.id)).toEqual([made.id]);
+    expect((await search("100%"))[0]?.label).toBe("Quarterly numbers are 100% in_progress");
+    // `%` and `_` are not wildcards.
+    expect(await search("1%0")).toEqual([]);
+    expect(await search("in.progress")).toEqual([]);
+    expect(await search("inXprogress")).toEqual([]);
+    expect((await search("in_progress")).map((found) => found.id)).toEqual([made.id]);
+    // Asking only for Spaces or profiles leaves Posts out, and an empty search lists none.
+    expect(await search("quarterly", ["space", "profile"])).toEqual([]);
+    expect(await search("")).toEqual([]);
+    await call(alex, "cloud.post.delete", { postId: made.id });
+  });
+
+  test("a repeated create with the same key posts once", async () => {
+    const clientId = crypto.randomUUID();
+    const one = await call<{ id: string }>(alex, "cloud.post.create", { clientId, text: "Once" });
+    const two = await call<{ id: string }>(alex, "cloud.post.create", { clientId, text: "Once" });
+    expect(two.id).toBe(one.id);
+    await call(alex, "cloud.post.delete", { postId: one.id });
+  });
+
+  test("pages newest first with a cursor", async () => {
+    const ids: string[] = [];
+    for (let n = 0; n < 5; n++) ids.push((await post(alex, `Page ${n}`)).id);
+    const page1 = await call<FeedState>(alex, "cloud.state.read", { mode: "latest", limit: 2 });
+    expect(page1.posts.map((p) => p.id)).toEqual([ids[4]!, ids[3]!]);
+    const page2 = await call<FeedState>(alex, "cloud.state.read", {
+      mode: "latest",
+      limit: 2,
+      before: page1.nextCursor,
+    });
+    expect(page2.posts.map((p) => p.id)).toEqual([ids[2]!, ids[1]!]);
+    const page3 = await call<FeedState>(alex, "cloud.state.read", {
+      mode: "latest",
+      limit: 2,
+      before: page2.nextCursor,
+    });
+    expect(page3.posts.map((p) => p.id)).toEqual([ids[0]!]);
+    expect(page3.nextCursor).toBeNull();
+    for (const id of ids) await call(alex, "cloud.post.delete", { postId: id });
+  });
+
+  test("an agent posts as itself", async () => {
+    const made = await post(scout, "Report is ready");
+    const read = await call<CloudPost>(alex, "cloud.post.read", { postId: made.id });
+    expect(read.author.kind).toBe("agent");
+    expect(read.author.name).toBe("Scout");
+    await call(alex, "cloud.post.delete", { postId: made.id });
+  });
+
+  test("someone outside the workspace is refused", async () => {
+    expect((await refusal(call({ kind: "person", id: "usr_stranger" }, "cloud.bootstrap"))).code).toBe("not_found");
+  });
+});
+
+describe("Spaces", () => {
+  test("anyone can make an open Space and post there", async () => {
+    const space = await call<{ id: string }>(sam, "cloud.space.create", { name: "Design Review", avatarUrl: null });
+    const state = await call<FeedState>(jo, "cloud.bootstrap");
+    const actor = state.actors.find((candidate) => candidate.id === space.id)!;
+    expect(actor.handle).toBe("design_review");
+    expect(actor.canPost).toBe(true);
+    const made = await post(jo, "First in Design", { destinationId: space.id });
+    const scoped = await call<FeedState>(alex, "cloud.state.read", { mode: "latest", scopeId: space.id });
+    expect(scoped.posts.map((p) => p.id)).toEqual([made.id]);
+    const byAuthor = await call<FeedState>(alex, "cloud.state.read", { mode: "latest", scopeId: "usr_jo" });
+    expect(byAuthor.posts.map((p) => p.id)).toEqual([made.id]);
+
+    expect(
+      (
+        await refusal(
+          call(jo, "cloud.space.update", { actorId: space.id, name: "Mine", avatarUrl: null, visibility: "private" }),
+        )
+      ).code,
+    ).toBe("invalid_input");
+    // As the Space editor sends it: no visibility, because nothing here is public.
+    await call(sam, "cloud.space.update", { actorId: space.id, name: "Design", description: "Design work" });
+
+    // The composer asks where a Post goes: the chosen Space, else a Space the text tags, else Home.
+    type Placed = { destinationId: string; unseen: unknown[] };
+    expect(await call<Placed>(jo, "cloud.post.place", { text: "Plain words" })).toEqual({
+      destinationId: "home",
+      unseen: [],
+    });
+    expect((await call<Placed>(jo, "cloud.post.place", { text: "For @design_review today" })).destinationId).toBe(
+      space.id,
+    );
+    expect((await call<Placed>(jo, "cloud.post.place", { text: "x", destinationId: space.id })).destinationId).toBe(
+      space.id,
+    );
+    expect((await refusal(call(jo, "cloud.post.place", { text: "x", destinationId: "nowhere" }))).code).toBe(
+      "invalid_input",
+    );
+    expect(await call<{ suggested: boolean }>(jo, "cloud.post.suggest_space", { text: "Design notes" })).toMatchObject({
+      suggested: false,
+    });
+    expect((await refusal(call(alex, "cloud.space.delete", { actorId: "home" }))).code).toBe("invalid_input");
+    const gone = await call<{ posts: number }>(alex, "cloud.space.delete", { actorId: space.id });
+    expect(gone.posts).toBe(1);
+  });
+
+  test("a Space with Zo groups: Editors post, Viewers read, others see nothing", async () => {
+    // Seeded before the first read, as setup will make it: a Space whose two Zo groups decide access.
+    const fresh = await createLocalServer({
+      directory: localDirectory(SAMPLE_WORKSPACE, { grp_editors: ["usr_sam"], grp_viewers: ["usr_jo"] }),
+    });
+    await fresh.db.run([
+      {
+        sql: `insert into space (id, name, handle, open, editors_group_id, viewers_group_id, created_by)
+              values ('spc_private', 'Board', 'board', false, 'grp_editors', 'grp_viewers', 'usr_alex')`,
+      },
+    ]);
+    const s = fresh.server;
+    const made = (await s.handle(sam, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "Board only",
+      destinationId: "spc_private",
+    })) as { id: string };
+    const viewer = (await s.handle(jo, "cloud.state.read", { mode: "latest" })) as FeedState;
+    expect(viewer.posts.map((p) => p.id)).toEqual([made.id]);
+    expect(viewer.actors.find((actor) => actor.id === "spc_private")?.canPost).toBe(false);
+    expect(
+      (
+        await refusal(
+          s.handle(jo, "cloud.post.create", {
+            clientId: crypto.randomUUID(),
+            text: "No",
+            destinationId: "spc_private",
+          }),
+        )
+      ).code,
+    ).toBe("invalid_input");
+    expect(
+      (await refusal(s.handle(jo, "cloud.post.react", { postId: made.id, kind: "like", active: true }))).code,
+    ).toBe("not_found");
+    // Search finds a Post only for someone who can see its Space.
+    const find = async (caller: Caller) =>
+      ((await s.handle(caller, "cloud.reference.search", { query: "board only" })) as { kind: string; id: string }[])
+        .filter((found) => found.kind === "post")
+        .map((found) => found.id);
+    expect(await find(jo)).toEqual([made.id]);
+    expect(await find(scout)).toEqual([]);
+    const outsider = (await s.handle(scout, "cloud.state.read", { mode: "latest" })) as FeedState;
+    expect(outsider.posts).toEqual([]);
+    expect(outsider.actors.some((actor) => actor.id === "spc_private")).toBe(false);
+    expect((await refusal(s.handle(scout, "cloud.post.read", { postId: made.id }))).code).toBe("not_found");
+  });
+});
+
+describe("Topics", () => {
+  test("a Topic shows Posts carrying any of its tags", async () => {
+    const a = await post(alex, "Shipping the #launch plan");
+    const b = await post(sam, "New #branding ideas");
+    const c = await post(jo, "Lunch?");
+    const topic = await call<{ id: string }>(sam, "cloud.topic.save", {
+      name: "Launch",
+      tags: ["#Launch", "branding"],
+    });
+    const feed = await call<FeedState>(jo, "cloud.state.read", { mode: "latest", topic: topic.id });
+    expect(feed.posts.map((p) => p.id).sort()).toEqual([a.id, b.id].sort());
+    expect(feed.topics).toEqual([{ id: topic.id, name: "Launch", tags: ["launch", "branding"] }]);
+    await call(alex, "cloud.topic.delete", { topicId: topic.id });
+    const after = await call<FeedState>(jo, "cloud.state.read", { mode: "latest" });
+    expect(after.topics).toEqual([]);
+    for (const id of [a.id, b.id, c.id]) await call(alex, "cloud.post.delete", { postId: id });
+  });
+});
+
+describe("the envelope", () => {
+  test("a read answers unchanged when nothing changed", async () => {
+    const first = await answer(server, alex, { actionId: "studio.state.read", input: { mode: "latest" } }, "w");
+    expect(first.ok).toBe(true);
+    const digest = (first as { digest: string }).digest;
+    const second = await answer(
+      server,
+      alex,
+      { actionId: "studio.state.read", input: { mode: "latest" }, knownDigest: digest },
+      "w",
+    );
+    expect(second).toEqual({ ok: true, unchanged: true, digest });
+  });
+  test("a bad input names the field and never throws", async () => {
+    const bad = await answer(server, alex, { actionId: "cloud.post.create", input: { text: 5 } }, "w");
+    expect(bad.ok).toBe(false);
+    expect((bad as { status: number }).status).toBe(400);
+  });
+});

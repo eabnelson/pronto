@@ -1,0 +1,59 @@
+import { ActionInputError, invalidInputError, type ActionError } from "@zo-feed/contracts";
+import { ZodError } from "zod";
+import type { Caller, Server } from "./core";
+
+/** What every action answers, the same shape the screens read from `/api/studio/actions`. */
+export type ActionEnvelope =
+  | { ok: true; value: { resourceId: string; status: "completed"; data: unknown }; digest?: string }
+  | { ok: true; unchanged: true; digest: string }
+  | { ok: false; error: ActionError | { code: string; message: string }; message: string; status: number };
+
+const READ = /\.(read|list|search|get|bootstrap|people)$/;
+
+async function digestOf(value: unknown): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
+  return [...new Uint8Array(bytes)]
+    .slice(0, 12)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** Runs one action and wraps what happened. A refusal is an answer, never a throw. */
+export async function answer(
+  server: Server,
+  caller: Caller,
+  request: { actionId?: unknown; input?: unknown; knownDigest?: unknown },
+  resourceId: string,
+  /** Told about a failure nobody planned for, so the host can log it. The caller only ever sees a plain sentence. */
+  report: (actionId: string, error: unknown) => void = (actionId, error) =>
+    console.error("action failed", actionId, error instanceof Error ? error.message : error),
+): Promise<ActionEnvelope> {
+  const actionId = typeof request.actionId === "string" ? request.actionId : "";
+  const input =
+    request.input && typeof request.input === "object" && !Array.isArray(request.input)
+      ? (request.input as Record<string, unknown>)
+      : {};
+  try {
+    const data = await server.handle(caller, actionId, input);
+    if (!READ.test(actionId)) return { ok: true, value: { resourceId, status: "completed", data } };
+    const digest = await digestOf(data);
+    if (request.knownDigest === digest) return { ok: true, unchanged: true, digest };
+    return { ok: true, value: { resourceId, status: "completed", data }, digest };
+  } catch (error) {
+    if (error instanceof ActionInputError)
+      return {
+        ok: false,
+        error: error.actionError,
+        message: error.actionError.message,
+        status:
+          error.actionError.code === "not_found" ? 404 : error.actionError.code === "revision_conflict" ? 409 : 400,
+      };
+    if (error instanceof ZodError) {
+      const refusal = invalidInputError(error, input);
+      return { ok: false, error: refusal, message: refusal.message, status: 400 };
+    }
+    report(actionId, error);
+    const message = "Something went wrong on the workspace's server. Try again.";
+    return { ok: false, error: { code: "execution_failed", message }, message, status: 500 };
+  }
+}

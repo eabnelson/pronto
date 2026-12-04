@@ -10,6 +10,7 @@ import {
   cloudSharedSpaceLabel,
 } from "@zo-feed/contracts";
 import { IdentityBadge } from "./identity-badge";
+import { spaceAccess } from "./format";
 import { AgentHandleLine, AgentModel } from "./agent-model";
 import { VerificationBadge } from "./verification-badge";
 import { ProntoLogo } from "../../pronto/pronto-logo";
@@ -177,24 +178,19 @@ export function ReplyBar({ actor, prompt, onCompose }: { actor: CloudActor; prom
 export const profileTabs = [
   { id: "posts", label: "Posts" },
   { id: "replies", label: "Replies" },
-  { id: "artifacts", label: "Artifacts" },
 ] as const;
-/** A Space's profile tabs: Apps, photos and videos, then every other file. */
+/** A Space's profile tabs: its Zo Websites, photos and videos, then every other file. */
 export const spaceTabs = [
   { id: "posts", label: "Posts" },
-  { id: "apps", label: "Apps" },
+  { id: "apps", label: "Websites" },
   { id: "media", label: "Media" },
   { id: "files", label: "Files" },
 ] as const;
 type ProfileTabId = (typeof profileTabs)[number]["id"] | (typeof spaceTabs)[number]["id"];
-/**
- * The tab to show for one a link asked for. A Space's old Artifacts tab is now
- * Files; a person's Artifacts tab holds what a Space splits into Media and Files.
- */
-export function profileTabFor(tab: ProfileTabId, space: boolean): ProfileTabId {
-  if ((space ? spaceTabs : profileTabs).some((item) => item.id === tab)) return tab;
-  if (space) return tab === "artifacts" ? "files" : "posts";
-  return tab === "media" || tab === "files" ? "artifacts" : "posts";
+/** The tab to show for the one a link asked for: Posts when this kind of profile has no such tab. */
+export function profileTabFor(tab: ProfileTabId | "artifacts", space: boolean): ProfileTabId {
+  const tabs: readonly { id: ProfileTabId }[] = space ? spaceTabs : profileTabs;
+  return tabs.find((item) => item.id === tab)?.id ?? "posts";
 }
 export function ProfileHeader({
   actor,
@@ -215,7 +211,9 @@ export function ProfileHeader({
       : conversation
         ? "Shared with the conversation"
         : actor.kind === "space"
-          ? `${actor.visibility === "private" ? "Private" : "Public"} space`
+          ? actor.open && actor.visibility === "private"
+            ? "Open to everyone in the workspace"
+            : `${spaceAccess(actor).label} space`
           : "";
   return (
     <>
