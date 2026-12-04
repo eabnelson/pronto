@@ -15,7 +15,7 @@ import {
 } from "@zo-feed/contracts";
 import type { AgentRunner } from "./agents";
 import { SqlError, type Db, type Statement } from "./db";
-import type { AgentInfo, Directory, DirectoryState, Person } from "./directory";
+import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
 
 /** Who is acting. Zo proves it: an ID token for a person, the run record for an agent. */
 export type Caller = { kind: "person" | "agent"; id: string; via?: { kind: string; label: string | null } };
@@ -138,8 +138,14 @@ const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'editors_group_id', editors_group_id, 'archived', archived, 'created_by', created_by
 ) order by home desc, lower(name)), '[]')::text as data from space`;
 
-export function createServer(deps: { db: Db; directory: Directory; config: ServerConfig; agents?: AgentRunner }) {
-  const { db, directory, config, agents } = deps;
+export function createServer(deps: {
+  db: Db;
+  directory: Directory;
+  config: ServerConfig;
+  agents?: AgentRunner;
+  groups?: GroupAdmin;
+}) {
+  const { db, directory, config, agents, groups } = deps;
   let spaceCache: { at: number; rows: Promise<SpaceRow[]> } | null = null;
 
   const readSpaces = () => {
@@ -175,6 +181,8 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
     isOwner: boolean;
     spaces: SpaceRow[];
     roles: Map<string, Role>;
+    /** Who a Space's two Zo groups hold, for each Space the caller can see that has them. */
+    members: Map<string, { editors: Set<string>; viewers: Set<string> }>;
     actors: Map<string, CloudActor>;
     byHandle: Map<string, CloudActor>;
     me: CloudActor;
@@ -202,15 +210,17 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
     }
     const isOwner = person?.owner === true;
     const roles = new Map<string, Role>();
+    const members: Context["members"] = new Map();
     await Promise.all(
       spaces.map(async (space) => {
-        if (isOwner || space.open) return void roles.set(space.id, "editor");
         const [editors, viewers] = await Promise.all([
           space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
           space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
         ]);
-        if (editors.has(caller.id) || space.created_by === caller.id) roles.set(space.id, "editor");
+        if (isOwner || space.open || editors.has(caller.id) || space.created_by === caller.id)
+          roles.set(space.id, "editor");
         else if (viewers.has(caller.id)) roles.set(space.id, "viewer");
+        if (roles.has(space.id)) members.set(space.id, { editors, viewers });
       }),
     );
     const actors = new Map<string, CloudActor>();
@@ -244,6 +254,8 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
         archived: space.archived,
         canPost: role === "editor" && !space.archived,
         parentId: null,
+        // An open Space has the whole workspace; only a Space with its own people shows a count.
+        ...(space.open ? {} : { audience: audienceOf(space, members.get(space.id)) }),
       });
     }
     for (const p of [...dir.people].sort((a, b) => a.id.localeCompare(b.id)))
@@ -259,6 +271,7 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
       isOwner,
       spaces,
       roles,
+      members,
       actors,
       byHandle,
       me,
@@ -266,6 +279,13 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
       visible,
       writable,
     };
+  }
+
+  /** The Space's maker always edits, so they count as an Editor whether or not the group holds them. */
+  function audienceOf(space: SpaceRow, held: { editors: Set<string>; viewers: Set<string> } | undefined) {
+    const editors = new Set([...(held?.editors ?? []), space.created_by]);
+    const viewers = [...(held?.viewers ?? [])].filter((id) => !editors.has(id));
+    return { viewers: viewers.length, editors: editors.size };
   }
 
   function personActor(person: Person, handle: string): CloudActor {
@@ -349,6 +369,8 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
       const state = turn.status === "running" ? ("replying" as const) : ("failed" as const);
       return agent ? [{ agentId: agent.id, name: agent.name, state }] : [];
     });
+    // Agents are asked side by side, so the order their turns were recorded in means nothing.
+    agentReplies.sort((a, b) => a.name.localeCompare(b.name));
     return {
       id: row.id,
       author,
@@ -905,11 +927,13 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
     const handle = await uniqueSpaceHandle(ctx, slug(input.handle?.replace(/^@/, "") ?? name, "space"));
     const id = `spc_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
     const emoji = EMOJI[[...name].reduce((sum, char) => sum + char.codePointAt(0)!, 0) % EMOJI.length]!;
+    const open = input.open !== false;
+    if (!open && !groups) throw unavailable("A Space for chosen people");
     try {
       await db.run([
         {
-          sql: `insert into space (id, name, handle, description, avatar, emoji, links, created_by)
-                values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+          sql: `insert into space (id, name, handle, description, avatar, emoji, links, open, created_by)
+                values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)`,
           params: [
             id,
             name,
@@ -918,6 +942,7 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
             input.avatarUrl ?? null,
             emoji,
             JSON.stringify(input.links ?? []),
+            open,
             ctx.caller.id,
           ],
         },
@@ -928,7 +953,39 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
       throw error;
     }
     forgetSpaces();
+    // The Space is already only its maker's; its two groups come next, for the people it is shared with.
+    if (!open)
+      await ensureGroups({ id, name, editors_group_id: null, viewers_group_id: null }).catch((error) =>
+        console.error("space groups not made", error instanceof Error ? error.message : error),
+      );
     return { id, spaceId: id };
+  }
+
+  /**
+   * The two Zo groups behind a Space's Viewers and Editors, made the first
+   * time they are needed. Zo holds who is in them; the Space keeps their ids.
+   */
+  async function ensureGroups(space: Pick<SpaceRow, "id" | "name" | "editors_group_id" | "viewers_group_id">) {
+    if (space.editors_group_id && space.viewers_group_id)
+      return { editors: space.editors_group_id, viewers: space.viewers_group_id };
+    if (!groups) throw unavailable("Sharing a Space with chosen people");
+    const label = `Zo Feed: ${space.name.slice(0, 100)}`;
+    const [editors, viewers] = await Promise.all([
+      space.editors_group_id ?? groups.create(`${label} editors (${space.id.slice(-6)})`),
+      space.viewers_group_id ?? groups.create(`${label} viewers (${space.id.slice(-6)})`),
+    ]);
+    const [kept] = (await db.run([
+      {
+        sql: `update space set editors_group_id = coalesce(editors_group_id, $2),
+                viewers_group_id = coalesce(viewers_group_id, $3)
+              where id = $1
+              returning json_build_object('editors', editors_group_id, 'viewers', viewers_group_id)::text as data`,
+        params: [space.id, editors, viewers],
+      },
+    ])) as [{ editors: string; viewers: string } | null];
+    forgetSpaces();
+    if (!kept) throw actionNotFound("That Space is unavailable.");
+    return kept;
   }
 
   function requireSpace(ctx: Context, actorId: string) {
@@ -946,10 +1003,16 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
       input.handle && !space.home
         ? await uniqueSpaceHandle(ctx, slug(input.handle.replace(/^@/, ""), "space"), space.id)
         : space.handle;
+    if (space.home && input.open === false)
+      throw actionRefused("Home stays open: it's where a Post goes when no other Space is chosen.");
+    if (input.open === false && space.open && !groups) throw unavailable("A Space for chosen people");
     await db.run([
       {
-        sql: `update space set name = $2, handle = $3, description = coalesce($4, description), avatar = $5,
-              links = coalesce($6::jsonb, links), archived = coalesce($7::boolean, archived), updated_at = now()
+        // The photo is kept when the request leaves it out, so a change of one thing sends only that.
+        sql: `update space set name = $2, handle = $3, description = coalesce($4, description),
+              avatar = case when $8::boolean then $5 else avatar end,
+              links = coalesce($6::jsonb, links), archived = coalesce($7::boolean, archived),
+              open = coalesce($9::boolean, open), updated_at = now()
               where id = $1`,
         params: [
           space.id,
@@ -959,11 +1022,98 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
           input.avatarUrl ?? null,
           input.links ? JSON.stringify(input.links) : null,
           space.home ? null : (input.archived ?? null),
+          "avatarUrl" in raw,
+          space.home ? null : (input.open ?? null),
         ],
       },
     ]);
     forgetSpaces();
+    if (input.open === false)
+      await ensureGroups(space).catch((error) =>
+        console.error("space groups not made", error instanceof Error ? error.message : error),
+      );
     return { id: space.id, spaceId: space.id };
+  }
+
+  /** One row per person or agent a Space's groups hold, in the shape the screens' sharing list reads. */
+  function relationships(ctx: Context, only?: string) {
+    return ctx.spaces
+      .filter((space) => ctx.members.has(space.id) && (!only || space.id === only))
+      .flatMap((space) => {
+        const held = ctx.members.get(space.id)!;
+        const row = (personId: string, role: "collaborator" | "viewer") => ({
+          personId,
+          spaceId: space.id,
+          role,
+          resourceAccess: true,
+          cloudAccess: true,
+          channelAccess: false,
+          membership: "current" as const,
+          inheritedFrom: [],
+        });
+        return [
+          ...[...held.editors].map((id) => row(id, "collaborator")),
+          ...[...held.viewers].filter((id) => !held.editors.has(id)).map((id) => row(id, "viewer")),
+        ].filter((entry) => ctx.actors.has(entry.personId) && entry.personId !== space.created_by);
+      });
+  }
+
+  /** Who a Space is shared with, and everyone it could be: the workspace's people and agents. */
+  function readAccess(ctx: Context, raw: Record<string, unknown>) {
+    const space = ctx.spaces.find((candidate) => candidate.id === raw.actorId);
+    if (!space || !ctx.roles.has(space.id)) throw actionNotFound("That Space is unavailable.");
+    return {
+      graph: {
+        people: contacts(ctx),
+        spaces: [{ id: space.id, name: space.name, actorId: space.id, handle: space.handle, archived: space.archived }],
+        relationships: relationships(ctx, space.id),
+      },
+    };
+  }
+
+  /**
+   * Makes someone a Viewer or an Editor of a Space, or neither, by moving
+   * them between its two Zo groups. They are added before they are taken
+   * out, so a change of role never leaves them without the Space.
+   */
+  async function setAccess(ctx: Context, raw: Record<string, unknown>, revoke: boolean) {
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const space = requireSpace(ctx, String(payload.rootSpaceId ?? ""));
+    if (space.home) throw actionRefused("Home is open to everyone in the workspace.");
+    const actor = ctx.actors.get(String(payload.personId ?? ""));
+    if (!actor || (actor.kind !== "person" && actor.kind !== "agent"))
+      throw actionNotFound("That person or agent isn't in this workspace.");
+    if (actor.id === space.created_by) throw actionRefused(`${actor.name} made this Space and always has edit access.`);
+    const want: Role | null = revoke
+      ? null
+      : payload.role === "collaborator" || payload.role === "editor"
+        ? "editor"
+        : payload.role === "viewer"
+          ? "viewer"
+          : null;
+    if (!revoke && !want) throw actionRefused("Choose Viewer or Editor.");
+    const done = { personId: actor.id, spaceId: space.id, role: want };
+    if (!want && !space.editors_group_id && !space.viewers_group_id) return done;
+    if (!groups) throw unavailable("Sharing a Space with chosen people");
+    const ids = await ensureGroups(space);
+    const member: GroupMember = { type: actor.kind === "person" ? "user" : "agent", id: actor.id };
+    // Zo is asked afresh: the list may have been changed there since it was last read.
+    directory.forgetGroup(ids.editors);
+    directory.forgetGroup(ids.viewers);
+    const [editors, viewers] = await Promise.all([
+      directory.groupMembers(ids.editors),
+      directory.groupMembers(ids.viewers),
+    ]);
+    try {
+      if (want === "editor" && !editors.has(actor.id)) await groups.add(ids.editors, member);
+      if (want === "viewer" && !viewers.has(actor.id)) await groups.add(ids.viewers, member);
+      if (want !== "editor" && editors.has(actor.id)) await groups.remove(ids.editors, member);
+      if (want !== "viewer" && viewers.has(actor.id)) await groups.remove(ids.viewers, member);
+    } finally {
+      directory.forgetGroup(ids.editors);
+      directory.forgetGroup(ids.viewers);
+    }
+    return done;
   }
 
   async function deleteSpace(ctx: Context, raw: Record<string, unknown>) {
@@ -979,6 +1129,14 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
       },
     ])) as [{ posts: number }];
     forgetSpaces();
+    // The Space is gone either way; a group Zo won't delete yet is left for its owner to see there.
+    for (const groupId of [space.editors_group_id, space.viewers_group_id]) {
+      if (!groupId || !groups) continue;
+      await groups
+        .retire(groupId)
+        .catch((error) => console.error("space group not removed", error instanceof Error ? error.message : error));
+      directory.forgetGroup(groupId);
+    }
     return { id: space.id, spaceId: space.id, posts: Number(counts.posts), artifacts: 0 };
   }
 
@@ -1181,7 +1339,13 @@ export function createServer(deps: { db: Db; directory: Directory; config: Serve
         return readThread(ctx, input, false);
       case "person.list":
         // People only: the Contacts screen lists the workspace's agents from the feed state's own list.
-        return { graph: { people: contacts(ctx, false), spaces: [], relationships: [] } };
+        return { graph: { people: contacts(ctx, false), spaces: [], relationships: relationships(ctx) } };
+      case "cloud.space.access.read":
+        return readAccess(ctx, input);
+      case "person.access.set":
+        return setAccess(ctx, input, false);
+      case "person.access.revoke":
+        return setAccess(ctx, input, true);
       case "person.read":
         return readContact(ctx, input);
       case "cloud.post.place":

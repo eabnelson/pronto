@@ -9,5 +9,14 @@ export {
 } from "./core";
 export { outcomeFrom, zoAgents, type AgentOutcome, type AgentRunner } from "./agents";
 export { migrate, SqlError, zoDb, zoInvoke, type Db, type Statement, type ZoClient } from "./db";
-export { zoDirectory, type AgentInfo, type Directory, type DirectoryState, type Person } from "./directory";
+export {
+  zoDirectory,
+  zoGroups,
+  type AgentInfo,
+  type Directory,
+  type DirectoryState,
+  type GroupAdmin,
+  type GroupMember,
+  type Person,
+} from "./directory";
 export { answer, type ActionEnvelope } from "./envelope";

@@ -12,7 +12,7 @@
 import { zoAgents } from "./agents";
 import { createServer, type Caller, type Server } from "./core";
 import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
-import { zoDirectory } from "./directory";
+import { zoDirectory, zoGroups } from "./directory";
 import { answer } from "./envelope";
 
 declare const __ZO_FEED_CONFIG__: {
@@ -43,6 +43,7 @@ function serverFor(ctx: Context): Promise<Server> {
         directory: zoDirectory(zo, CONFIG),
         config: { workspaceId: CONFIG.workspaceId },
         agents: zoAgents(zo),
+        groups: zoGroups(zo, CONFIG.workspaceId),
       }),
     );
     ready = starting;

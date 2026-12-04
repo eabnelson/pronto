@@ -19,6 +19,23 @@ export interface Directory {
   load(): Promise<DirectoryState>;
   /** The ids of a Zo group's members: people and agents. */
   groupMembers(groupId: string): Promise<Set<string>>;
+  /** Drops what is remembered of a group, after its members were changed. */
+  forgetGroup(groupId: string): void;
+}
+
+export type GroupMember = { type: "user" | "agent"; id: string };
+
+/**
+ * Makes and changes the Zo groups behind a Space's Viewers and Editors. The
+ * server does this with its own identity, and only ever to groups it made:
+ * their ids are the ones kept on the Space.
+ */
+export interface GroupAdmin {
+  create(name: string): Promise<string>;
+  add(groupId: string, member: GroupMember): Promise<void>;
+  remove(groupId: string, member: GroupMember): Promise<void>;
+  /** Empties the group and deletes it. Zo keeps a group that still holds grants; that is not an error here. */
+  retire(groupId: string): Promise<void>;
 }
 
 const TTL_MS = 60_000;
@@ -69,6 +86,36 @@ type ZoAgent = {
 };
 type ZoGroupMember = { member?: { type?: string; id?: string } };
 
+export function zoGroups(zo: ZoClient, workspaceId: string): GroupAdmin {
+  const revision = async (groupId: string) =>
+    (await zoInvoke<{ revision: number }>(zo, "zo.group.get", { group_id: groupId })).revision;
+  // A change names the revision it expects, so one made at the same moment by someone else is tried once more.
+  const change = async (action: string, groupId: string, member: GroupMember) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await zoInvoke(zo, action, { group_id: groupId, expected_revision: await revision(groupId), member });
+        return;
+      } catch (error) {
+        if (attempt >= 1) throw error;
+      }
+    }
+  };
+  return {
+    async create(name) {
+      return (await zoInvoke<{ id: string }>(zo, "zo.group.create", { workspace_id: workspaceId, name })).id;
+    },
+    add: (groupId, member) => change("zo.group.add_member", groupId, member),
+    remove: (groupId, member) => change("zo.group.remove_member", groupId, member),
+    async retire(groupId) {
+      const rows = await pages<ZoGroupMember>(zo, "zo.group.list_members", { group_id: groupId }, "members");
+      for (const row of rows)
+        if (row.member?.id && (row.member.type === "user" || row.member.type === "agent"))
+          await change("zo.group.remove_member", groupId, { type: row.member.type, id: row.member.id });
+      await zoInvoke(zo, "zo.group.delete", { group_id: groupId, expected_revision: await revision(groupId) });
+    },
+  };
+}
+
 export function zoDirectory(
   zo: ZoClient,
   config: { workspaceId: string; workspaceName: string; ownersGroupId: string },
@@ -112,5 +159,5 @@ export function zoDirectory(
         })),
     };
   });
-  return { load, groupMembers };
+  return { load, groupMembers, forgetGroup: (groupId) => void groups.delete(groupId) };
 }

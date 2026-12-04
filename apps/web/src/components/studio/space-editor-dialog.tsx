@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import type { CloudActor, CloudImageCandidate } from "@zo-feed/contracts";
 import { SPACE_LINK_LIMIT } from "@zo-feed/contracts";
 import { Dialog } from "./ui/dialog";
@@ -9,7 +10,8 @@ import s from "./studio-app.module.css";
 
 /**
  * Creating a Space, or editing one's name, handle, photo and description.
- * A Space made here is open: everyone in the workspace can see it and post. Every Space but Home can be archived here, and
+ * A Space is open to everyone in the workspace, or kept to the people it is shared with (its two Zo
+ * groups; they are chosen with Share on the Space's page). Every Space but Home can be archived here, and
  * its Owner can delete one of their own (not a channel's setup Space).
  */
 export function SpaceEditorDialog({
@@ -43,6 +45,8 @@ export function SpaceEditorDialog({
   /** After Delete Space: the editor closes and the Space's page goes. */
   onDeleted: () => void;
 }) {
+  const [open, setOpen] = useState(space === "new" ? true : space.open !== false);
+  const closable = space === "new" || space.id !== homeId;
   const deletable = isOwner && space !== "new" && space.id !== homeId && !space.shared && !space.infrastructure;
   const deletion = useDeleteSpace({
     name: space === "new" ? "" : space.name,
@@ -75,6 +79,7 @@ export function SpaceEditorDialog({
                   description: form.get("description"),
                   links: spaceLinksFromText(String(form.get("links") ?? "")),
                   ...(space !== "new" ? { archived: form.get("archived") === "on" } : {}),
+                  ...(closable ? { open } : {}),
                 });
                 onClose();
                 await refresh();
@@ -105,6 +110,19 @@ export function SpaceEditorDialog({
                 One per line, up to {SPACE_LINK_LIMIT}. They show as previews on the profile.
               </small>
             </label>
+            {closable && (
+              <label className={s.field}>
+                <span>
+                  <input type="checkbox" checked={open} onChange={(event) => setOpen(event.target.checked)} /> Open to
+                  everyone in the workspace
+                </span>
+                <span className={s.muted}>
+                  {open
+                    ? "Everyone in the workspace can see this Space and post in it."
+                    : "Only you, workspace owners and the people you share it with can see it. Choose them with Share on the Space’s page."}
+                </span>
+              </label>
+            )}
             {space !== "new" && space.id !== homeId && (
               <label className={s.field}>
                 <span>
@@ -117,7 +135,7 @@ export function SpaceEditorDialog({
             )}
             {deletion.button && <div className={s.field}>{deletion.button}</div>}
             <div className={s.dialogFooter}>
-              <span className={s.muted}>Everyone in the workspace can see this Space and post in it.</span>
+              <span className={s.muted} />
               <button className={`${s.button} ${s.primary}`} disabled={busy || avatarPending}>
                 Save
               </button>

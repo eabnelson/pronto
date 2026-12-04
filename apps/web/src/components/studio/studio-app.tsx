@@ -45,6 +45,7 @@ import {
 } from "react";
 import type {
   CloudActor,
+  PeopleGraph,
   CloudAskableAgent,
   CustomNotificationApp,
   CloudAttachment,
@@ -1779,6 +1780,12 @@ export function StudioApp({
   }, [view, activeActor.id, activeActor.kind, activeActor.viewerContactId, state.me.id, nav]);
   // A Space someone shared with you is listed here, but its owner keeps control (ADR 0026).
   const ownsActor = !activeActor.shared && state.isOwner;
+  /** Who the open Space is shared with, and everyone in the workspace it could be. */
+  const loadSpaceAccess = useCallback(
+    async () =>
+      ((await actions("studio.space.access.read", { actorId: activeActor.id })).data as { graph: PeopleGraph }).graph,
+    [actions, activeActor.id],
+  );
   const spaces = state.actors
     .filter((a) => a.kind === "space")
     .sort((a, b) => Number(b.id === state.homeId) - Number(a.id === state.homeId) || a.name.localeCompare(b.name));
@@ -2693,20 +2700,23 @@ export function StudioApp({
                         <>
                           <ProfileHeader
                             onAudience={
-                              !ownsActor
-                                ? undefined
-                                : activeActor.kind === "space"
-                                  ? () => navigate("people", activeActor.id)
-                                  : undefined
+                              activeActor.kind === "space" && (ownsActor || activeActor.ownerId === state.me.id)
+                                ? () => setSharing(true)
+                                : undefined
                             }
                             actor={activeActor}
                             actions={
                               <>
                                 {/* A person or agent's profile is theirs in Zo; a Space is edited by whoever made it, or an owner. */}
                                 {activeActor.kind === "space" && (ownsActor || activeActor.ownerId === state.me.id) && (
-                                  <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>
+                                  <>
+                                    <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>
+                                    {/* Home is everyone's; any other Space can be kept to chosen people. */}
+                                    {activeActor.id !== state.homeId && (
+                                      <Button onClick={() => setSharing(true)}>Share</Button>
+                                    )}
+                                  </>
                                 )}
-                                {/* No Share: profiles and Spaces are reached only through a Studio (ADR 0055). */}
                               </>
                             }
                           />
@@ -3163,9 +3173,9 @@ export function StudioApp({
               {sharing && (
                 <PermissionsDialog
                   actor={activeActor}
-                  isOwner={ownsActor}
+                  isOwner={ownsActor || activeActor.ownerId === state.me.id}
                   actions={actions}
-                  loadPeople={loadPeople}
+                  loadPeople={loadSpaceAccess}
                   refresh={refresh}
                   onClose={() => setSharing(false)}
                   onToast={setToast}

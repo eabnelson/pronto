@@ -2,7 +2,7 @@ import { PGlite } from "@electric-sql/pglite";
 import type { AgentOutcome, AgentRunner } from "./agents";
 import { createServer, type Server } from "./core";
 import { migrate, SqlError, type Db, type Statement } from "./db";
-import type { Directory, DirectoryState } from "./directory";
+import type { Directory, DirectoryState, GroupAdmin } from "./directory";
 
 /**
  * The workspace server on this computer: Postgres in memory and a made-up
@@ -60,6 +60,30 @@ export function localDirectory(
   return {
     load: async () => state,
     groupMembers: async (groupId) => new Set(groups[groupId] ?? []),
+    forgetGroup: () => {},
+  };
+}
+
+/** Stand-in Zo groups, kept in `groups`: the same record a `localDirectory` reads. */
+export function localGroups(groups: Record<string, string[]> = {}): GroupAdmin & { groups: Record<string, string[]> } {
+  return {
+    groups,
+    async create(name) {
+      const id = `grp_${Object.keys(groups).length + 1}_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
+      groups[id] = [];
+      return id;
+    },
+    async add(groupId, member) {
+      if (!groups[groupId]) throw new Error("no such group");
+      if (!groups[groupId].includes(member.id)) groups[groupId].push(member.id);
+    },
+    async remove(groupId, member) {
+      if (!groups[groupId]) throw new Error("no such group");
+      groups[groupId] = groups[groupId].filter((id) => id !== member.id);
+    },
+    async retire(groupId) {
+      delete groups[groupId];
+    },
   };
 }
 
@@ -101,15 +125,17 @@ export function localAgents(
 export const LOCAL_WORKSPACE_ID = "wsp_local";
 
 export async function createLocalServer(
-  options: { directory?: Directory; agents?: AgentRunner } = {},
+  options: { directory?: Directory; agents?: AgentRunner; groups?: GroupAdmin } = {},
 ): Promise<{ server: Server; db: Db }> {
   const db = localDb();
   await migrate(db);
+  const groups = localGroups();
   const server = createServer({
     db,
-    directory: options.directory ?? localDirectory(),
+    directory: options.directory ?? localDirectory(SAMPLE_WORKSPACE, groups.groups),
     config: { workspaceId: LOCAL_WORKSPACE_ID },
     agents: options.agents ?? localAgents(undefined, 4000),
+    groups: options.groups ?? groups,
   });
   return { server, db };
 }

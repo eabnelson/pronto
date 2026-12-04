@@ -24,7 +24,7 @@ export function roleOptions(kind: CloudActor["kind"]): { value: Role; label: str
   const viewer = {
     value: "viewer" as const,
     label: "Viewer",
-    hint: kind === "space" ? "Can see what is in this space" : "Can see this profile and its posts",
+    hint: kind === "space" ? "Can see what is in this Space" : "Can see this profile and its posts",
   };
   if (kind === "person") return [viewer];
   return [
@@ -32,7 +32,7 @@ export function roleOptions(kind: CloudActor["kind"]): { value: Role; label: str
     {
       value: "editor",
       label: "Editor",
-      hint: kind === "agent" ? "Can prompt this agent in your cloud" : "Can add to and change this space",
+      hint: kind === "agent" ? "Can prompt this agent in your cloud" : "Can post in this Space",
     },
   ];
 }
@@ -45,7 +45,7 @@ const agentLine = (p: Contact) => (p.agent?.ownerName ? `${p.agent.ownerName}’
 /** An agent's Edit means it can act there when someone who can post asks it. */
 const roleHint = (p: Contact, hint: string | undefined, role: Role) =>
   isAgent(p)
-    ? `${agentLine(p)} · ${role === "editor" ? "Can add to and change this space when asked" : "Can see what is in this space"}`
+    ? `${agentLine(p)} · ${role === "editor" ? "Can post in this Space" : "Can see what is in this Space"}`
     : hint;
 
 /** "Ann", "Ann and Remy", or "Ann and 2 others". */
@@ -57,9 +57,10 @@ function peopleNames(people: { name: string }[]) {
 }
 
 /**
- * Who can see or use one profile or space. Visibility and the whitelist
- * belong to this profile alone; a person's access here never changes their
- * access to any space, and every space keeps its own list.
+ * Who can see or use one profile or Space. A Space is open to the whole
+ * workspace or kept to the people listed here; the list is the Space's two
+ * Zo groups, so what is set here is what Zo enforces. Every Space keeps its
+ * own list.
  */
 export function PermissionsDialog({
   actor,
@@ -170,6 +171,8 @@ export function PermissionsDialog({
           !p.owner &&
           p.status === "active" &&
           !p.agent?.yours &&
+          // Whoever made a Space always edits it.
+          p.id !== actor.ownerId &&
           !access.some((a) => a.person.id === p.id),
       )
     : [];
@@ -177,9 +180,12 @@ export function PermissionsDialog({
     actions("person.access.set", {
       payload: { personId, rootSpaceId, role: role === "editor" ? "collaborator" : "viewer" },
     });
+  const isSpace = actor.kind === "space";
+  /** A Space's switch: on, everyone in the workspace is an Editor; off, only the people listed. */
+  const switchOn = isSpace ? actor.open !== false : actor.visibility === "public";
   const setVisibility = (visibility: "private" | "public") =>
-    actor.kind === "space"
-      ? actions("studio.space.update", { actorId: actor.id, name: actor.name, description: actor.bio, visibility })
+    isSpace
+      ? actions("studio.space.update", { actorId: actor.id, name: actor.name, open: visibility === "public" })
       : actions("studio.profile.update", {
           actorId: actor.id,
           name: actor.name,
@@ -189,30 +195,34 @@ export function PermissionsDialog({
         });
 
   return (
-    <Dialog title={`Permissions for ${actor.name}`} onClose={onClose}>
+    <Dialog title={isSpace ? `Share ${actor.name}` : `Permissions for ${actor.name}`} onClose={onClose}>
       <div className={s.permissions}>
         {isOwner && (
           <section aria-labelledby="permissions-visibility">
             <div className={s.permissionRow}>
               <div>
-                <strong id="permissions-visibility">Public</strong>
+                <strong id="permissions-visibility">{isSpace ? "Everyone in the workspace" : "Public"}</strong>
                 <span className={s.muted}>
-                  {actor.visibility === "public"
-                    ? "Anyone with the link can see it."
-                    : "Only you and the people listed below can see it."}
+                  {isSpace
+                    ? switchOn
+                      ? "Everyone in the workspace can see this Space and post in it."
+                      : "Only you, workspace owners and the people listed below can see it."
+                    : switchOn
+                      ? "Anyone with the link can see it."
+                      : "Only you and the people listed below can see it."}
                 </span>
                 {changeError("visibility")}
               </div>
               <button
                 type="button"
                 role="switch"
-                aria-checked={actor.visibility === "public"}
+                aria-checked={switchOn}
                 aria-labelledby="permissions-visibility"
-                className={`${s.switch} ${actor.visibility === "public" ? s.switchOn : ""}`}
+                className={`${s.switch} ${switchOn ? s.switchOn : ""}`}
                 disabled={changes.busy("visibility")}
                 onClick={() =>
                   run("visibility", async () => {
-                    await setVisibility(actor.visibility === "public" ? "private" : "public");
+                    await setVisibility(switchOn ? "private" : "public");
                   })
                 }
               >
@@ -229,7 +239,9 @@ export function PermissionsDialog({
               ? "Viewers can see this agent’s profile. Editors can also prompt it in your cloud. This never changes what they can see in your spaces."
               : actor.kind === "person"
                 ? "Viewers can see this profile and its posts. This never changes what they can see in your spaces."
-                : "Viewers can see this space; editors can also add to it. An agent with Edit works here when someone who can post asks it. Each space has its own list."}
+                : switchOn
+                  ? "While the Space is open to the workspace, everyone can see it and post. The people listed here keep their access when it is closed."
+                  : "Viewers can see this Space; Editors can also post in it. Each Space has its own list."}
           </p>
           {!graph && !loadError && (
             <ListPlaceholder
@@ -293,7 +305,7 @@ export function PermissionsDialog({
                       async () => {
                         await actions("person.access.revoke", { payload: { personId: person.id, rootSpaceId } });
                       },
-                      `${person.name} removed.${actor.visibility === "public" ? " Public viewing remains available." : ""}`,
+                      `${person.name} removed.${!isSpace && actor.visibility === "public" ? " Public viewing remains available." : ""}`,
                       { name: person.name, restore: () => setAccess(person.id, role) },
                     )
                   }

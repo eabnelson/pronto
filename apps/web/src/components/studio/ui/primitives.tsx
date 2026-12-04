@@ -207,7 +207,7 @@ export function ProfileHeader({
   const audience = actor.shared
     ? cloudSharedSpaceLabel(actor.shared)
     : actor.audience
-      ? profileAudienceLine(actor.audience)
+      ? `${actor.kind === "space" && actor.open === false ? "Private · " : ""}${profileAudienceLine(actor.audience)}`
       : conversation
         ? "Shared with the conversation"
         : actor.kind === "space"

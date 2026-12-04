@@ -470,6 +470,8 @@ export const cloudActionSchemas = {
       /** Links the profile features, in order. */
       links: spaceLinksSchema.optional(),
       visibility: z.enum(["private", "public"]).default("private"),
+      /** Zo Feed: false makes a Space only its own Viewers and Editors can see. Left out, it is open to the workspace. */
+      open: z.boolean().optional(),
     })
     .strict(),
   "cloud.space.update": z
@@ -486,6 +488,8 @@ export const cloudActionSchemas = {
       links: spaceLinksSchema.optional(),
       /** Left out by Zo Feed, where a Space's access is its Zo groups and nothing is public. */
       visibility: z.enum(["private", "public"]).optional(),
+      /** Zo Feed: whether everyone in the workspace is an Editor here. Left out, it stays as it is. */
+      open: z.boolean().optional(),
       archived: z.boolean().optional(),
     })
     .strict(),
