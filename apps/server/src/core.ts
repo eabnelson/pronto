@@ -1,12 +1,16 @@
 import {
+  ACTIVITY_NOTIFICATIONS,
   ActionInputError,
   actionNotFound,
   actionRefused,
   cloudActionSchemas,
   postBodyProjection,
   postRevisionConflict,
+  spaceLevelAllows,
+  strongestKind,
   type CloudActor,
   type CloudAttachment,
+  type CloudNotification,
   type CloudPost,
   type CloudPostTag,
   type CloudPostWorkspaceTag,
@@ -14,6 +18,7 @@ import {
   type CloudState,
   type CloudTopic,
   type PostBody,
+  type SpaceNotificationLevel,
   type ZoResource,
 } from "@zo-feed/contracts";
 import type { AgentRunner } from "./agents";
@@ -269,6 +274,28 @@ const withReferenced = (space: Omit<SpaceRow, "resources"> & { referenced?: Refe
   };
 };
 
+/**
+ * What Zo Feed tells a person about: being tagged, a reply to their Post,
+ * being added to a Space, and every new Post in a Space they asked to hear
+ * all of. Agents are never notified: tagging one asks it to do something.
+ */
+const FEED_NOTIFICATIONS = ["post.mention", "post.reply", "space.added", "post.created"] as const;
+type FeedNotificationKind = (typeof FEED_NOTIFICATIONS)[number];
+const isFeedNotification = (kind: string): kind is FeedNotificationKind =>
+  (FEED_NOTIFICATIONS as readonly string[]).includes(kind);
+
+type NotificationRow = {
+  id: string;
+  kind: string;
+  actor_id: string;
+  space_id: string;
+  post_id: string | null;
+  read: boolean;
+  created_at: string;
+  text: string | null;
+  refs: StoredRef[] | null;
+};
+
 const EVERY_GROUPS_SQL = `select coalesce(json_object_agg(role, group_id), '{}')::text as data from workspace_role`;
 const NO_SPACE = "You haven't been added to a Space you can post in yet.";
 
@@ -360,6 +387,8 @@ export function createServer(deps: {
     members: Map<string, { editors: Set<string>; viewers: Set<string> }>;
     /** What a person or agent is in a Space the caller can see: the same rule for both. */
     roleOf(spaceId: string, actorId: string): Role | null;
+    /** What someone is in any Space as Zo holds it now, whether or not the caller can see that Space. */
+    standing(spaceId: string, actorId: string): Promise<Role | null>;
     /** The workspace's owners: Editors of every Space. */
     owners: Set<string>;
     /** Who was made a Viewer or an Editor of every Space. */
@@ -493,6 +522,15 @@ export function createServer(deps: {
       const held = members.get(spaceId);
       return space && held ? roleIn(space, held, actorId) : null;
     };
+    const standing = async (spaceId: string, actorId: string) => {
+      const space = spaces.find((row) => row.id === spaceId);
+      if (!space) return null;
+      const [editors, viewers] = await Promise.all([
+        space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
+        space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
+      ]);
+      return roleIn(space, { editors, viewers }, actorId);
+    };
     /** Everyone a Space has, people and agents, counted once each by what they are there. */
     function audienceOf(space: SpaceRow) {
       const held = members.get(space.id)!;
@@ -512,6 +550,7 @@ export function createServer(deps: {
       roles,
       members,
       roleOf,
+      standing,
       owners,
       everywhere,
       manages,
@@ -722,6 +761,206 @@ export function createServer(deps: {
     };
   }
 
+  /**
+   * Tells people about something that happened in a Space. Each person is told
+   * once, for the strongest reason they have. Only people are told, never
+   * whoever did it, and only those who can see the Space. What a person chose
+   * for that Space and for each kind decides the rest. A notification that
+   * cannot be written never undoes what it was about.
+   */
+  async function notify(
+    ctx: Context,
+    event: { actorId: string; spaceId: string; postId: string | null; newPost?: boolean },
+    raised: Partial<Record<FeedNotificationKind, readonly (string | null | undefined)[]>>,
+  ) {
+    try {
+      const [levels, off] = (await db.run([
+        {
+          sql: `select coalesce(json_object_agg(person_id, level), '{}')::text as data
+                from notification_space where space_id = $1`,
+          params: [event.spaceId],
+        },
+        { sql: `select coalesce(json_agg(person_id || ' ' || kind), '[]')::text as data from notification_off` },
+      ])) as [Record<string, SpaceNotificationLevel>, string[]];
+      const people = new Set(ctx.dir.people.map((person) => person.id));
+      const reasons = new Map<string, FeedNotificationKind[]>();
+      const add = (kind: FeedNotificationKind, id: string | null | undefined) => {
+        if (id && id !== event.actorId && people.has(id)) reasons.set(id, [...(reasons.get(id) ?? []), kind]);
+      };
+      for (const kind of FEED_NOTIFICATIONS) for (const id of raised[kind] ?? []) add(kind, id);
+      if (event.newPost) for (const [id, level] of Object.entries(levels)) if (level === "all") add("post.created", id);
+      const rows: { id: string; recipient: string; kind: FeedNotificationKind }[] = [];
+      await Promise.all(
+        [...reasons].map(async ([id, kinds]) => {
+          if (!(await ctx.standing(event.spaceId, id))) return;
+          const kind = strongestKind(
+            kinds.filter((one) => spaceLevelAllows(one, levels[id] ?? "default") && !off.includes(`${id} ${one}`)),
+          );
+          if (kind && isFeedNotification(kind)) rows.push({ id: crypto.randomUUID(), recipient: id, kind });
+        }),
+      );
+      if (!rows.length) return;
+      await db.run([
+        // Being added to a Space is said once: an earlier telling of it gives way to this one.
+        {
+          sql: `delete from notification where post_id is null and $3::text is null and space_id = $2
+                  and recipient_id in (select row->>'recipient' from jsonb_array_elements($1::jsonb) row)
+                  and kind in (select row->>'kind' from jsonb_array_elements($1::jsonb) row)`,
+          params: [JSON.stringify(rows), event.spaceId, event.postId],
+        },
+        {
+          sql: `insert into notification (id, recipient_id, kind, actor_id, space_id, post_id)
+                select row->>'id', row->>'recipient', row->>'kind', $2, $3, $4
+                from jsonb_array_elements($1::jsonb) row
+                on conflict do nothing`,
+          params: [JSON.stringify(rows), event.actorId, event.spaceId, event.postId],
+        },
+      ]);
+    } catch (error) {
+      console.error("people not notified", error instanceof Error ? error.message : error);
+    }
+  }
+
+  /** A Post's words as a notification quotes them: names for who it tags, on one line. */
+  function excerptOf(ctx: Context, text: string, refs: readonly StoredRef[]) {
+    const names = new Map(
+      refs
+        .filter(isTag)
+        .map((tag) => [tag.handle, (ctx.actors.get(tag.id) ?? ctx.unseen.get(tag.id))?.name ?? tag.label]),
+    );
+    return text
+      .replace(/@([A-Za-z0-9_]{1,40})/gu, (whole, handle: string) =>
+        names.has(handle) ? `@${names.get(handle)}` : whole,
+      )
+      .replace(/\s+/gu, " ")
+      .trim()
+      .slice(0, 200);
+  }
+
+  /**
+   * What the reader has been told, newest first, and what they chose to be
+   * told. Only what happened in a Space they can still see is listed, under
+   * the names things have now.
+   */
+  async function activity(ctx: Context): Promise<Pick<FeedState, "notifications" | "notificationSettings">> {
+    if (ctx.caller.kind !== "person") return { notifications: [] };
+    const [found] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'rows', (select coalesce(json_agg(row_to_json(latest) order by latest.created_at desc, latest.id desc), '[]')
+                  from (select n.id, n.kind, n.actor_id, coalesce(p.space_id, n.space_id) as space_id, n.post_id,
+                               n.read_at is not null as read, n.created_at, p.text, p.refs
+                        from notification n left join post p on p.id = n.post_id
+                        where n.recipient_id = $1 and coalesce(p.space_id, n.space_id) = any($2::text[])
+                        order by n.created_at desc, n.id desc limit 50) latest),
+                'levels', (select coalesce(json_object_agg(space_id, level), '{}') from notification_space
+                           where person_id = $1),
+                'off', (select coalesce(json_agg(kind), '[]') from notification_off where person_id = $1)
+              )::text as data`,
+        params: [ctx.caller.id, ctx.visible],
+      },
+    ])) as [{ rows: NotificationRow[]; levels: Record<string, SpaceNotificationLevel>; off: string[] }];
+    const notifications = found.rows.flatMap((row): CloudNotification[] => {
+      const space = ctx.actors.get(row.space_id);
+      if (!space || !isFeedNotification(row.kind)) return [];
+      const actor = ctx.actors.get(row.actor_id) ?? ctx.unseen.get(row.actor_id) ?? null;
+      const copy = ACTIVITY_NOTIFICATIONS[row.kind].render({
+        actorName: actor?.name ?? null,
+        spaceName: space.name,
+        excerpt: row.text === null ? null : excerptOf(ctx, row.text, row.refs ?? []),
+      });
+      return [
+        {
+          id: row.id,
+          studioId: config.workspaceId,
+          studioName: ctx.dir.workspaceName,
+          kind: row.kind,
+          title: copy.title,
+          body: copy.body,
+          actor,
+          visualActor: space,
+          spaceName: space.name,
+          spaceActorId: space.id,
+          target: row.post_id ? { kind: "post", postId: row.post_id } : { kind: "space", actorId: space.id },
+          groupKey: `${row.kind}:${space.id}`,
+          postId: row.post_id,
+          read: row.read,
+          createdAt: iso(row.created_at),
+        },
+      ];
+    });
+    return {
+      notifications,
+      notificationSettings: {
+        destinations: [],
+        kinds: FEED_NOTIFICATIONS.map((kind) => ({
+          kind,
+          enabled: !found.off.includes(kind),
+          inApp: true,
+          channels: [],
+        })),
+        spaces: Object.entries(found.levels)
+          .filter(([actorId]) => ctx.roles.has(actorId))
+          .map(([actorId, level]) => ({ actorId, level })),
+        custom: [],
+      },
+    };
+  }
+
+  /** Marks one notification read, or all of the reader's when none is named. */
+  async function readNotifications(ctx: Context, raw: Record<string, unknown>) {
+    const input = cloudActionSchemas["cloud.notification.read"].parse(raw);
+    await db.run([
+      {
+        sql: `update notification set read_at = now()
+              where recipient_id = $1 and read_at is null and ($2::text is null or id = $2)`,
+        params: [ctx.caller.id, input.notificationId ?? null],
+      },
+    ]);
+    return { read: true };
+  }
+
+  /**
+   * What a person hears about: one kind on or off everywhere, or one Space's
+   * level. A Space set to `all` tells them of every new Post there, `default`
+   * of tags and replies only, and `off` of nothing.
+   */
+  async function updateNotificationSettings(ctx: Context, raw: Record<string, unknown>) {
+    const input = cloudActionSchemas["cloud.notification.settings.update"].parse(raw);
+    if (ctx.caller.kind !== "person")
+      throw actionRefused("Notifications are for people. An agent hears about a Post by being tagged in it.");
+    if ("level" in input) {
+      if (!ctx.spaces.some((space) => space.id === input.actorId && ctx.roles.has(space.id)))
+        throw actionNotFound("That Space is unavailable.");
+      await db.run([
+        input.level === "default"
+          ? {
+              sql: `delete from notification_space where person_id = $1 and space_id = $2`,
+              params: [ctx.caller.id, input.actorId],
+            }
+          : {
+              sql: `insert into notification_space (person_id, space_id, level) values ($1, $2, $3)
+                    on conflict (person_id, space_id) do update set level = excluded.level`,
+              params: [ctx.caller.id, input.actorId, input.level],
+            },
+      ]);
+      return { actorId: input.actorId, level: input.level };
+    }
+    if (!("enabled" in input) || !isFeedNotification(input.kind)) throw unavailable("That notification choice");
+    await db.run([
+      input.enabled
+        ? {
+            sql: `delete from notification_off where person_id = $1 and kind = $2`,
+            params: [ctx.caller.id, input.kind],
+          }
+        : {
+            sql: `insert into notification_off (person_id, kind) values ($1, $2) on conflict do nothing`,
+            params: [ctx.caller.id, input.kind],
+          },
+    ]);
+    return { kind: input.kind, enabled: input.enabled };
+  }
+
   async function readState(ctx: Context, raw: Record<string, unknown>): Promise<FeedState> {
     const input = cloudActionSchemas["cloud.state.read"].parse(raw);
     const scope = input.scopeId ? ctx.actors.get(input.scopeId) : undefined;
@@ -730,6 +969,7 @@ export function createServer(deps: {
       ? input.postFilter
       : "none";
     const before = decodeCursor(input.before);
+    const told = activity(ctx);
     const [data] = (await db.run([
       {
         sql: `with page as (
@@ -782,6 +1022,7 @@ export function createServer(deps: {
     const last = rows.at(-1);
     return {
       ...baseState(ctx),
+      ...(await told),
       posts: rows.map((row) => toPost(ctx, row)),
       postParents: data.parents.map((row) => toPost(ctx, row)),
       deletedPostRoots: [],
@@ -884,7 +1125,8 @@ export function createServer(deps: {
               )
               select json_build_object('id', made.id, 'root_id', made.root_id, 'space_id', made.space_id,
                 'attached', (select count(*) from attached),
-                'parent_author', (select parent.author_id from post parent where parent.id = made.parent_id))::text as data
+                'parent_author', (select parent.author_id from post parent where parent.id = made.parent_id),
+                'root_author', (select root.author_id from post root where root.id = made.root_id))::text as data
               from made`,
         params: [
           id,
@@ -907,7 +1149,13 @@ export function createServer(deps: {
         params: [ctx.caller.id, input.clientId],
       },
     ])) as [
-      { id: string; root_id: string; space_id: string; parent_author: string | null } | null,
+      {
+        id: string;
+        root_id: string;
+        space_id: string;
+        parent_author: string | null;
+        root_author: string | null;
+      } | null,
       { id: string } | null,
     ];
     const post = created ?? existing;
@@ -932,6 +1180,16 @@ export function createServer(deps: {
       ]);
     }
     if (created && refs.some((ref) => ref.kind === "resource")) forgetSpaces();
+    // Whoever it tags is told, and so is whoever wrote the Post it answers and the one the thread began with.
+    if (created)
+      await notify(
+        ctx,
+        { actorId: ctx.caller.id, spaceId: created.space_id, postId: created.id, newPost: !input.parentId },
+        {
+          "post.mention": tagged.filter((tag) => tag.actorKind === "person").map((tag) => tag.id),
+          "post.reply": [created.parent_author, created.root_author],
+        },
+      );
     return { id: post.id };
   }
 
@@ -1271,7 +1529,7 @@ export function createServer(deps: {
         const reply = text && !NO_REPLY.test(text) ? postId() : null;
         // Whoever reads first collects the answer, so its tags are settled against everyone, not that reader's view.
         const refs: StoredRef[] = reply ? [...taggedIn(ctx, text, [], true), ...(await hashtagsIn(text))] : [];
-        await db.run([
+        const [settled] = (await db.run([
           {
             sql: `with claimed as (
                     update agent_turn set status = 'answered', turn_id = $2, reply_id = $3, settled_at = now()
@@ -1281,8 +1539,11 @@ export function createServer(deps: {
                     select $3, parent.space_id, claimed.agent_id, 'agent', parent.id, parent.root_id, $4, $5::text[], $6::jsonb, $7::jsonb
                     from claimed join post parent on parent.id = claimed.post_id
                     where $3::text is not null
-                    returning id
-                  ) select json_build_object('claimed', (select count(*) from claimed), 'made', (select count(*) from made))::text as data`,
+                    returning id, space_id, author_id, parent_id, root_id
+                  ) select json_build_object('claimed', (select count(*) from claimed), 'made', (select count(*) from made),
+                      'reply', (select json_build_object('id', made.id, 'space_id', made.space_id, 'agent_id', made.author_id,
+                                  'parent_author', (select author_id from post where id = made.parent_id),
+                                  'root_author', (select author_id from post where id = made.root_id)) from made))::text as data`,
             params: [
               turn.id,
               outcome.turnId,
@@ -1293,7 +1554,29 @@ export function createServer(deps: {
               JSON.stringify(refs),
             ],
           },
-        ]);
+        ])) as [
+          {
+            reply: {
+              id: string;
+              space_id: string;
+              agent_id: string;
+              parent_author: string | null;
+              root_author: string | null;
+            } | null;
+          },
+        ];
+        // An agent's answer tells people as anyone's reply would. Whoever reads first collects it,
+        // so who is told is settled by where each person stands, not by what that reader sees.
+        const made = settled.reply;
+        if (made)
+          await notify(
+            ctx,
+            { actorId: made.agent_id, spaceId: made.space_id, postId: made.id },
+            {
+              "post.mention": refs.filter((ref) => isTag(ref) && ref.actorKind === "person").map((ref) => ref.id),
+              "post.reply": [made.parent_author, made.root_author],
+            },
+          );
       }),
     );
   }
@@ -1315,7 +1598,7 @@ export function createServer(deps: {
   function guide(ctx: Context) {
     return {
       about:
-        'Zo Feed is this workspace\'s feed. A Space is a collection of Posts with Viewers, who read and like, and Editors, who also post and reply. People and agents hold the same two roles. Every action is one invocation of this Function with {"action": "<name>", "input": {…}}.',
+        'Zo Feed is this workspace\'s feed. A Space is a collection of Posts with Viewers, who read and like, and Editors, who also post and reply. People and agents hold the same two roles. A person is notified when a Post tags them or answers one of theirs, so tag whoever should see what you write. Every action is one invocation of this Function with {"action": "<name>", "input": {…}}.',
       you: {
         id: ctx.me.id,
         name: ctx.me.name,
@@ -2028,7 +2311,11 @@ export function createServer(deps: {
     if (!revoke && !want) throw actionRefused("Choose Viewer or Editor.");
     const done = { personId: actor.id, spaceId: space.id, role: want };
     if (!want && !space.editors_group_id && !space.viewers_group_id) return done;
+    const had = ctx.roleOf(space.id, actor.id);
     await place(await ensureGroups(space), actor, want);
+    // Someone given their first place in a Space is told. A change of role, or leaving, is not news to them.
+    if (want && !had && actor.kind === "person")
+      await notify(ctx, { actorId: ctx.caller.id, spaceId: space.id, postId: null }, { "space.added": [actor.id] });
     return done;
   }
 
@@ -2347,7 +2634,6 @@ export function createServer(deps: {
       suggested: false,
       reason: null,
     }),
-    "cloud.notification.read": () => ({ read: true }),
     "cloud.notification.custom.list": () => ({ notifications: [], conversations: [] }),
     "cloud.widget.read": () => ({ widgets: [] }),
     "cloud.image.list": () => ({ images: [] }),
@@ -2440,6 +2726,10 @@ export function createServer(deps: {
         return askableAgents(ctx, raw);
       case "cloud.tag.list":
         return listTags(raw);
+      case "cloud.notification.read":
+        return readNotifications(ctx, input);
+      case "cloud.notification.settings.update":
+        return updateNotificationSettings(ctx, input);
       default: {
         const empty = EMPTY[action];
         if (empty) return empty(ctx);

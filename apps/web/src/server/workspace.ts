@@ -72,7 +72,13 @@ export const LOCAL_SESSION = {
   workspaces: [{ id: "wsp_local", name: "Sample workspace", ready: true }],
 };
 
-export type ActionRequest = { actionId?: unknown; input?: unknown; knownDigest?: unknown };
+export type ActionRequest = {
+  actionId?: unknown;
+  input?: unknown;
+  knownDigest?: unknown;
+  /** Sample mode only: which of the made-up people acts, so two of them can be tried against each other. */
+  as?: unknown;
+};
 export type ActionReply = { status: number; body: unknown };
 
 /**
@@ -131,7 +137,9 @@ function throughThisApp(reply: ActionReply, workspaceId: string): ActionReply {
 async function send(session: Session | null, workspaceId: string, request: ActionRequest): Promise<ActionReply> {
   if (LOCAL) {
     const { server, answer, workspaceId: id } = await local();
-    const caller: Caller = { kind: "person", id: LOCAL_SESSION.person.id, via: { kind: "web", label: null } };
+    const who =
+      typeof request.as === "string" && /^usr_(alex|sam|jo)$/u.test(request.as) ? request.as : LOCAL_SESSION.person.id;
+    const caller: Caller = { kind: "person", id: who, via: { kind: "web", label: null } };
     const result: ActionEnvelope = await answer(server, caller, request, id);
     if (result.ok) return { status: 200, body: result };
     const { status, ...rest } = result;

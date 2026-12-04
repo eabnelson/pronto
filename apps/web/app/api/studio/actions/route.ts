@@ -14,6 +14,7 @@ export async function POST(request: Request) {
     actionId?: unknown;
     input?: unknown;
     knownDigest?: unknown;
+    as?: unknown;
   } | null;
   if (!body || typeof body.studioId !== "string" || typeof body.actionId !== "string")
     return NextResponse.json({ ok: false, message: "That request was not understood." }, { status: 400 });

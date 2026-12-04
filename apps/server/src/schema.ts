@@ -181,6 +181,41 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `drop table space_resource`,
     ],
   },
+  {
+    name: "0009-notifications",
+    statements: [
+      // One row for each person told about something: a tag, a reply, a new Post in a Space they
+      // chose to hear all of, or being added to a Space. Its words are made when it is read,
+      // from the names things have then.
+      `create table notification (
+        id text primary key,
+        recipient_id text not null,
+        kind text not null,
+        actor_id text not null,
+        space_id text not null references space(id) on delete cascade,
+        post_id text references post(id) on delete cascade,
+        read_at timestamptz,
+        created_at timestamptz not null default now()
+      )`,
+      // A Post tells each person once, however many reasons it has to.
+      `create unique index notification_post_once on notification (recipient_id, post_id) where post_id is not null`,
+      `create index notification_latest on notification (recipient_id, created_at desc, id desc)`,
+      // What a person chose to hear from one Space: every new Post, or nothing. No row means
+      // tags and replies only.
+      `create table notification_space (
+        person_id text not null,
+        space_id text not null references space(id) on delete cascade,
+        level text not null check (level in ('all', 'off')),
+        primary key (person_id, space_id)
+      )`,
+      // A kind of notification a person turned off. No row means it is on.
+      `create table notification_off (
+        person_id text not null,
+        kind text not null,
+        primary key (person_id, kind)
+      )`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

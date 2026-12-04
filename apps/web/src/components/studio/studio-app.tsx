@@ -46,7 +46,6 @@ import {
 import type {
   CloudActor,
   CloudAskableAgent,
-  CustomNotificationApp,
   CloudAttachment,
   CloudPost,
   ThreadPostEntry,
@@ -152,7 +151,7 @@ import { ArtifactPostDrawer, ArtifactSheetControls } from "./ui/artifact-sheet";
 import { SettingsMenu } from "./ui/settings-menu";
 import { Sidebar, type CloudView } from "./ui/sidebar";
 import { ActivityRow, ToastStack } from "./ui/notifications";
-import { CustomNotificationsSection, NotificationSettingsSection } from "./ui/notification-settings";
+import { NotificationSettingsSection } from "./ui/notification-settings";
 import { arrivedToasts, openInOtherStudio, postedTitle, type ToastItem } from "./notification-toasts";
 import { NO_ANSWER, POST_ANSWER_MS, settleWithin, uploadFraction } from "./upload-progress";
 import { useStudioClient } from "./studio-client";
@@ -201,7 +200,6 @@ type StudioAction =
   | "notification.readAll"
   | "notification.level"
   | "notification.settings"
-  | "notification.custom"
   | "approval"
   | "search"
   | "search.messages"
@@ -623,19 +621,6 @@ export function StudioApp({
       return withAgents([...found, ...apps], agents && matchingAgents(agents, query)).map(hinted);
     };
   }, [actions, drafting, peopleDestination, tagHint, state.actors, state.me.id, loadAgents]);
-  /** Everyone else who can read a Space, for a Custom Notification's chosen people. */
-  const loadSpacePeople = useCallback(
-    async (actorId: string) =>
-      ((await actions("studio.space.people", { actorId, query: "" })).data as { people: CloudActor[] }).people,
-    [actions],
-  );
-  /** The Apps whose data a Custom Notification can watch. */
-  const loadNotificationApps = useCallback(
-    async () =>
-      ((await actions("studio.notification.custom.list", { apps: true })).data as { apps?: CustomNotificationApp[] })
-        .apps ?? [],
-    [actions],
-  );
   // Any Space you can see can be tagged; the assistant decides if a new post goes there.
   const mentionSpaces = useMemo(
     () =>
@@ -1788,7 +1773,7 @@ export function StudioApp({
             id: "notifications",
             label: "Notifications",
             icon: "bell" as const,
-            description: "What you hear about, in the app and on iPhone",
+            description: "What you hear about in the app",
             render: () => (
               <NotificationSettingsSection
                 settings={notificationSettings}
@@ -1796,47 +1781,6 @@ export function StudioApp({
                 onChange={(change) =>
                   void run("notification.settings", async () => {
                     await actions("studio.notification.settings.update", change);
-                    await refresh();
-                  })
-                }
-              />
-            ),
-          },
-          {
-            id: "custom-notifications",
-            label: "Custom notifications",
-            icon: "sparkles" as const,
-            description: "Your own alerts and scheduled messages",
-            render: () => (
-              <CustomNotificationsSection
-                settings={notificationSettings}
-                spaces={state.actors.filter(
-                  (actor) => actor.kind === "space" && !actor.archived && !actor.infrastructure,
-                )}
-                busy={studioActions.busy("notification.custom")}
-                loadPeople={loadSpacePeople}
-                loadApps={loadNotificationApps}
-                onSave={async (draft, customNotificationId) =>
-                  "done" ===
-                  (await run("notification.custom", async () => {
-                    const result = await actions(
-                      customNotificationId ? "studio.notification.custom.update" : "studio.notification.custom.create",
-                      { ...draft, ...(customNotificationId ? { customNotificationId } : {}) },
-                    );
-                    setToast(
-                      (result.data as { status?: string }).status === "paused" ? "Saved. It stays paused." : "Saved.",
-                    );
-                    await refresh();
-                  }))
-                }
-                onLifecycle={(customNotificationId, lifecycle) =>
-                  void run("notification.custom", async () => {
-                    await actions("studio.notification.custom.update", { customNotificationId, lifecycle });
-                    setToast(
-                      { approve: "Approved. It’s on.", resume: "Resumed.", pause: "Paused.", delete: "Deleted." }[
-                        lifecycle
-                      ],
-                    );
                     await refresh();
                   })
                 }
@@ -2841,6 +2785,13 @@ export function StudioApp({
                             actions={
                               <>
                                 {/* A person or agent's profile is theirs in Zo; a Space is edited by whoever made it, or an owner. */}
+                                {/* What this Space tells you about is your own choice, whatever you are in it. */}
+                                {activeActor.kind === "space" && state.notificationSettings && (
+                                  <SpaceNotificationMenu
+                                    level={spaceLevel(activeActor.id)}
+                                    onChoose={(level) => chooseSpaceLevel(activeActor.id, level)}
+                                  />
+                                )}
                                 {managesActor && (
                                   <>
                                     <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>
@@ -3078,7 +3029,7 @@ export function StudioApp({
                             <Empty
                               icon="heart"
                               title="You’re all caught up"
-                              text="Tags, replies, new posts in spaces you follow, and your agents’ updates appear here."
+                              text="Tags, replies, and new posts in spaces you set to All new posts appear here."
                             />
                           )}
                         </>
@@ -3200,6 +3151,7 @@ export function StudioApp({
                     { id: "home", label: "Feed", icon: "home" },
                     { id: "spaces", label: "Spaces", icon: "square" },
                     { id: "create", label: "Create post", icon: "plus" },
+                    { id: "activity", label: "Activity", icon: "heart" },
                     { id: "people", label: "Contacts", icon: "at" },
                     { id: "search", label: "Search", icon: "search" },
                   ] as const
@@ -3210,7 +3162,14 @@ export function StudioApp({
                     className={`${s.iconButton} ${view === n.id ? s.mobileSelected : ""} ${n.id === "create" ? s.createTab : ""}`}
                     onClick={() => (n.id === "create" ? compose() : navigate(n.id))}
                   >
-                    <Icon name={n.icon} filled={view === n.id} />
+                    <span className={s.navIcon}>
+                      <Icon name={n.icon} filled={view === n.id} />
+                      {n.id === "activity" && unread > 0 && (
+                        <span className={s.navBadge} aria-label={`${unread} new`}>
+                          {unread > 99 ? "99+" : unread}
+                        </span>
+                      )}
+                    </span>
                   </button>
                 ))}
               </nav>

@@ -99,8 +99,9 @@ export function Sidebar({
         <span className={s.navLabel}>New post</span>
       </button>
       {nav("search", "Search", "search")}
+      {nav("activity", "Activity", "heart")}
       <div className={s.navGroup}>
-        {/* Messages, Activity and Connections have nothing behind them in a Zo workspace yet. */}
+        {/* Messages and Connections have nothing behind them in a Zo workspace yet. */}
         {nav("profile", "Profile", "profile")}
         {nav("spaces", "Spaces", "square")}
         {nav("people", "Contacts", "at")}

@@ -1165,3 +1165,152 @@ describe("files in Posts", () => {
     expect((await refusal(s.handle(alex, "cloud.artifact.read", { artifactId: second }))).code).toBe("not_found");
   });
 });
+
+describe("notifications", () => {
+  const read = (s: Server, caller: Caller) =>
+    s.handle(caller, "cloud.state.read", { mode: "latest" }) as Promise<FeedState>;
+  const say = (s: Server, caller: Caller, text: string, extra: Record<string, unknown> = {}) =>
+    s.handle(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text, ...extra }) as Promise<{ id: string }>;
+  const told = async (s: Server, caller: Caller) =>
+    (await read(s, caller)).notifications.map((n) => ({ kind: n.kind, title: n.title, body: n.body, read: n.read }));
+
+  test("a person is told once when a Post tags them or answers theirs, and never by their own", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const first = await say(s, alex, "Can @sam_okafor look at the budget? cc @alex_rivera");
+    expect(await told(s, alex)).toEqual([]);
+    expect(await told(s, sam)).toEqual([
+      {
+        kind: "post.mention",
+        title: "Alex Rivera tagged you in Home",
+        body: "Can @Sam Okafor look at the budget? cc @Alex Rivera",
+        read: false,
+      },
+    ]);
+    expect(await told(s, jo)).toEqual([]);
+
+    // A reply tells the Post's author. A reply that also tags them tells them once, as a tag.
+    const reply = await say(s, sam, "Looking now", { parentId: first.id });
+    await say(s, jo, "@alex_rivera I can help too", { parentId: reply.id });
+    expect((await told(s, alex)).map((n) => [n.kind, n.title])).toEqual([
+      ["post.mention", "Jo Lindqvist tagged you in Home"],
+      ["post.reply", "Sam Okafor replied to your post"],
+    ]);
+    // Whoever wrote the Post being answered is told too.
+    expect((await told(s, sam)).map((n) => n.kind)).toEqual(["post.reply", "post.mention"]);
+
+    // Opening one marks it read; with no id, everything is.
+    const mine = (await read(s, alex)).notifications;
+    expect(mine[0]!.target).toEqual({ kind: "post", postId: expect.any(String) });
+    await s.handle(alex, "cloud.notification.read", { notificationId: mine[1]!.id });
+    expect((await told(s, alex)).map((n) => n.read)).toEqual([false, true]);
+    await s.handle(alex, "cloud.notification.read");
+    expect((await told(s, alex)).map((n) => n.read)).toEqual([true, true]);
+    // Nobody marks someone else's.
+    await s.handle(alex, "cloud.notification.read", { notificationId: (await read(s, sam)).notifications[0]!.id });
+    expect((await told(s, sam)).map((n) => n.read)).toEqual([false, false]);
+
+    // A deleted Post takes its notifications with it.
+    await s.handle(alex, "cloud.post.delete", { postId: first.id });
+    expect(await told(s, sam)).toEqual([]);
+  });
+
+  test("a Space tells you of every new Post, of tags and replies, or of nothing, as you choose", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const { id: board } = (await s.handle(alex, "cloud.space.create", { name: "Board" })) as { id: string };
+    const level = async (caller: Caller, spaceId: string) =>
+      (await read(s, caller)).notificationSettings?.spaces.find((space) => space.actorId === spaceId)?.level ??
+      "default";
+
+    await say(s, alex, "Quarterly numbers are in", { destinationId: board });
+    expect(await told(s, sam)).toEqual([]);
+
+    await s.handle(sam, "cloud.notification.settings.update", { actorId: board, level: "all" });
+    expect(await level(sam, board)).toBe("all");
+    await say(s, alex, "Board meets Thursday", { destinationId: board });
+    // A reply is not a new Post, and Home was left as it was.
+    const last = (await read(s, alex)).posts[0]!;
+    await say(s, jo, "Works for me", { parentId: last.id });
+    await say(s, alex, "Lunch is here");
+    expect(await told(s, sam)).toEqual([
+      { kind: "post.created", title: "Alex Rivera posted in Board", body: "Board meets Thursday", read: false },
+    ]);
+
+    // Off silences the Space, tags included. Default brings tags back.
+    await s.handle(sam, "cloud.notification.settings.update", { actorId: board, level: "off" });
+    await say(s, alex, "@sam_okafor agenda?", { destinationId: board });
+    expect(await told(s, sam)).toHaveLength(1);
+    await s.handle(sam, "cloud.notification.settings.update", { actorId: board, level: "default" });
+    expect(await level(sam, board)).toBe("default");
+    await say(s, alex, "@sam_okafor agenda, again?", { destinationId: board });
+    expect((await told(s, sam)).map((n) => n.kind)).toEqual(["post.mention", "post.created"]);
+
+    // One kind can be turned off everywhere.
+    await s.handle(sam, "cloud.notification.settings.update", { kind: "post.mention", enabled: false });
+    expect((await read(s, sam)).notificationSettings?.kinds).toEqual([
+      { kind: "post.mention", enabled: false, inApp: true, channels: [] },
+      { kind: "post.reply", enabled: true, inApp: true, channels: [] },
+      { kind: "space.added", enabled: true, inApp: true, channels: [] },
+      { kind: "post.created", enabled: true, inApp: true, channels: [] },
+    ]);
+    await say(s, alex, "@sam_okafor one more");
+    expect(await told(s, sam)).toHaveLength(2);
+
+    // A Space you cannot see has no level to set, and an agent has no notifications.
+    expect(
+      (await refusal(s.handle(sam, "cloud.notification.settings.update", { actorId: "nowhere", level: "all" }))).code,
+    ).toBe("not_found");
+    expect(
+      (await refusal(s.handle(scout, "cloud.notification.settings.update", { actorId: board, level: "all" }))).code,
+    ).toBe("invalid_input");
+    expect((await read(s, scout)).notifications).toEqual([]);
+  });
+
+  test("only people who can see the Space are told, and being added to one is news", async () => {
+    const groups = localGroups();
+    const { server: s } = await createLocalServer({
+      groups,
+      directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
+    });
+    const { id: plans } = (await s.handle(alex, "cloud.space.create", { name: "Plans" })) as { id: string };
+
+    // Sam has no place in Plans: a tag there names them, and tells them nothing.
+    await say(s, alex, "@sam_okafor should see this one day", { destinationId: plans });
+    expect(await told(s, sam)).toEqual([]);
+
+    await s.handle(alex, "cloud.space.access.set", { spaceId: plans, actorId: "usr_sam", role: "viewer" });
+    expect(await told(s, sam)).toEqual([
+      { kind: "space.added", title: "Alex Rivera added you to Plans", body: "", read: false },
+    ]);
+    expect((await read(s, sam)).notifications[0]!.target).toEqual({ kind: "space", actorId: plans });
+    // A change of role is not news, and now a tag reaches them.
+    await s.handle(alex, "cloud.space.access.set", { spaceId: plans, actorId: "usr_sam", role: "editor" });
+    await say(s, alex, "@sam_okafor now you can", { destinationId: plans });
+    expect((await told(s, sam)).map((n) => n.kind)).toEqual(["post.mention", "space.added"]);
+
+    // Taken out, they no longer see what happened there.
+    await s.handle(alex, "cloud.space.access.set", { spaceId: plans, actorId: "usr_sam", role: null });
+    expect(await told(s, sam)).toEqual([]);
+  });
+
+  test("an agent's answer tells the person who asked, whoever reads first", async () => {
+    const agents = localAgents(() => "Done. @jo_lindqvist has the file.");
+    const groups = localGroups();
+    const { server: s } = await createLocalServer({
+      agents,
+      groups,
+      directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
+    });
+    const { id: lab } = (await s.handle(sam, "cloud.space.create", { name: "Lab" })) as { id: string };
+    await s.handle(sam, "cloud.space.access.set", { spaceId: lab, actorId: "agt_scout", role: "editor" });
+    await s.handle(sam, "cloud.space.access.set", { spaceId: lab, actorId: "usr_jo", role: "viewer" });
+    await say(s, sam, "@scout file the report", { destinationId: lab });
+    // Jo reads first and collects the answer; Sam, who asked, is told of the reply, and Jo of the tag.
+    expect((await told(s, jo)).map((n) => [n.kind, n.title])).toEqual([
+      ["post.mention", "Scout tagged you in Lab"],
+      ["space.added", "Sam Okafor added you to Lab"],
+    ]);
+    expect((await told(s, sam)).map((n) => [n.kind, n.title, n.body])).toEqual([
+      ["post.reply", "Scout replied to your post", "Done. @Jo Lindqvist has the file."],
+    ]);
+  });
+});

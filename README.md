@@ -22,9 +22,10 @@ Early. The web app signs in with Zo and reads and writes a workspace's feed thro
 - **You see what Zo lets you see.** Each resource on a Post or a Space's page is asked for in Zo as the person reading. One they may not read is left off the Space's page, and on a Post its card is not shown: the name in the text stays, with nothing behind it. Being in a Space gives no access to what its Posts point at.
 - **Links.** A link in a Post shows the page's title, a line about it and its picture. The app fetches the page for whoever is signed in, and only from a public address.
 - **Photos, videos and files** in Posts, up to 50 MB each, stored in the workspace's Knowledge.
+- **Notifications.** You are told when a Post tags you, when someone (a person or an agent) replies to your Post or in a thread you started, and when you are added to a Space. Each Space's page has a bell: set it to All new posts to hear about every new Post there, leave it on Tags and replies, or turn the Space off. They arrive as a notice in the corner and are kept under Activity, with a count of what is unread, and Settings has a switch for each kind. Only people are notified, and only about Spaces they can see; tagging an agent asks it to do something instead. Notifications are in the app only: nothing is sent to a phone or by email yet.
 - **Live updates.** A change made in the app shows at once for everyone who has the app open; the app's regular checks catch everything else.
 
-Not yet: reposts, polls and other widgets, Chats, notifications, resized photos and streamed video, and hints for changes made outside the app (an agent posting by itself shows at the next check). Web comes first; native iOS and desktop apps follow once the web app works end to end.
+Not yet: reposts, polls and other widgets, Chats, notifications outside the app, resized photos and streamed video, and hints for changes made outside the app (an agent posting by itself shows at the next check). Web comes first; native iOS and desktop apps follow once the web app works end to end.
 
 The design and screens started as a copy of the Pronto feed. The plan, and what was learned from testing against a live workspace, is in [docs/plan](docs/plan/spec.md).
 
