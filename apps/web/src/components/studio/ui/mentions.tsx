@@ -130,8 +130,13 @@ export function matchingAgents(agents: readonly CloudAskableAgent[], query: stri
       ownerId: "",
       avatarUrl: agent.avatarUrl,
       contactId: agent.contactId,
-      // An agent with no place where the Post is going can be found, and is not asked there.
-      detail: agent.spaceRole === null ? "Not in this Space" : agentOwnerLine(agent),
+      // Only an Editor of the Space the Post is going to is asked. The rest can be found, and say why not.
+      detail:
+        agent.spaceRole === null
+          ? "Not in this Space"
+          : agent.spaceRole === "viewer"
+            ? "Viewer only"
+            : agentOwnerLine(agent),
     }));
 }
 

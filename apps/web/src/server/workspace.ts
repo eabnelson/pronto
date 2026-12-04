@@ -2,7 +2,7 @@ import "server-only";
 import type { ActionEnvelope, Caller, Server } from "@zo-feed/server";
 import { seenAgents } from "./agents";
 import { changes, publish } from "./live";
-import { resourceAction } from "./resources";
+import { resourceAction, seeResources } from "./resources";
 import type { Session } from "./session";
 import { zoInvoke } from "./zo";
 
@@ -85,6 +85,16 @@ export async function act(session: Session | null, workspaceId: string, request:
   if (!LOCAL && !session) return forward(request);
   const handled = await resourceAction(LOCAL ? null : session!.accessToken, workspaceId, request, forward);
   const reply = handled ?? (await forward(request));
+  // What a Post or a Space shows of a Zo resource is what Zo lets this person see of it. The
+  // picker's own list of resources is already Zo's answer to them.
+  const picking = handled !== null && /^(cloud|studio)\.reference\.search$/u.test(String(request.actionId));
+  if (!picking)
+    await seeResources(
+      LOCAL ? null : session!.accessToken,
+      LOCAL ? LOCAL_SESSION.person.id : session!.person.id,
+      workspaceId,
+      reply,
+    );
   // Everyone with this workspace open hears that it changed, and reads again.
   if (reply.status === 200 && changes(request.actionId)) publish(workspaceId);
   if (!handled && request.actionId === "artifact.upload.prepare") return throughThisApp(reply, workspaceId);

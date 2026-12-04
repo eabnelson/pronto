@@ -553,6 +553,54 @@ describe("Zo resources", () => {
     ).toEqual(grants);
     expect((await space(sam, closed.id))?.resources).toEqual([]);
   });
+
+  test("a Space lists every resource its Posts point at, for as long as they do", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
+      s.handle(caller, action, input) as Promise<T>;
+    const { id } = await ask<{ id: string }>(sam, "cloud.space.create", { name: "Launch" });
+    const kept = async (caller: Caller) =>
+      (await ask<FeedState>(caller, "cloud.state.read", { mode: "latest" })).actors.find((actor) => actor.id === id)
+        ?.resources;
+    // Any kind of resource, a task as much as a website, and what Zo said it is for.
+    const task = { id: "tsk_copy", label: "#12 Write the launch copy", resourceType: "task" as const, href: null };
+    const first = await ask<{ id: string }>(sam, "cloud.post.create", {
+      text: "The site is up",
+      destinationId: id,
+      references: [{ kind: "resource", ...site, description: "The public page for the spring launch." }],
+    });
+    const second = await ask<{ id: string }>(jo, "cloud.post.create", {
+      text: "Copy is next",
+      parentId: first.id,
+      references: [{ kind: "resource", ...task }],
+    });
+    // Nobody takes one of these out of the Space: it is there because a Post points at it.
+    expect(await kept(sam)).toEqual([
+      {
+        ...site,
+        addedBy: "usr_sam",
+        canRemove: false,
+        fromPosts: true,
+        description: "The public page for the spring launch.",
+      },
+      { ...task, addedBy: "usr_jo", canRemove: false, fromPosts: true },
+    ]);
+    expect((await ask<CloudPost>(jo, "cloud.post.read", { postId: first.id })).references).toEqual([
+      { kind: "resource", ...site, available: true, description: "The public page for the spring launch." },
+    ]);
+    // One that is also added to the Space is listed once, as added.
+    await ask(sam, "cloud.space.resource.add", { actorId: id, resource: task });
+    expect((await kept(sam))?.map((resource) => [resource.id, resource.fromPosts ?? false])).toEqual([
+      ["tsk_copy", false],
+      ["res_site", true],
+    ]);
+    await ask(sam, "cloud.space.resource.remove", { actorId: id, resourceId: task.id });
+    // A Post that goes takes what only it pointed at.
+    await ask(jo, "cloud.post.delete", { postId: second.id });
+    expect((await kept(sam))?.map((resource) => resource.id)).toEqual(["res_site"]);
+    await ask(sam, "cloud.post.delete", { postId: first.id });
+    expect(await kept(sam)).toEqual([]);
+  });
 });
 
 describe("Topics and tags", () => {
@@ -793,7 +841,7 @@ describe("agents", () => {
     ]);
   });
 
-  test("an agent is asked only where it is a Viewer or an Editor of the Space", async () => {
+  test("an agent is asked only where it is an Editor of the Space", async () => {
     const agents = localAgents(() => "Here.");
     const groups = localGroups();
     const { server: s } = await createLocalServer({
@@ -823,8 +871,7 @@ describe("agents", () => {
         agentId: "agt_scout",
         name: "Scout",
         state: "failed",
-        reason:
-          "Scout isn't in this Space, so it wasn't asked. Add it to the Space as a Viewer or an Editor, then tag it again.",
+        reason: "Scout isn't in this Space, so it wasn't asked. Add it to the Space as an Editor, then tag it again.",
       },
     ]);
 
@@ -834,18 +881,31 @@ describe("agents", () => {
     await s.handle(sam, "cloud.space.access.set", { spaceId: id, actorId: "agt_scout", role: "viewer" });
     expect((await offered(sam)).roles).toEqual({ agt_ledger: null, agt_scout: "viewer" });
 
-    // Now a tag reaches it. A Viewer reads the Space and its answer is posted; it posts nothing by itself.
-    const asked = await say(s, sam, "@scout and now?", { destinationId: id });
-    expect(agents.sent.map((sent) => sent.agentId)).toEqual(["agt_scout"]);
-    expect(agents.sent[0]!.text).toContain("You are a Viewer of this Space");
-    expect(agents.sent[0]!.text).not.toContain("cloud.post.create");
-    const thread = (await read(s, sam)).posts;
-    expect(thread.find((p) => p.parentId === asked.id)).toMatchObject({ text: "Here.", author: { id: "agt_scout" } });
-    expect(thread.find((p) => p.id === asked.id)!.agentReplies).toBeUndefined();
-    expect(((await s.handle(scout, "cloud.state.read", { scopeId: id })) as FeedState).posts.length).toBe(3);
+    // A Viewer reads the Space but cannot reply in it, so a tag still asks it nothing, and the Post says so.
+    const viewed = await say(s, sam, "@scout and now?", { destinationId: id });
+    expect(agents.sent).toEqual([]);
+    expect((await read(s, sam)).posts.find((p) => p.id === viewed.id)!.agentReplies).toEqual([
+      {
+        agentId: "agt_scout",
+        name: "Scout",
+        state: "failed",
+        reason: "Scout is a Viewer of this Space, and only Editors can reply. Make it an Editor, then tag it again.",
+      },
+    ]);
+    expect(((await s.handle(scout, "cloud.state.read", { scopeId: id })) as FeedState).posts.length).toBe(2);
     expect((await refusal(s.handle(scout, "cloud.post.create", { text: "Me again", destinationId: id }))).message).toBe(
       "Choose a Space you can post to.",
     );
+
+    // Made an Editor, it is asked, and its answer is posted as its reply.
+    await s.handle(sam, "cloud.space.access.set", { spaceId: id, actorId: "agt_scout", role: "editor" });
+    expect((await offered(sam)).roles).toEqual({ agt_ledger: null, agt_scout: "editor" });
+    const asked = await say(s, sam, "@scout how about now?", { destinationId: id });
+    expect(agents.sent.map((sent) => sent.agentId)).toEqual(["agt_scout"]);
+    expect(agents.sent[0]!.text).toContain("You are an Editor of this Space");
+    const thread = (await read(s, sam)).posts;
+    expect(thread.find((p) => p.parentId === asked.id)).toMatchObject({ text: "Here.", author: { id: "agt_scout" } });
+    expect(thread.find((p) => p.id === asked.id)!.agentReplies).toBeUndefined();
   });
 
   test("a tagged agent is told what the Post and its Space hold", async () => {

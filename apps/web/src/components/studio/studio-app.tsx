@@ -68,7 +68,7 @@ import {
   studioMessageSearchResults,
 } from "@zo-feed/contracts";
 import { useStudioFilter } from "./use-studio-filter";
-import { groupFeedPosts, ZO_SPACE_RESOURCE_TYPES, type CloudTopic, type CloudWorkspaceTag } from "@zo-feed/contracts";
+import { groupFeedPosts, type CloudTopic, type CloudWorkspaceTag } from "@zo-feed/contracts";
 import { Icon } from "./icons";
 import { ArtifactViewer, type AppAccess } from "./artifact-viewer";
 import { MediaViewer, isVisualMedia } from "./ui/media-viewer";
@@ -539,8 +539,9 @@ export function StudioApp({
     () => loadAgentOffer && (() => loadAgentOffer().then((offer) => offer?.agents ?? null)),
     [loadAgentOffer],
   );
-  // An agent acts only in a Space it is a Viewer or an Editor of. One tagged where it has no place
-  // is named under the text before posting, with a way to give it one for whoever can.
+  // An agent is asked only in a Space it is an Editor of, since only Editors can reply. One tagged
+  // where it is a Viewer, or has no place, is named under the text before posting, with a way to
+  // make it an Editor for whoever can.
   const [agentOffer, setAgentOffer] = useState<(AgentOffer & { destinationId: string }) | null>(null);
   const tagsAgent = !draft?.editing && (draft?.tags ?? []).some((tag) => tag.kind === "agent");
   useEffect(() => {
@@ -556,11 +557,16 @@ export function StudioApp({
   const agentSpace = state.actors.find((actor) => actor.id === agentDestination);
   const offered =
     tagsAgent && agentSpace && agentOffer && agentOffer.destinationId === agentDestination ? agentOffer.agents : [];
-  const outsideAgents = (draft?.tags ?? []).filter(
-    (tag) => tag.kind === "agent" && offered.some((agent) => agent.id === tag.id && agent.spaceRole === null),
-  );
+  const unaskedAgents = (draft?.tags ?? []).flatMap((tag) => {
+    const agent = tag.kind === "agent" ? offered.find((one) => one.id === tag.id) : undefined;
+    // An agent the server said nothing about is left alone.
+    return agent && (agent.spaceRole === null || agent.spaceRole === "viewer")
+      ? [{ id: tag.id, name: tag.name, viewer: agent.spaceRole === "viewer" }]
+      : [];
+  });
   const [placingAgent, setPlacingAgent] = useState(false);
-  const placeAgent = async (agent: { id: string; name: string }, role: "viewer" | "editor") => {
+  const placeAgent = async (agent: { id: string; name: string }) => {
+    const role = "editor" as const;
     if (!agentSpace || placingAgent) return;
     setPlacingAgent(true);
     try {
@@ -570,7 +576,7 @@ export function StudioApp({
           payload: {
             personId: agent.id,
             rootSpaceId: agentSpace.id,
-            role: role === "editor" ? "collaborator" : "viewer",
+            role: "collaborator",
           },
         },
         undefined,
@@ -584,7 +590,7 @@ export function StudioApp({
           },
       );
       setAgentsPlaced((count) => count + 1);
-      setToast(`${agent.name} is now ${role === "editor" ? "an Editor" : "a Viewer"} of ${agentSpace.name}.`);
+      setToast(`${agent.name} is now an Editor of ${agentSpace.name}.`);
     } catch (error) {
       setToast(error instanceof Error ? error.message : `Couldn’t add ${agent.name}. Try again.`);
     } finally {
@@ -2225,7 +2231,7 @@ export function StudioApp({
       onPasteImages={canUpload && !busy ? (files) => void attach(files) : undefined}
       pendingFiles={draftFiles.length + draft.artifactIds.length}
       notice={
-        retagged || unseen || outsideAgents.length ? (
+        retagged || unseen || unaskedAgents.length ? (
           <>
             {[
               retagged,
@@ -2234,33 +2240,22 @@ export function StudioApp({
             ]
               .filter(Boolean)
               .join(" ")}
-            {outsideAgents.map((agent) => (
+            {unaskedAgents.map((agent) => (
               <span key={agent.id} className={s.agentNotice}>
-                {agent.name} isn’t in {agentSpace?.name}, so tagging it here won’t ask it to do anything.{" "}
+                {agent.viewer
+                  ? `${agent.name} is a Viewer of ${agentSpace?.name}, and only Editors can reply, so tagging it here won’t ask it to do anything.`
+                  : `${agent.name} isn’t in ${agentSpace?.name}, so tagging it here won’t ask it to do anything.`}{" "}
                 {agentOffer?.canAdd ? (
-                  <>
-                    Add it as a{" "}
-                    <button
-                      type="button"
-                      className={s.linkButton}
-                      disabled={placingAgent}
-                      onClick={() => void placeAgent(agent, "viewer")}
-                    >
-                      Viewer
-                    </button>{" "}
-                    or an{" "}
-                    <button
-                      type="button"
-                      className={s.linkButton}
-                      disabled={placingAgent}
-                      onClick={() => void placeAgent(agent, "editor")}
-                    >
-                      Editor
-                    </button>
-                    .
-                  </>
+                  <button
+                    type="button"
+                    className={s.linkButton}
+                    disabled={placingAgent}
+                    onClick={() => void placeAgent(agent)}
+                  >
+                    {agent.viewer ? "Make it an Editor" : "Add it as an Editor"}
+                  </button>
                 ) : (
-                  `Whoever manages ${agentSpace?.name} can add it.`
+                  `Whoever manages ${agentSpace?.name} can ${agent.viewer ? "make it an Editor" : "add it as an Editor"}.`
                 )}
               </span>
             ))}
@@ -3394,14 +3389,13 @@ export function StudioApp({
                   onClose={() => setResourceSpace(null)}
                   tabs={[
                     zoResourcesTab({
-                      // A Space keeps the kinds Zo lets its people be given a view of.
-                      search: async (query) =>
-                        (await searchItems(query, "resource")).filter((resource) =>
-                          (ZO_SPACE_RESOURCE_TYPES as readonly string[]).includes(resource.resourceType ?? ""),
-                        ),
-                      chosenIds: (resourceSpace.resources ?? []).map((resource) => resource.id),
+                      search: (query) => searchItems(query, "resource"),
+                      // One that is only here because a Post points at it can still be added to the Space itself.
+                      chosenIds: (resourceSpace.resources ?? [])
+                        .filter((resource) => !resource.fromPosts)
+                        .map((resource) => resource.id),
                       onItem: (resource) => addSpaceResource(resourceSpace, resource),
-                      note: "Kept on this Space’s page. Zo is asked to let this Space’s Viewers and Editors view it.",
+                      note: "Kept on this Space’s page. Where Zo has a way to, it is asked to let this Space’s Viewers and Editors view it.",
                     }),
                   ]}
                 />

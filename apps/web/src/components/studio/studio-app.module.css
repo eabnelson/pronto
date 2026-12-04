@@ -6155,3 +6155,14 @@ button.deviceAgentLink:focus-visible strong {
   background: var(--raised);
   color: var(--muted);
 }
+/* A Zo resource a Post points at: the link card's shape, with the kind of thing it is where a picture would be. */
+.resourceCover {
+  flex: 0 0 72px;
+  display: grid;
+  place-items: center;
+  background: var(--raised);
+  color: var(--muted);
+}
+.resourceCard .linkPreviewBody strong {
+  -webkit-line-clamp: 1;
+}

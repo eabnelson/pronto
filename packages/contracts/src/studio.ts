@@ -259,17 +259,6 @@ export const ZO_RESOURCE_TYPES = [
   "event_subscription",
 ] as const;
 export type ZoResourceType = (typeof ZO_RESOURCE_TYPES)[number];
-/** The kinds a Space can keep: those Zo lets a Space's Viewers and Editors be given a view of. */
-export const ZO_SPACE_RESOURCE_TYPES = [
-  "website",
-  "database",
-  "machine",
-  "function",
-  "workflow",
-  "file",
-  "folder",
-] as const satisfies readonly ZoResourceType[];
-export type ZoSpaceResourceType = (typeof ZO_SPACE_RESOURCE_TYPES)[number];
 const zoResourceFields = {
   /** What Zo calls it. */
   label: z.string().trim().min(1).max(200),
@@ -284,11 +273,6 @@ const zoResourceFields = {
 /** A Zo resource by its Zo id. Its name and address are as the person adding it saw them; Zo decides who can open it. */
 export const zoResourceSchema = z.object({ id, ...zoResourceFields }).strict();
 export type ZoResource = z.infer<typeof zoResourceSchema>;
-/** A Zo resource a Space can keep. */
-export const zoSpaceResourceSchema = zoResourceSchema
-  .extend({ resourceType: z.enum(ZO_SPACE_RESOURCE_TYPES) })
-  .strict();
-export type ZoSpaceResource = z.infer<typeof zoSpaceResourceSchema>;
 export const cloudReferenceSchema = z
   .object({
     kind: z.enum(["profile", "space", "post", "artifact", "resource"]),
@@ -297,6 +281,8 @@ export const cloudReferenceSchema = z
     label: zoResourceFields.label.optional(),
     resourceType: zoResourceFields.resourceType.optional(),
     href: zoResourceFields.href,
+    /** What Zo says the resource is for, as the person adding it saw it. Shown on its preview. */
+    description: z.string().trim().max(500).optional(),
     /**
      * The workspace tags the resource has in Zo: names, or Zo's own `{id, name}`.
      * The Post carries them, so it shows in Topics made of those tags, and never shows them.
@@ -1166,8 +1152,15 @@ export interface PostTagResults {
 /** A Zo resource kept with a Space. */
 export interface CloudSpaceResource extends ZoResource {
   addedBy: string;
-  /** The viewer may take it out of the Space. */
+  /** The viewer may take it out of the Space. Never true for one that is here because a Post points at it. */
   canRemove: boolean;
+  /** Here because a Post in the Space points at it, not because someone added it to the Space. */
+  fromPosts?: boolean;
+  description?: string;
+  /** Set by the app when Zo does not let the viewer see it: it is then left off the page. */
+  available?: boolean;
+  /** A line about it as it is now in Zo, such as a task's status. */
+  detail?: string;
 }
 export interface CloudAudience {
   viewers: number;
@@ -1449,6 +1442,8 @@ export interface CloudResolvedReference extends Omit<CloudReference, "kind"> {
   label: string;
   handle?: string;
   available: boolean;
+  /** On a Zo resource: a line about it as it is now, such as a task's status or a file's size. */
+  detail?: string;
   /** Badge details so a result looks like the thing it points at. */
   avatarUrl?: string | null;
   emoji?: string | null;
@@ -1960,8 +1955,9 @@ export interface CloudAskableAgent {
   /** Its owner has a Mac connected for it; otherwise work waits for one. */
   connected: boolean;
   /**
-   * Its place in the Space the Post is going to. Null means it has none, so
-   * tagging it there asks it nothing. Absent when the server did not say.
+   * Its place in the Space the Post is going to. Only an Editor is asked when
+   * it is tagged: a Viewer cannot reply, and null means it has no place there.
+   * Absent when the server did not say.
    */
   spaceRole?: "viewer" | "editor" | null;
 }

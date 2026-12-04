@@ -15,7 +15,7 @@ import {
   type CloudTopic,
   type PostBody,
   type ZoResource,
-  zoSpaceResourceSchema,
+  zoResourceSchema,
 } from "@zo-feed/contracts";
 import type { AgentRunner } from "./agents";
 import { z } from "zod";
@@ -78,6 +78,18 @@ type SpaceResourceRow = {
   href: string | null;
   added_by: string;
   grants: ResourceGrant[];
+  description?: string | null;
+  /** Here because a Post in the Space points at it. */
+  posted?: boolean;
+};
+/** A resource a Space's Post points at, as the newest such Post has it. */
+type ReferencedRow = {
+  id: string;
+  resourceType?: string;
+  label?: string;
+  href?: string | null;
+  description?: string;
+  by: string;
 };
 type PostRow = {
   id: string;
@@ -112,6 +124,8 @@ type StoredRef = {
   label?: string;
   resourceType?: ZoResource["resourceType"];
   href?: string | null;
+  /** On a resource: what Zo said it is for when it was added. */
+  description?: string;
   /** On a tag: the word after the `@` or the `#`, lowercased. */
   handle?: string;
   actorKind?: CloudActor["kind"];
@@ -227,8 +241,46 @@ const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'editors_group_id', editors_group_id, 'archived', archived, 'created_by', created_by,
   'resources', (select coalesce(json_agg(json_build_object('id', r.resource_id, 'type', r.type, 'label', r.label,
      'href', r.href, 'added_by', r.added_by, 'grants', r.grants) order by r.added_at, r.resource_id), '[]')
-     from space_resource r where r.space_id = space.id)
+     from space_resource r where r.space_id = space.id),
+  'referenced', (select coalesce(json_agg(found.ref), '[]') from (
+     select distinct on (ref->>'id') ref || jsonb_build_object('by', p.author_id) as ref
+     from post p, jsonb_array_elements(p.refs) ref
+     where p.space_id = space.id and p.refs @> '[{"kind": "resource"}]' and ref->>'kind' = 'resource'
+     order by ref->>'id', p.created_at desc
+     limit 300) found)
 ) order by home desc, lower(name)), '[]')::text as data from space`;
+
+/**
+ * A Space's resources: the ones someone added to it, then every other one a
+ * Post in it points at. Pointing at something in a Post is what puts it on the
+ * Space's page; it is there for as long as such a Post is.
+ */
+const withReferenced = (space: SpaceRow & { referenced?: ReferencedRow[] }): SpaceRow => {
+  const { referenced = [], ...row } = space;
+  const kept = new Set(row.resources.map((resource) => resource.id));
+  return {
+    ...row,
+    resources: [
+      ...row.resources,
+      ...referenced.flatMap((ref): SpaceResourceRow[] =>
+        kept.has(ref.id) || !ref.label || !ref.resourceType
+          ? []
+          : [
+              {
+                id: ref.id,
+                type: ref.resourceType as ZoResource["resourceType"],
+                label: ref.label,
+                href: ref.href ?? null,
+                added_by: ref.by,
+                grants: [],
+                description: ref.description ?? null,
+                posted: true,
+              },
+            ],
+      ),
+    ],
+  };
+};
 
 const EVERY_GROUPS_SQL = `select coalesce(json_object_agg(role, group_id), '{}')::text as data from workspace_role`;
 const NO_SPACE = "You haven't been added to a Space you can post in yet.";
@@ -280,9 +332,10 @@ export function createServer(deps: {
   /** The Spaces, and the two groups for every Space: both change rarely and are read together. */
   const readSpaces = () => {
     if (!spaceCache || Date.now() - spaceCache.at > SPACE_TTL_MS) {
-      const rows = db
-        .run([{ sql: SPACES_SQL }, { sql: EVERY_GROUPS_SQL }])
-        .then((data) => data as [SpaceRow[], EveryGroups]);
+      const rows = db.run([{ sql: SPACES_SQL }, { sql: EVERY_GROUPS_SQL }]).then((data) => {
+        const [spaces, groups] = data as [(SpaceRow & { referenced?: ReferencedRow[] })[], EveryGroups];
+        return [spaces.map(withReferenced), groups] as [SpaceRow[], EveryGroups];
+      });
       spaceCache = { at: Date.now(), rows };
       rows.catch(() => {
         if (spaceCache?.rows === rows) spaceCache = null;
@@ -431,7 +484,9 @@ export function createServer(deps: {
           label: resource.label,
           href: resource.href,
           addedBy: resource.added_by,
-          canRemove: manages(space) || resource.added_by === caller.id,
+          canRemove: !resource.posted && (manages(space) || resource.added_by === caller.id),
+          ...(resource.posted ? { fromPosts: true } : {}),
+          ...(resource.description ? { description: resource.description } : {}),
         })),
         audience: audienceOf(space),
       });
@@ -536,7 +591,9 @@ export function createServer(deps: {
   /** Why an agent that was tagged did not answer, as a person reads it. */
   function whyNoReply(name: string, reason: string | null | undefined): string {
     if (reason === "not_in_space")
-      return `${name} isn't in this Space, so it wasn't asked. Add it to the Space as a Viewer or an Editor, then tag it again.`;
+      return `${name} isn't in this Space, so it wasn't asked. Add it to the Space as an Editor, then tag it again.`;
+    if (reason === "viewer_only")
+      return `${name} is a Viewer of this Space, and only Editors can reply. Make it an Editor, then tag it again.`;
     if (reason === "not_sent")
       return `Zo Feed couldn't reach ${name}. It may have been removed, or the server may not be allowed to message it.`;
     if (reason === "timed_out") return `${name} didn't answer within ${TURN_DEADLINE_SECONDS / 60} minutes.`;
@@ -565,6 +622,7 @@ export function createServer(deps: {
             resourceType: ref.resourceType,
             href: ref.href ?? null,
             available: true,
+            ...(ref.description ? { description: ref.description } : {}),
           },
         ];
       if (ref.kind !== "profile" && ref.kind !== "space") return [];
@@ -875,15 +933,17 @@ export function createServer(deps: {
       // A reply to an agent's Post is for that agent, tagged or not.
       if (created.parent_author && ctx.actors.get(created.parent_author)?.kind === "agent")
         asked.add(created.parent_author);
-      // An agent acts only where it has a place. A Viewer or an Editor of the Space is asked; one
-      // with no place there is left alone, and the Post keeps why for whoever tagged it.
-      const placed = (agentId: string) => ctx.roleOf(created.space_id, agentId) !== null;
+      // Only an Editor can post in a Space, an agent like anyone else. An agent that is an Editor
+      // there is asked; a Viewer or one with no place is left alone, and the Post keeps why for
+      // whoever tagged it.
+      const editor = (agentId: string) => ctx.roleOf(created.space_id, agentId) === "editor";
       const named = new Set(tagged.map((tag) => tag.id));
       await Promise.all([
-        askAgents(ctx, created, [...asked].filter(placed).slice(0, 3)),
-        notAsked(ctx, created, [...asked].filter((agentId) => !placed(agentId) && named.has(agentId)).slice(0, 3)),
+        askAgents(ctx, created, [...asked].filter(editor).slice(0, 3)),
+        notAsked(ctx, created, [...asked].filter((agentId) => !editor(agentId) && named.has(agentId)).slice(0, 3)),
       ]);
     }
+    if (created && refs.some((ref) => ref.kind === "resource")) forgetSpaces();
     return { id: post.id };
   }
 
@@ -927,6 +987,7 @@ export function createServer(deps: {
       label?: string | undefined;
       resourceType?: ZoResource["resourceType"] | undefined;
       href?: string | null | undefined;
+      description?: string | undefined;
       tags?: readonly (string | { id: string; name: string })[] | undefined;
     }[],
   ): Promise<StoredRef[]> {
@@ -951,6 +1012,7 @@ export function createServer(deps: {
           label: ref.label,
           resourceType: ref.resourceType,
           href: ref.href ?? null,
+          ...(ref.description ? { description: ref.description } : {}),
           ...(tags.size ? { tags: [...tags.values()] } : {}),
         },
       ];
@@ -1001,14 +1063,7 @@ export function createServer(deps: {
    * Someone tags an agent because they want something done, so the message
    * reads as a piece of work and not as a notification.
    */
-  function agentMessage(
-    ctx: Context,
-    lines: ThreadLine[],
-    space: SpaceRow,
-    rootId: string,
-    agentId: string,
-    first: boolean,
-  ) {
+  function agentMessage(ctx: Context, lines: ThreadLine[], space: SpaceRow, rootId: string, first: boolean) {
     const said = lines.map((line) => threadLine(ctx, line)).join("\n\n");
     if (!first)
       return [
@@ -1024,7 +1079,6 @@ export function createServer(deps: {
         .slice(0, 40)
         .join(", ");
     const fn = config.functionId ? `function id ${config.functionId}, ` : "";
-    const editor = ctx.roleOf(space.id, agentId) === "editor";
     return [
       `${ctx.me.name} tagged you in Zo Feed, this workspace's feed of Posts.`,
       "",
@@ -1044,29 +1098,21 @@ export function createServer(deps: {
       "",
       "Finding what else you need:",
       "- A Zo resource above is named by its Zo id. Open it with your own Zo tools. If Zo refuses, say what you could not open instead of guessing.",
-      `- The feed is the Zo Function "Zo Feed server" (${fn}contract version 1). Invoke it with {"action": "<name>", "input": {...}}. ${
-        editor
-          ? "You are an Editor of this Space: you can read it and post in it."
-          : "You are a Viewer of this Space: you can read it, and your reply to this message is posted for you."
-      }`,
+      `- The feed is the Zo Function "Zo Feed server" (${fn}contract version 1). Invoke it with {"action": "<name>", "input": {...}}. You are an Editor of this Space: you can read it and post in it.`,
       `    {"action": "cloud.state.read", "input": {"scopeId": "${space.id}", "limit": 30}} gives the Space's other Posts.`,
       `    {"action": "cloud.post.thread.read", "input": {"postId": "${rootId}"}} gives this whole thread.`,
       '    {"action": "cloud.artifact.read", "input": {"artifactId": "<artifact id>", "address": true}} gives a link to a file\'s bytes.',
       '    {"action": "cloud.reference.search", "input": {"query": "<words>"}} finds Posts, Spaces and people.',
-      ...(editor
-        ? [
-            '    {"action": "cloud.post.create", "input": {"text": "...", "destinationId": "<space id>"}} makes a Post of its own, for work that is more than a reply.',
-          ]
-        : []),
+      '    {"action": "cloud.post.create", "input": {"text": "...", "destinationId": "<space id>"}} makes a Post of its own, for work that is more than a reply.',
       '    {"action": "guide"} lists every action with an example.',
     ].join("\n");
   }
 
   /**
    * The agents the caller meets, each with its place in the Space a Post is
-   * going to. Only an agent that is a Viewer or an Editor there is asked when
-   * it is tagged; the rest are listed so the app can say so, and `canAdd`
-   * says whether the caller could give them a place.
+   * going to. Only an agent that is an Editor there is asked when it is
+   * tagged; the rest are listed so the app can say so, and `canAdd` says
+   * whether the caller could make them Editors.
    */
   function askableAgents(ctx: Context, raw: unknown) {
     const destinationId = (raw as { destinationId?: unknown } | null)?.destinationId;
@@ -1086,15 +1132,22 @@ export function createServer(deps: {
     };
   }
 
-  /** Records, on the Post, each tagged agent that was not asked because it has no place in the Space. */
-  async function notAsked(ctx: Context, post: { id: string; root_id: string }, agentIds: string[]) {
+  /** Records, on the Post, each tagged agent that was not asked: it is a Viewer of the Space, or has no place in it. */
+  async function notAsked(ctx: Context, post: { id: string; root_id: string; space_id: string }, agentIds: string[]) {
     if (!agentIds.length) return;
     await db.run(
       agentIds.map((agentId) => ({
         sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, status, reason, settled_at)
-              values ($1, $2, $3, $4, $5, 'failed', 'not_in_space', now())
+              values ($1, $2, $3, $4, $5, 'failed', $6, now())
               on conflict (post_id, agent_id) do nothing`,
-        params: [`trn_${crypto.randomUUID()}`, post.id, post.root_id, agentId, ctx.caller.id],
+        params: [
+          `trn_${crypto.randomUUID()}`,
+          post.id,
+          post.root_id,
+          agentId,
+          ctx.caller.id,
+          ctx.roleOf(post.space_id, agentId) === "viewer" ? "viewer_only" : "not_in_space",
+        ],
       })),
     );
   }
@@ -1143,7 +1196,6 @@ export function createServer(deps: {
           lines.length ? lines : thread.lines.filter((line) => line.id === post.id),
           space,
           post.root_id,
-          agentId,
           !last,
         );
         let sent: { sessionId: string; messageId: string } | null = null;
@@ -1349,7 +1401,7 @@ export function createServer(deps: {
         },
         "person.list": { does: "The workspace's people.", input: {} },
         "cloud.agent.list": {
-          does: "The agents you meet, each with `spaceRole`: its place in the Space `destinationId` names, or null. Tagging one with `@handle` in a Space where it is a Viewer or an Editor sends it the thread, and its answer is posted as a reply. An agent with no place there is not asked. `canAdd` says whether you can give one a place in that Space, with `cloud.space.access.set`.",
+          does: "The agents you meet, each with `spaceRole`: its place in the Space `destinationId` names, or null. Tagging one with `@handle` in a Space where it is an Editor sends it the thread, and its answer is posted as a reply. A Viewer cannot reply, so it is not asked, and neither is an agent with no place there. `canAdd` says whether you can make one an Editor of that Space, with `cloud.space.access.set`.",
           input: { destinationId: "<space id>" },
         },
         "cloud.tag.list": {
@@ -1383,7 +1435,7 @@ export function createServer(deps: {
       },
       notes: [
         "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
-        "Someone posting in a Space where you are a Viewer or an Editor can tag you there. Being tagged is a request to do something: the message you get carries the thread, the Space and what they hold, and your answer is posted as a reply. Where you have no place, a tag does not reach you. A Post you make yourself asks no other agent to answer.",
+        "Someone posting in a Space where you are an Editor can tag you there. Being tagged is a request to do something: the message you get carries the thread, the Space and what they hold, and your answer is posted as a reply. Where you are a Viewer, or have no place, a tag does not reach you. A Post you make yourself asks no other agent to answer.",
         "A refusal comes back as {ok: false, result: {code, message}}; the message says what to change.",
       ],
     };
@@ -1474,6 +1526,8 @@ export function createServer(deps: {
       },
     ])) as [{ id: string } | null];
     if (!deleted) throw actionNotFound("That Post is unavailable, or it isn't yours to delete.");
+    // What the Post pointed at may leave its Space's page with it.
+    forgetSpaces();
     await sweepFiles();
     return deleted;
   }
@@ -1494,6 +1548,7 @@ export function createServer(deps: {
       },
     ])) as [{ id: string } | null];
     if (!moved) throw actionNotFound("That Post is unavailable, or it isn't yours to move.");
+    forgetSpaces();
     return moved;
   }
 
@@ -1886,7 +1941,7 @@ export function createServer(deps: {
     const payload = resourcePayload(raw);
     const space = editableSpace(ctx, payload.actorId);
     if (!ctx.writable.includes(space.id)) throw actionRefused("Only people who can post in this Space can add to it.");
-    const parsed = zoSpaceResourceSchema.safeParse(payload.resource);
+    const parsed = zoResourceSchema.safeParse(payload.resource);
     if (!parsed.success) throw actionRefused("That isn't something Zo Feed can add to a Space.");
     const resource = parsed.data;
     await db.run([

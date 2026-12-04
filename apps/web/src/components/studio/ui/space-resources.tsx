@@ -28,7 +28,8 @@ const host = (href: string | null | undefined) => {
 
 /**
  * A Space's Zo resources as rows: its Websites, or its files. Each opens
- * where it lives in Zo, for whoever Zo lets in.
+ * where it lives in Zo, for whoever Zo lets in. One that is here because a
+ * Post points at it has no Remove: it goes when the Post does.
  */
 export function SpaceResourceList({
   resources,
@@ -56,7 +57,7 @@ export function SpaceResourceList({
               </span>
               <span>
                 <strong>{resource.label}</strong>
-                <small>{[kind.label, host(resource.href)].filter(Boolean).join(" · ")}</small>
+                <small>{[kind.label, host(resource.href), resource.detail].filter(Boolean).join(" · ")}</small>
               </span>
             </button>
             {resource.canRemove && (
@@ -96,7 +97,12 @@ export function SpaceResourceChips({
         const kind = zoResourceKind(resource.resourceType);
         return (
           <span key={resource.id} className={s.chip}>
-            <button type="button" className={s.chipMain} onClick={() => onOpen(resource)}>
+            <button
+              type="button"
+              className={s.chipMain}
+              title={[resource.detail, resource.description].filter(Boolean).join(". ") || undefined}
+              onClick={() => onOpen(resource)}
+            >
               <Icon name={kind.icon} size={14} /> {resource.label}
               <span className={s.muted}> · {kind.label}</span>
             </button>

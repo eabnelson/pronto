@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import type { CloudResolvedReference, ZoResource, ZoResourceType, ZoSpaceResourceType } from "@zo-feed/contracts";
+import type { CloudResolvedReference, ZoResource, ZoResourceType } from "@zo-feed/contracts";
 import type { ActionReply, ActionRequest } from "./workspace";
 import { ZoError, zoInvoke } from "./zo";
 
@@ -323,9 +323,11 @@ export function sampleResources(query: string): CloudResolvedReference[] {
 
 /**
  * What "view" means for each type, as Zo's built-in policies. A Website's
- * people can also visit it; a file's can read it.
+ * people can also visit it; a file's can read it. A type with no entry is
+ * kept by a Space without Zo being asked: its people see it if Zo already
+ * lets them.
  */
-const VIEW_POLICIES: Record<ZoSpaceResourceType, string[]> = {
+const VIEW_POLICIES: Partial<Record<ZoResourceType, string[]>> = {
   website: ["policy_zo_websites_view", "policy_zo_website_routes_access"],
   database: ["policy_zo_databases_view"],
   machine: ["policy_zo_machines_view"],
@@ -345,7 +347,8 @@ export type ResourceGrant = { id: string; scopeType: string; scopeId: string };
 async function grantView(
   accessToken: string,
   workspaceId: string,
-  resource: ZoResource & { resourceType: ZoSpaceResourceType },
+  resource: ZoResource,
+  policies: readonly string[],
   groups: readonly string[],
 ): Promise<{ grants: ResourceGrant[]; refused: string | null }> {
   const grants: ResourceGrant[] = [];
@@ -355,7 +358,7 @@ async function grantView(
       const made = await zoInvoke<{ id: string }>(accessToken, workspaceId, "zo.grant.create", {
         assignee: { type: "group", id: group },
         scope: { type: resource.resourceType, id: resource.id },
-        policy_ids: VIEW_POLICIES[resource.resourceType],
+        policy_ids: policies,
       });
       grants.push({ id: made.id, scopeType: resource.resourceType, scopeId: resource.id });
     } catch (error) {
@@ -383,6 +386,270 @@ async function revokeGrants(accessToken: string, workspaceId: string, grants: re
       }
     }),
   );
+}
+
+/** How Zo is asked for one resource, by its kind. Zo answers only someone it lets read that resource. */
+const READ: Record<
+  ZoResourceType,
+  (workspaceId: string, id: string) => { action: string; input: unknown; query?: unknown }
+> = {
+  website: (_workspace, id) => ({ action: "zo.website.get", input: { website_id: id } }),
+  database: (_workspace, id) => ({ action: "zo.database.get", input: { database_id: id } }),
+  machine: (_workspace, id) => ({ action: "zo.machine.get", input: { machine_id: id } }),
+  function: (_workspace, id) => ({ action: "zo.function.get", input: { function_id: id } }),
+  workflow: (_workspace, id) => ({ action: "zo.workflow.get", input: { workflow_id: id } }),
+  schedule: (_workspace, id) => ({ action: "zo.schedule.get", input: { schedule_id: id } }),
+  connection: (_workspace, id) => ({ action: "zo.connection.get", input: { connection_id: id } }),
+  machine_image: (_workspace, id) => ({ action: "zo.machine_image.get", input: { machine_image_id: id } }),
+  event: (_workspace, id) => ({ action: "zo.event.get", input: { event_id: id } }),
+  event_subscription: (_workspace, id) => ({ action: "zo.subscription.get", input: { subscription_id: id } }),
+  task: (workspace, id) => ({ action: "zo.task.get", input: { workspace_id: workspace, task: id } }),
+  file: (_workspace, id) => ({ action: "zo.file.get_metadata", input: { file_id: id } }),
+  folder: (_workspace, id) => ({ action: "zo.kb.list", input: { folder_id: id }, query: { limit: 100 } }),
+};
+const isResourceType = (type: string): type is ZoResourceType => Object.hasOwn(READ, type);
+
+/**
+ * A resource as the signed-in person finds it in Zo right now. `hidden` is
+ * Zo's own no: the person may not read it, or it is gone. `unknown` is a Zo
+ * that did not answer, which says nothing about what they may read.
+ */
+type Seen =
+  { state: "seen"; description?: string; detail?: string; href?: string } | { state: "hidden" } | { state: "unknown" };
+
+const text = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "");
+/** A state as Zo stores it, such as `in_progress`, said as words. */
+const spoken = (value: unknown) => {
+  const words = text(value).replace(/_/gu, " ");
+  return words ? words[0]!.toUpperCase() + words.slice(1) : "";
+};
+const size = (bytes: unknown) =>
+  typeof bytes !== "number" || !(bytes >= 0)
+    ? ""
+    : bytes < 1024
+      ? `${bytes} B`
+      : bytes < 1024 ** 2
+        ? `${Math.round(bytes / 1024)} KB`
+        : bytes < 1024 ** 3
+          ? `${(bytes / 1024 ** 2).toFixed(1)} MB`
+          : `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/** The few facts worth a line under a resource's name, from what Zo answered about it. */
+function seenFrom(type: ZoResourceType, result: unknown): Seen {
+  const zo = record(result);
+  let facts: string[] = [];
+  let description = text(zo.description);
+  let href: string | undefined;
+  if (type === "website") {
+    const host = text(zo.custom_hostname) || text(zo.generated_hostname);
+    if (host) href = `https://${host}/`;
+    facts = [zo.access === "public" ? "Open to anyone with the link" : zo.access ? "Sign-in required" : ""];
+  } else if (type === "database") {
+    const postgres = record(zo.postgres).major_version;
+    facts = [
+      spoken(zo.state),
+      typeof postgres === "number" ? `Postgres ${postgres}` : spoken(zo.engine),
+      size(record(zo.storage).used_bytes),
+    ];
+  } else if (type === "machine") {
+    const shape = record(zo.properties);
+    facts = [
+      spoken(zo.state),
+      typeof shape.vcpus === "number" ? `${shape.vcpus} vCPU` : "",
+      typeof shape.memory_mib === "number" ? `${Math.round((shape.memory_mib / 1024) * 10) / 10} GB memory` : "",
+    ];
+  } else if (type === "task") {
+    const assignee = text(record(zo.assignee).display_name);
+    facts = [
+      spoken(zo.status),
+      zo.is_blocked === true ? "Blocked" : "",
+      assignee ? `Assigned to ${assignee}` : "Unassigned",
+    ];
+    description = text(zo.body);
+  } else if (type === "file") {
+    const version = record(zo.current_version);
+    const kind =
+      text(zo.media_type ?? version.media_type)
+        .split("/")
+        .pop() ?? "";
+    facts = [kind && kind.length <= 10 ? kind.toUpperCase() : "", size(zo.byte_length ?? version.byte_length)];
+  } else if (type === "folder") {
+    const entries = Array.isArray(zo.entries) ? zo.entries.length : null;
+    const more = typeof zo.next_cursor === "string";
+    facts = [
+      entries === null
+        ? ""
+        : entries === 0
+          ? "Empty"
+          : `${entries}${more ? "+" : ""} ${entries === 1 ? "item" : "items"}`,
+    ];
+  } else {
+    facts = [spoken(zo.state ?? zo.status), zo.enabled === false ? "Off" : ""];
+  }
+  const detail = facts.filter(Boolean).join(" · ");
+  return {
+    state: "seen",
+    ...(description ? { description: description.slice(0, 300) } : {}),
+    ...(detail ? { detail: detail.slice(0, 120) } : {}),
+    ...(href ? { href } : {}),
+  };
+}
+
+const SEEN_FRESH_MS = 60_000;
+const SEEN_KEPT_MS = 10 * 60_000;
+const SEEN_WAIT_MS = 6_000;
+const SEEN_HELD = 4_000;
+const seenByPerson = new Map<string, { at: number; value: Promise<Seen> }>();
+
+/** One resource, asked for as the person. Never throws: Zo's no is `hidden`, no answer is `unknown`. */
+async function readSeen(accessToken: string, workspaceId: string, type: ZoResourceType, id: string): Promise<Seen> {
+  const { action, input, query } = READ[type](workspaceId, id);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      zoInvoke<unknown>(accessToken, workspaceId, action, input, query),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("timeout")), SEEN_WAIT_MS);
+      }),
+    ]);
+    return seenFrom(type, result);
+  } catch (error) {
+    // Refused, not found, or not an id Zo knows: this person does not get to see it.
+    if (error instanceof ZoError && [400, 403, 404, 410, 422].includes(error.status)) return { state: "hidden" };
+    return { state: "unknown" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A resource as one person sees it, remembered for a minute. After that the
+ * last answer is still given while Zo is asked again behind it, so a feed is
+ * never held up by resources it has shown before.
+ */
+function see(accessToken: string, personId: string, workspaceId: string, type: ZoResourceType, id: string) {
+  const key = `${workspaceId}:${personId}:${type}:${id}`;
+  const now = Date.now();
+  const held = seenByPerson.get(key);
+  if (held && now - held.at < SEEN_FRESH_MS) return held.value;
+  const asked = readSeen(accessToken, workspaceId, type, id);
+  if (held && now - held.at < SEEN_KEPT_MS) {
+    held.at = now;
+    void asked.then((answer) => {
+      if (answer.state !== "unknown") seenByPerson.set(key, { at: Date.now(), value: Promise.resolve(answer) });
+    });
+    return held.value;
+  }
+  if (seenByPerson.size >= SEEN_HELD)
+    for (const old of [...seenByPerson.keys()].slice(0, 500)) seenByPerson.delete(old);
+  const entry = { at: now, value: asked };
+  seenByPerson.set(key, entry);
+  // What Zo did not answer is asked again next time.
+  void asked.then((answer) => {
+    if (answer.state === "unknown" && seenByPerson.get(key) === entry) seenByPerson.delete(key);
+  });
+  return asked;
+}
+
+/** What the sample resources say about themselves in local mode. */
+const SAMPLE_SEEN: Record<string, Seen> = {
+  res_launch_site: {
+    state: "seen",
+    description: "The public page for the spring launch, with the countdown and the sign-up form.",
+    detail: "Open to anyone with the link",
+  },
+  res_orders: { state: "seen", description: "Every order since January.", detail: "Available · Postgres 18 · 31.3 MB" },
+  res_build_box: { state: "seen", description: "Builds and tests the site.", detail: "Stopped · 2 vCPU · 4 GB memory" },
+  res_weekly_digest: { state: "seen", description: "Sends the week's numbers every Monday." },
+  kb_fil_brand: { state: "seen", detail: "PDF · 2.4 MB" },
+  kb_folder_launch: { state: "seen", detail: "12 items" },
+  tsk_launch_copy: {
+    state: "seen",
+    description: "Headline, three short paragraphs and the sign-up line. Keep it under 120 words.",
+    detail: "In progress · Assigned to Sam Okafor",
+  },
+  res_monday_report: { state: "seen", description: "Runs the weekly digest at 9:00 on Mondays." },
+  res_mail: { state: "seen", detail: "Ready" },
+};
+
+type Shown = Record<string, unknown> & { id: string; resourceType: string };
+/** Every Zo resource in a reply: the ones Posts point at, and the ones Spaces list. */
+function resourcesIn(
+  value: unknown,
+  found: { item: Shown; among: unknown[] | null }[],
+  among: unknown[] | null,
+  depth = 0,
+) {
+  if (!value || typeof value !== "object" || depth > 14) return;
+  if (Array.isArray(value)) {
+    for (const item of value) resourcesIn(item, found, value, depth + 1);
+    return;
+  }
+  const one = value as Record<string, unknown>;
+  if (
+    typeof one.id === "string" &&
+    typeof one.resourceType === "string" &&
+    (one.kind === "resource" || typeof one.addedBy === "string")
+  ) {
+    found.push({ item: one as Shown, among });
+    return;
+  }
+  for (const child of Object.values(one)) resourcesIn(child, found, null, depth + 1);
+}
+
+/**
+ * Settles every Zo resource in a reply for the person reading it. Each is
+ * asked for in Zo as them, so what they see follows their own permissions:
+ * one they can read gains what Zo says about it now, and one they cannot is
+ * left off a Space's page and marked unavailable on a Post, with its address
+ * and description taken away. A Zo that did not answer leaves only the name.
+ */
+export async function seeResources(
+  accessToken: string | null,
+  personId: string,
+  workspaceId: string,
+  reply: ActionReply,
+): Promise<void> {
+  const body = reply.body as { ok?: boolean; value?: { data?: unknown } } | null;
+  if (reply.status !== 200 || body?.ok !== true || !body.value?.data) return;
+  const found: { item: Shown; among: unknown[] | null }[] = [];
+  resourcesIn(body.value.data, found, null);
+  if (!found.length) return;
+  const wanted = new Map<string, { type: string; id: string }>();
+  for (const { item } of found) wanted.set(`${item.resourceType}:${item.id}`, { type: item.resourceType, id: item.id });
+  const answers = new Map<string, Seen>();
+  const asking = [...wanted].slice(0, 120);
+  for (let start = 0; start < asking.length; start += 12)
+    await Promise.all(
+      asking.slice(start, start + 12).map(async ([key, { type, id }]) => {
+        answers.set(
+          key,
+          !isResourceType(type)
+            ? { state: "hidden" }
+            : accessToken
+              ? await see(accessToken, personId, workspaceId, type, id)
+              : (SAMPLE_SEEN[id] ?? { state: "seen" }),
+        );
+      }),
+    );
+  for (const { item, among } of found) {
+    const answer = answers.get(`${item.resourceType}:${item.id}`) ?? { state: "unknown" };
+    delete item.description;
+    delete item.detail;
+    if (answer.state === "seen") {
+      if (answer.description) item.description = answer.description;
+      if (answer.detail) item.detail = answer.detail;
+      if (answer.href) item.href = answer.href;
+      continue;
+    }
+    item.href = null;
+    if (answer.state === "unknown") continue;
+    // On a Space's page it is simply not listed. On a Post the tag in the text stays, with nothing behind it.
+    if (typeof item.addedBy === "string" && among) among.splice(among.indexOf(item), 1);
+    else item.available = false;
+  }
 }
 
 type Forward = (request: ActionRequest) => Promise<ActionReply>;
@@ -429,10 +696,13 @@ export async function resourceAction(
   if (action === "cloud.space.resource.add") {
     const reply = await forward(request);
     const added = dataOf<{ groups?: string[] }>(reply);
-    const resource = input.resource as (ZoResource & { resourceType: ZoSpaceResourceType }) | undefined;
+    const resource = input.resource as ZoResource | undefined;
     if (!added || !resource || !added.groups?.length) return reply;
+    const policies = VIEW_POLICIES[resource.resourceType];
+    // Nothing in Zo gives a view of this kind alone, so who sees it is left as Zo already has it.
+    if (!policies) return completed(workspaceId, { ...added, groups: [] });
     if (!accessToken) return completed(workspaceId, { ...added, shared: true, refused: null });
-    const { grants, refused } = await grantView(accessToken, workspaceId, resource, added.groups);
+    const { grants, refused } = await grantView(accessToken, workspaceId, resource, policies, added.groups);
     if (grants.length)
       await forward({
         actionId: "cloud.space.resource.granted",

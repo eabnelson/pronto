@@ -166,6 +166,13 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `alter table topic add column tag_names text[] not null default '{}'`,
     ],
   },
+  {
+    name: "0007-space-referenced-resources",
+    statements: [
+      // A Space's page lists every Zo resource its Posts point at, so those Posts are found by Space.
+      `create index post_resource_refs on post (space_id, created_at desc) where refs @> '[{"kind": "resource"}]'`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

@@ -26,7 +26,7 @@ import { CloudImage } from "./cloud-image";
 import { AttachmentGallery } from "./attachments";
 import { age } from "./format";
 import { postPreview } from "./post-preview";
-import { ReferenceChips } from "../reference-chips";
+import { ResourceCards } from "./resource-card";
 import { POST_HASHTAG, POST_TAG } from "../../../shared/post-text";
 import { Icon } from "../icons";
 import s from "../studio-app.module.css";
@@ -369,13 +369,8 @@ export function PostCard({
                   />
                 </>
               )}
-              {/* What the Post points at in Zo: a Website, a database, a file. People and Spaces are in its text. */}
-              {onReference && post.references.some((reference) => reference.kind === "resource") && (
-                <ReferenceChips
-                  refs={post.references.filter((reference) => reference.kind === "resource")}
-                  onOpen={onReference}
-                />
-              )}
+              {/* What the Post points at in Zo, each as a card: a Website, a task, a file. People and Spaces are in its text. */}
+              {onReference && <ResourceCards resources={post.references} onOpen={onReference} />}
               {tagScope?.hint && post.tags?.length ? <p className={s.tagStudioHint}>Tags {tagScope.hint}</p> : null}
               {(onAction || via || post.attribution) && (
                 <div className={s.postActions}>
