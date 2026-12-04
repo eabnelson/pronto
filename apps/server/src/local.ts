@@ -36,7 +36,6 @@ export function localDb(): Db {
 /** A sample workspace of made-up people and agents. */
 export const SAMPLE_WORKSPACE: DirectoryState = {
   workspaceName: "Sample workspace",
-  standing: {},
   people: [
     {
       id: "usr_alex",
@@ -168,17 +167,43 @@ export function localFiles(): LocalFiles {
 
 export const LOCAL_WORKSPACE_ID = "wsp_local";
 
+/** Who the sample workspace's owner has put in every Space, so its feed has more than one voice. */
+export const SAMPLE_EVERYWHERE = { editors: ["usr_sam", "agt_scout"], viewers: ["usr_jo"] };
+
 export async function createLocalServer(
-  options: { directory?: Directory; agents?: AgentRunner; groups?: GroupAdmin; files?: LocalFiles } = {},
+  options: {
+    directory?: Directory;
+    agents?: AgentRunner;
+    groups?: GroupAdmin & { groups?: Record<string, string[]> };
+    files?: LocalFiles;
+    /**
+     * People and agents in every Space from the start, as an owner would put
+     * them. Kept in the groups record, so pass the same one to a `directory`
+     * of your own.
+     */
+    everywhere?: { editors?: string[]; viewers?: string[] };
+    agentsGroupId?: string;
+  } = {},
 ): Promise<{ server: Server; db: Db; files: LocalFiles }> {
   const db = localDb();
   await migrate(db);
   const groups = localGroups();
   const files = options.files ?? localFiles();
+  if (options.everywhere) {
+    const record = options.groups?.groups ?? groups.groups;
+    record.grp_every_editors = [...(options.everywhere.editors ?? [])];
+    record.grp_every_viewers = [...(options.everywhere.viewers ?? [])];
+    await db.run([
+      {
+        sql: `insert into workspace_role (role, group_id)
+              values ('editor', 'grp_every_editors'), ('viewer', 'grp_every_viewers')`,
+      },
+    ]);
+  }
   const server = createServer({
     db,
     directory: options.directory ?? localDirectory(SAMPLE_WORKSPACE, groups.groups),
-    config: { workspaceId: LOCAL_WORKSPACE_ID },
+    config: { workspaceId: LOCAL_WORKSPACE_ID, agentsGroupId: options.agentsGroupId },
     agents: options.agents ?? localAgents(undefined, 4000),
     groups: options.groups ?? groups,
     files,

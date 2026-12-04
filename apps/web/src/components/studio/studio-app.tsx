@@ -142,6 +142,7 @@ import { LoadingPlaceholder } from "./ui/loading-placeholder";
 import { InfiniteScroll } from "./ui/infinite-scroll";
 import { RefreshNotice } from "./ui/refresh-notice";
 import { PeopleDirectory } from "./ui/people-directory";
+import { ActorSpacesDialog } from "./ui/actor-spaces-dialog";
 import { PermissionsDialog } from "./ui/permissions-dialog";
 import { SpaceDirectory } from "./ui/space-directory";
 import { Menu, type MenuItem } from "./ui/menu";
@@ -438,6 +439,8 @@ export function StudioApp({
   const [viewerAccess, setViewerAccess] = useState<({ artifactId: string } & AppAccess) | null>(null);
   const [avatarPending, setAvatarPending] = useState(false);
   const [sharing, setSharing] = useState(false);
+  /** The person or agent whose Spaces are being chosen. */
+  const [placing, setPlacing] = useState<CloudActor | null>(null);
   /** The Space a Zo resource is being added to, while its picker is open. */
   const [resourceSpace, setResourceSpace] = useState<CloudActor | null>(null);
   const [profileEditor, setProfileEditor] = useState(false);
@@ -1187,6 +1190,10 @@ export function StudioApp({
     dispatchComposer({ type: "deviceCopy", opening });
   }
   async function compose(parent?: CloudPost, quote?: CloudPost) {
+    if (!parent && !writableSpaces.length) {
+      setToast("You haven’t been added to a Space you can post in yet.");
+      return;
+    }
     const here = scope ? writableSpaces.find((a) => a.id === scope) : undefined;
     const key = parent ? `reply:${parent.id}` : quote ? `quote:${quote.id}` : `post:${here?.id ?? state.homeId}`;
     setPicker(null);
@@ -1802,6 +1809,12 @@ export function StudioApp({
   }, [view, activeActor.id, activeActor.kind, activeActor.viewerContactId, state.me.id, nav]);
   // A Space someone shared with you is listed here, but its owner keeps control (ADR 0026).
   const ownsActor = !activeActor.shared && state.isOwner;
+  /** A Space is changed and shared by a workspace owner or whoever made it. Home has no maker. */
+  const managesActor =
+    activeActor.kind === "space" && (ownsActor || (!activeActor.home && activeActor.ownerId === state.me.id));
+  /** Whether you have a Space to put someone in: any Space for an owner, else one you made. */
+  const managesSpaces =
+    state.isOwner || state.actors.some((a) => a.kind === "space" && !a.home && a.ownerId === state.me.id);
   /**
    * Keeps a Zo resource with a Space. For a Space with its own people, the app's server
    * also asks Zo, as you, to let them view it, and the notice says whether Zo agreed.
@@ -2759,26 +2772,22 @@ export function StudioApp({
                       {view === "profile" && scopeAvailable && (
                         <>
                           <ProfileHeader
-                            onAudience={
-                              activeActor.kind === "space" &&
-                              activeActor.id !== state.homeId &&
-                              (ownsActor || activeActor.ownerId === state.me.id)
-                                ? () => setSharing(true)
-                                : undefined
-                            }
+                            onAudience={managesActor ? () => setSharing(true) : undefined}
                             actor={activeActor}
                             actions={
                               <>
                                 {/* A person or agent's profile is theirs in Zo; a Space is edited by whoever made it, or an owner. */}
-                                {activeActor.kind === "space" && (ownsActor || activeActor.ownerId === state.me.id) && (
+                                {managesActor && (
                                   <>
                                     <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>
-                                    {/* Home is everyone's; every other Space has its own Viewers and Editors. */}
-                                    {activeActor.id !== state.homeId && (
-                                      <Button onClick={() => setSharing(true)}>Share</Button>
-                                    )}
+                                    <Button onClick={() => setSharing(true)}>Share</Button>
                                   </>
                                 )}
+                                {/* The other way round: choose the Spaces one person or agent is in. */}
+                                {(activeActor.kind === "person" || activeActor.kind === "agent") &&
+                                  activeActor.id !== state.me.id &&
+                                  managesSpaces &&
+                                  !client.demo && <Button onClick={() => setPlacing(activeActor)}>Spaces</Button>}
                                 {/* Anyone who can post in a Space can keep Zo resources with it. */}
                                 {activeActor.kind === "space" && activeActor.canPost && (
                                   <Button onClick={() => setResourceSpace(activeActor)}>Add from Zo</Button>
@@ -2893,14 +2902,18 @@ export function StudioApp({
                                       ? "Photos and videos posted here show up in this tab."
                                       : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
                                         ? "Zo Feed doesn’t show these yet."
-                                        : "Share a thought, a question or an update with your workspace."
+                                        : writableSpaces.length
+                                          ? "Share a thought, a question or an update with your workspace."
+                                          : "You haven’t been added to a Space yet. A workspace owner, or whoever made a Space, can add you as a Viewer or an Editor."
                               }
                             >
-                              {view !== "liked" && !(view === "profile" && profileTab !== "posts") && (
-                                <button className={`${s.button} ${s.primary}`} onClick={() => compose()}>
-                                  Create a post
-                                </button>
-                              )}
+                              {view !== "liked" &&
+                                !(view === "profile" && profileTab !== "posts") &&
+                                writableSpaces.length > 0 && (
+                                  <button className={`${s.button} ${s.primary}`} onClick={() => compose()}>
+                                    Create a post
+                                  </button>
+                                )}
                             </Empty>
                           ),
                         )}
@@ -3250,8 +3263,9 @@ export function StudioApp({
               {spaceEditor && (
                 <SpaceEditorDialog
                   space={spaceEditor}
-                  homeId={state.homeId}
-                  isOwner={state.isOwner}
+                  isOwner={
+                    state.isOwner || (spaceEditor !== "new" && !spaceEditor.home && spaceEditor.ownerId === state.me.id)
+                  }
                   busy={studioActions.busy("space")}
                   avatarPending={avatarPending}
                   onPending={setAvatarPending}
@@ -3279,17 +3293,26 @@ export function StudioApp({
                       search: (query) => searchItems(query, "resource"),
                       chosenIds: (resourceSpace.resources ?? []).map((resource) => resource.id),
                       onItem: (resource) => addSpaceResource(resourceSpace, resource),
-                      note: resourceSpace.open
-                        ? "Kept on this Space’s page. People open one only if Zo already lets them."
-                        : "Kept on this Space’s page. Zo is asked to let this Space’s Viewers and Editors view it.",
+                      note: "Kept on this Space’s page. Zo is asked to let this Space’s Viewers and Editors view it.",
                     }),
                   ]}
+                />
+              )}
+              {placing && (
+                <ActorSpacesDialog
+                  actor={placing}
+                  spaces={state.actors.filter((a) => a.kind === "space")}
+                  actions={actions}
+                  refresh={refresh}
+                  onClose={() => setPlacing(null)}
                 />
               )}
               {sharing && (
                 <PermissionsDialog
                   actor={activeActor}
-                  isOwner={ownsActor || activeActor.ownerId === state.me.id}
+                  isOwner={
+                    activeActor.kind === "space" ? managesActor : ownsActor || activeActor.ownerId === state.me.id
+                  }
                   actions={actions}
                   loadPeople={loadSpaceAccess}
                   refresh={refresh}

@@ -57,11 +57,11 @@ const globals = globalThis as { zoFeedLocal?: Promise<LocalServer> };
 /** The sample workspace's server, kept for the life of this process. */
 export function local(): Promise<LocalServer> {
   globals.zoFeedLocal ??= (async () => {
-    const [{ createLocalServer, LOCAL_WORKSPACE_ID }, { answer }] = await Promise.all([
+    const [{ createLocalServer, LOCAL_WORKSPACE_ID, SAMPLE_EVERYWHERE }, { answer }] = await Promise.all([
       import("@zo-feed/server/local"),
       import("@zo-feed/server"),
     ]);
-    const { server, files } = await createLocalServer();
+    const { server, files } = await createLocalServer({ everywhere: SAMPLE_EVERYWHERE });
     return { server, answer, workspaceId: LOCAL_WORKSPACE_ID, files };
   })();
   return globals.zoFeedLocal;

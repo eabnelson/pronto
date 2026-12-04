@@ -35,13 +35,19 @@ export type Caller = {
   agents?: ReadonlySet<string>;
 };
 
-export type ServerConfig = { workspaceId: string };
+export type ServerConfig = {
+  workspaceId: string;
+  /** The Zo group whose members may call this server. An agent given a place in a Space is added to it. */
+  agentsGroupId?: string | undefined;
+};
 
 export type Topic = CloudTopic;
 /** The feed state the screens read, with the workspace's Topics alongside. */
 export type FeedState = CloudState & { topics: Topic[] };
 
 type Role = "editor" | "viewer";
+/** The two Zo groups whose members are in every Space, once someone has been given that. */
+type EveryGroups = { editor?: string; viewer?: string };
 type SpaceRow = {
   id: string;
   name: string;
@@ -188,6 +194,9 @@ const SPACES_SQL = `select coalesce(json_agg(json_build_object(
      from space_resource r where r.space_id = space.id)
 ) order by home desc, lower(name)), '[]')::text as data from space`;
 
+const EVERY_GROUPS_SQL = `select coalesce(json_object_agg(role, group_id), '{}')::text as data from workspace_role`;
+const NO_SPACE = "You haven't been added to a Space you can post in yet.";
+
 export function createServer(deps: {
   db: Db;
   directory: Directory;
@@ -197,11 +206,14 @@ export function createServer(deps: {
   files?: FileStore;
 }) {
   const { db, directory, config, agents, groups, files } = deps;
-  let spaceCache: { at: number; rows: Promise<SpaceRow[]> } | null = null;
+  let spaceCache: { at: number; rows: Promise<[SpaceRow[], EveryGroups]> } | null = null;
 
+  /** The Spaces, and the two groups for every Space: both change rarely and are read together. */
   const readSpaces = () => {
     if (!spaceCache || Date.now() - spaceCache.at > SPACE_TTL_MS) {
-      const rows = db.run([{ sql: SPACES_SQL }]).then(([data]) => data as SpaceRow[]);
+      const rows = db
+        .run([{ sql: SPACES_SQL }, { sql: EVERY_GROUPS_SQL }])
+        .then((data) => data as [SpaceRow[], EveryGroups]);
       spaceCache = { at: Date.now(), rows };
       rows.catch(() => {
         if (spaceCache?.rows === rows) spaceCache = null;
@@ -213,7 +225,7 @@ export function createServer(deps: {
     spaceCache = null;
   };
 
-  /** Everyone in the workspace can use Home, so it exists before the first read. */
+  /** A workspace starts with one Space, Home, so its owners have somewhere to post from the first read. */
   async function ensureHome(createdBy: string) {
     await db.run([
       {
@@ -236,6 +248,14 @@ export function createServer(deps: {
     members: Map<string, { editors: Set<string>; viewers: Set<string> }>;
     /** What a person or agent is in a Space the caller can see: the same rule for both. */
     roleOf(spaceId: string, actorId: string): Role | null;
+    /** The workspace's owners: Editors of every Space. */
+    owners: Set<string>;
+    /** Who was made a Viewer or an Editor of every Space. */
+    everywhere: { editors: Set<string>; viewers: Set<string> };
+    /** Whether the caller may change a Space and who is in it: an owner, or whoever made it. */
+    manages(space: SpaceRow): boolean;
+    /** Where the caller's Post goes when it names no Space: Home when they post there, else their first Space. */
+    defaultSpaceId: string | null;
     actors: Map<string, CloudActor>;
     byHandle: Map<string, CloudActor>;
     /** Agents the caller cannot see in Zo. Only their name is shown, on what they wrote where the caller can read. */
@@ -258,25 +278,31 @@ export function createServer(deps: {
             ? "You're not a member of this workspace."
             : "This agent isn't part of this workspace's feed yet.",
       });
-    let spaces = await readSpaces();
+    let [spaces, everyGroups] = await readSpaces();
     if (!spaces.some((space) => space.home)) {
       await ensureHome(caller.id);
-      spaces = await readSpaces();
+      [spaces, everyGroups] = await readSpaces();
     }
     const isOwner = person?.owner === true;
     const owners = new Set(dir.people.filter((p) => p.owner).map((p) => p.id));
+    const [everyEditors, everyViewers] = await Promise.all([
+      everyGroups.editor ? directory.groupMembers(everyGroups.editor) : new Set<string>(),
+      everyGroups.viewer ? directory.groupMembers(everyGroups.viewer) : new Set<string>(),
+    ]);
+    const everywhere = { editors: everyEditors, viewers: everyViewers };
     /**
      * What someone is in a Space. Every Space has Editors and Viewers: its
-     * two lists, whoever made it, and everyone whose role in the workspace
-     * makes them one in every Space. Home is the one Space that has everybody.
-     * A person and an agent are placed by the same rule.
+     * two lists, whoever made it, the workspace's owners, and whoever was made
+     * one in every Space. A person and an agent are placed by the same rule.
+     * Home is a Space like any other, except that nobody is its maker.
      */
     const roleIn = (space: SpaceRow, held: { editors: Set<string>; viewers: Set<string> }, id: string): Role | null =>
-      space.home || owners.has(id) || dir.standing[id] === "editor" || held.editors.has(id) || space.created_by === id
+      owners.has(id) || everywhere.editors.has(id) || held.editors.has(id) || (!space.home && space.created_by === id)
         ? "editor"
-        : held.viewers.has(id) || dir.standing[id] === "viewer"
+        : held.viewers.has(id) || everywhere.viewers.has(id)
           ? "viewer"
           : null;
+    const manages = (space: SpaceRow) => isOwner || (!space.home && space.created_by === caller.id);
     const roles = new Map<string, Role>();
     const members: Context["members"] = new Map();
     await Promise.all(
@@ -317,8 +343,8 @@ export function createServer(deps: {
         handle: space.handle,
         bio: space.description,
         visibility: "private",
-        // Only Home is everyone's; the screens read this to say so.
-        open: space.home,
+        // The workspace's first Space: it is the one that cannot be deleted.
+        ...(space.home ? { home: true } : {}),
         spaceId: space.id,
         ownerId: space.created_by,
         avatarUrl: space.avatar,
@@ -334,10 +360,9 @@ export function createServer(deps: {
           label: resource.label,
           href: resource.href,
           addedBy: resource.added_by,
-          canRemove: isOwner || space.created_by === caller.id || resource.added_by === caller.id,
+          canRemove: manages(space) || resource.added_by === caller.id,
         })),
-        // Home has the whole workspace; every other Space shows how many it has.
-        ...(space.home ? {} : { audience: audienceOf(space) }),
+        audience: audienceOf(space),
       });
     }
     for (const p of [...dir.people].sort((a, b) => a.id.localeCompare(b.id)))
@@ -372,6 +397,10 @@ export function createServer(deps: {
       roles,
       members,
       roleOf,
+      owners,
+      everywhere,
+      manages,
+      defaultSpaceId: writable[0] ?? null,
       actors,
       byHandle,
       unseen,
@@ -544,8 +573,9 @@ export function createServer(deps: {
       isOwner: ctx.isOwner,
       me: ctx.me,
       agent: null,
-      homeId: ctx.home.id,
-      inboxId: ctx.home.id,
+      // Where this reader's Posts go by default: Home for whoever posts there.
+      homeId: ctx.defaultSpaceId ?? ctx.home.id,
+      inboxId: ctx.defaultSpaceId ?? ctx.home.id,
       actors: [...ctx.actors.values()],
       agents: [...ctx.actors.values()].filter((actor) => actor.kind === "agent"),
       notifications: [],
@@ -659,7 +689,8 @@ export function createServer(deps: {
     const input = cloudActionSchemas["cloud.post.create"].parse({ clientId: crypto.randomUUID(), ...raw });
     if (input.quotedPostId) throw unavailable("Reposting");
     const { text, body, tags, fileIds } = content(input);
-    const destination = input.parentId ? null : (input.destinationId ?? ctx.home.id);
+    const destination = input.parentId ? null : (input.destinationId ?? ctx.defaultSpaceId);
+    if (!input.parentId && !destination) throw actionRefused(NO_SPACE);
     if (destination && !ctx.writable.includes(destination)) throw actionRefused("Choose a Space you can post to.");
     if (fileIds.length) {
       // A retry of a Post that was made finds its files already on it, so it is answered before they are checked.
@@ -1001,32 +1032,114 @@ export function createServer(deps: {
       },
     ]);
 
-  /** What an agent reads first: what the feed is, where it can post, and each action with an example. */
+  /**
+   * What an agent reads first: what the feed is, where it stands, and every
+   * action with an example. An agent can do whatever a person in its place
+   * can: the same Viewer and Editor rule decides for both.
+   */
   function guide(ctx: Context) {
     return {
       about:
-        'Zo Feed is this workspace\'s feed. A Space is a collection of Posts; people and agents post, reply and like. Every action is one invocation of this Function with {"action": "<name>", "input": {…}}.',
-      you: { id: ctx.me.id, name: ctx.me.name, handle: ctx.me.handle },
+        'Zo Feed is this workspace\'s feed. A Space is a collection of Posts with Viewers, who read and like, and Editors, who also post and reply. People and agents hold the same two roles. Every action is one invocation of this Function with {"action": "<name>", "input": {…}}.',
+      you: {
+        id: ctx.me.id,
+        name: ctx.me.name,
+        handle: ctx.me.handle,
+        everySpace: givenEverywhere(ctx, ctx.me.id)?.role ?? null,
+      },
       spaces: [...ctx.actors.values()]
         .filter((actor) => actor.kind === "space" && !actor.archived)
-        .map((space) => ({ id: space.id, name: space.name, handle: space.handle, canPost: space.canPost === true })),
+        .map((space) => ({
+          id: space.id,
+          name: space.name,
+          handle: space.handle,
+          role: ctx.roles.get(space.id) ?? null,
+          canPost: space.canPost === true,
+          // Whoever made a Space, or a workspace owner, changes it and who is in it.
+          canManage: ctx.spaces.some((row) => row.id === space.id && ctx.manages(row)),
+        })),
+      defaultSpaceId: ctx.defaultSpaceId,
       actions: {
         "cloud.state.read": {
-          does: "The newest Posts you can see. `scopeId` narrows to one Space or one author; `topic` to a Topic by name.",
+          does: "The newest Posts you can see. `scopeId` narrows to one Space or one author; `topic` to a Topic by its id; `before` takes the last answer's `nextCursor`. The answer also lists the Spaces, people, agents and Topics.",
           input: { limit: 20 },
         },
         "cloud.post.thread.read": { does: "One Post with its whole thread.", input: { postId: "<post id>" } },
         "cloud.post.create": {
-          does: "Makes a Post in a Space (Home when `destinationId` is left out), or a reply when `parentId` is set. `#word` tags it and `@handle` mentions a person, agent or Space.",
+          does: "Makes a Post in a Space (`defaultSpaceId` when `destinationId` is left out), or a reply when `parentId` is set. `#word` tags it and `@handle` mentions a person, agent or Space. `artifactIds` attaches uploaded files.",
           input: { text: "Shipped the new onboarding flow #launch", destinationId: "<space id>" },
         },
+        "cloud.post.update": {
+          does: "Changes your own Post. `revision` is the one you last read.",
+          input: { postId: "<post id>", revision: 1, text: "Shipped the onboarding flow #launch" },
+        },
+        "cloud.post.move": {
+          does: "Moves your own Post to another Space you post in.",
+          input: { postId: "<post id>", destinationId: "<space id>" },
+        },
+        "cloud.post.delete": { does: "Deletes your own Post and its replies.", input: { postId: "<post id>" } },
         "cloud.post.react": {
           does: "Likes a Post, or takes the like back.",
           input: { postId: "<post id>", kind: "like", active: true },
         },
+        "cloud.post.likes.read": { does: "Who liked a Post.", input: { postId: "<post id>" } },
         "cloud.reference.search": {
           does: "Finds Spaces, people, agents and Posts by words.",
           input: { query: "onboarding" },
+        },
+        "cloud.space.create": {
+          does: "Makes a Space. You are its maker: an Editor who can change it and share it.",
+          input: { name: "Launch", description: "Everything for the spring launch." },
+        },
+        "cloud.space.update": {
+          does: "Changes a Space you manage. `archived: true` puts it away without deleting it.",
+          input: { actorId: "<space id>", name: "Launch", description: "Spring launch." },
+        },
+        "cloud.space.delete": {
+          does: "Deletes a Space you manage, with its Posts. Home cannot be deleted.",
+          input: { actorId: "<space id>" },
+        },
+        "cloud.space.access.read": {
+          does: "Who is in a Space: every person and agent in the workspace, and a row for each one that is a Viewer or an Editor of it.",
+          input: { actorId: "<space id>" },
+        },
+        "cloud.space.access.set": {
+          does: "Makes a person or agent a Viewer or an Editor of a Space you manage; `role: null` takes them out.",
+          input: { spaceId: "<space id>", actorId: "<person or agent id>", role: "editor" },
+        },
+        "cloud.access.read": {
+          does: "What one person or agent is in each Space you can see, and whether they are in every Space.",
+          input: { actorId: "<person or agent id>" },
+        },
+        "cloud.access.everywhere.set": {
+          does: "Makes a person or agent a Viewer or an Editor of every Space, now and later; `role: null` takes that back. Workspace owners only.",
+          input: { actorId: "<person or agent id>", role: "viewer" },
+        },
+        "person.list": { does: "The workspace's people.", input: {} },
+        "cloud.agent.list": {
+          does: "The workspace's agents; with `destinationId`, the ones that can answer in that Space.",
+          input: { destinationId: "<space id>" },
+        },
+        "cloud.topic.tags": { does: "Every tag used in the workspace, the most used first.", input: {} },
+        "cloud.topic.save": {
+          does: "Makes a Topic, a feed of the Posts carrying any of its tags; with `topicId`, changes one.",
+          input: { name: "Launch", tags: ["launch", "onboarding"] },
+        },
+        "cloud.topic.delete": { does: "Deletes a Topic. Its Posts stay.", input: { topicId: "<topic id>" } },
+        "cloud.space.resource.add": {
+          does: "Keeps a Zo resource (a Website, file, database, machine, Function or Workflow) on a Space's page. The answer lists `groups`: grant each one view of the resource in Zo yourself, then report those grants with `cloud.space.resource.granted` ({actorId, resourceId, grants: [{id, scopeType, scopeId}]}).",
+          input: {
+            actorId: "<space id>",
+            resource: { id: "<resource id>", resourceType: "website", label: "Launch site", href: "https://…" },
+          },
+        },
+        "cloud.space.resource.remove": {
+          does: "Takes a resource off a Space's page. The answer lists the Zo grants made for it, for you to revoke.",
+          input: { actorId: "<space id>", resourceId: "<resource id>" },
+        },
+        "artifact.upload.prepare": {
+          does: 'Reserves room for a file, up to 50 MB, headed for a Post in a Space you post in. PUT the bytes to the `uploadUrl` in the answer with the `requiredHeaders`, then call `artifact.upload.complete` ({resourceId, payload: {uploadIntentId, name, kind: "uploaded_file"}}) and pass its `artifactId` in `artifactIds` on `cloud.post.create`.',
+          input: { resourceId: "<space id>", payload: { size: 48213, mimeType: "image/png" } },
         },
         "cloud.artifact.read": {
           does: "One file a Post carries (a Post lists them under `artifacts`): its name and type, and with `address` a link its bytes can be downloaded from for five minutes.",
@@ -1035,6 +1148,7 @@ export function createServer(deps: {
       },
       notes: [
         "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
+        "You are asked to answer only where you are an Editor. A Post you make yourself asks no other agent to answer.",
         "A refusal comes back as {ok: false, result: {code, message}}; the message says what to change.",
       ],
     };
@@ -1407,7 +1521,6 @@ export function createServer(deps: {
   }
 
   async function createSpace(ctx: Context, raw: Record<string, unknown>) {
-    if (ctx.caller.kind !== "person") throw actionRefused("Only a person can create a Space.");
     const input = cloudActionSchemas["cloud.space.create"].parse(raw);
     const name = input.name.trim() || "New space";
     const handle = await uniqueSpaceHandle(ctx, slug(input.handle?.replace(/^@/, "") ?? name, "space"));
@@ -1436,8 +1549,8 @@ export function createServer(deps: {
       throw error;
     }
     forgetSpaces();
-    // The Space already has its maker and everyone the workspace gives it; its two groups come next,
-    // for whoever it is shared with. Without them it still works, and they are made on the first share.
+    // The Space already has its maker, the owners and whoever is in every Space; its two groups come
+    // next, for whoever it is shared with. Without them it still works, and they are made on the first share.
     if (groups)
       await ensureGroups({ id, name, editors_group_id: null, viewers_group_id: null }).catch((error) =>
         console.error("space groups not made", error instanceof Error ? error.message : error),
@@ -1475,8 +1588,12 @@ export function createServer(deps: {
   function requireSpace(ctx: Context, actorId: string) {
     const space = ctx.spaces.find((candidate) => candidate.id === actorId);
     if (!space || !ctx.roles.has(space.id)) throw actionNotFound("That Space is unavailable.");
-    if (!ctx.isOwner && space.created_by !== ctx.caller.id)
-      throw actionRefused("Only the person who made this Space, or a workspace owner, can change it.");
+    if (!ctx.manages(space))
+      throw actionRefused(
+        space.home
+          ? "Only a workspace owner can change Home."
+          : "Only whoever made this Space, or a workspace owner, can change it.",
+      );
     return space;
   }
 
@@ -1520,8 +1637,8 @@ export function createServer(deps: {
 
   /**
    * Keeps a Zo resource with a Space, so it shows on the Space's page. Anyone
-   * who can post there can add one. The answer names the Space's two groups
-   * when it has them: the app then asks Zo, as the person, to let those groups
+   * who can post there can add one. The answer names the groups the Space's
+   * people are in: the caller then asks Zo, as itself, to let those groups
    * view the resource, and reports the grants back with `granted`.
    */
   async function addSpaceResource(ctx: Context, raw: Record<string, unknown>) {
@@ -1540,9 +1657,14 @@ export function createServer(deps: {
       },
     ]);
     forgetSpaces();
-    // Home is everyone's; sharing a resource with the whole workspace is done in Zo, on purpose.
-    const held = space.home ? null : await ensureGroups(space).catch(() => null);
-    return { spaceId: space.id, resourceId: resource.id, groups: held ? [held.viewers, held.editors] : [] };
+    const held = await ensureGroups(space).catch(() => null);
+    // Whoever is in every Space is in this one, so their two groups are let in too.
+    const [, every] = await readSpaces();
+    return {
+      spaceId: space.id,
+      resourceId: resource.id,
+      groups: [held?.viewers, held?.editors, every.viewer, every.editor].filter((id): id is string => !!id),
+    };
   }
 
   /** Records the Zo grants the app made for a resource just added, so removing it can take them back. */
@@ -1569,7 +1691,7 @@ export function createServer(deps: {
   }
 
   const mayRemoveResource = (ctx: Context, space: SpaceRow, resource: SpaceResourceRow) =>
-    ctx.isOwner || space.created_by === ctx.caller.id || resource.added_by === ctx.caller.id;
+    ctx.manages(space) || resource.added_by === ctx.caller.id;
 
   /** Takes a resource out of a Space. The answer carries the Zo grants made for it, for the app to take back. */
   async function removeSpaceResource(ctx: Context, raw: Record<string, unknown>) {
@@ -1604,10 +1726,20 @@ export function createServer(deps: {
     return { spaceId: space.id, grants };
   }
 
+  /** What the workspace itself makes someone in every Space, and why. */
+  const givenEverywhere = (ctx: Context, id: string): { role: Role; from: "owner" | "everywhere" } | null =>
+    ctx.owners.has(id)
+      ? { role: "editor", from: "owner" }
+      : ctx.everywhere.editors.has(id)
+        ? { role: "editor", from: "everywhere" }
+        : ctx.everywhere.viewers.has(id)
+          ? { role: "viewer", from: "everywhere" }
+          : null;
+
   /**
    * One row per person or agent a Space has, in the shape the screens' sharing
-   * list reads. Someone there because of their role in the workspace is marked
-   * as inherited from it: that is changed in Zo, not here.
+   * list reads. Someone there as a workspace owner, or because they are in
+   * every Space, is marked as inherited from that: it is not changed per Space.
    */
   function relationships(ctx: Context, only?: string) {
     return ctx.spaces
@@ -1624,19 +1756,16 @@ export function createServer(deps: {
           membership: "current" as const,
           inheritedFrom,
         });
-        const owners = new Set(ctx.dir.people.filter((person) => person.owner).map((person) => person.id));
-        const given = (id: string): Role | null =>
-          owners.has(id) || ctx.dir.standing[id] === "editor" ? "editor" : (ctx.dir.standing[id] ?? null);
         const listed = (id: string): Role | null =>
           held.editors.has(id) ? "editor" : held.viewers.has(id) ? "viewer" : null;
         return [...ctx.actors.values()]
-          .filter((actor) => actor.kind !== "space" && actor.id !== space.created_by)
+          .filter((actor) => actor.kind !== "space" && (space.home || actor.id !== space.created_by))
           .flatMap((actor) => {
-            const auto = given(actor.id);
+            const auto = givenEverywhere(ctx, actor.id);
             const own = listed(actor.id);
-            // The workspace's word stands unless the Space's own list gives more.
-            if (auto && (auto === "editor" || own !== "editor"))
-              return [row(actor.id, auto === "editor" ? "collaborator" : "viewer", ["workspace"])];
+            // What the workspace gives stands unless the Space's own list gives more.
+            if (auto && (auto.role === "editor" || own !== "editor"))
+              return [row(actor.id, auto.role === "editor" ? "collaborator" : "viewer", [auto.from])];
             return own ? [row(actor.id, own === "editor" ? "collaborator" : "viewer")] : [];
           });
       });
@@ -1655,31 +1784,22 @@ export function createServer(deps: {
     };
   }
 
-  /**
-   * Makes someone a Viewer or an Editor of a Space, or neither, by moving
-   * them between its two Zo groups. They are added before they are taken
-   * out, so a change of role never leaves them without the Space.
-   */
-  async function setAccess(ctx: Context, raw: Record<string, unknown>, revoke: boolean) {
-    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
-    const space = requireSpace(ctx, String(payload.rootSpaceId ?? ""));
-    if (space.home) throw actionRefused("Home has everyone in the workspace.");
-    const actor = ctx.actors.get(String(payload.personId ?? ""));
+  const personOrAgent = (ctx: Context, id: unknown) => {
+    const actor = ctx.actors.get(String(id ?? ""));
     if (!actor || (actor.kind !== "person" && actor.kind !== "agent"))
       throw actionNotFound("That person or agent isn't in this workspace.");
-    if (actor.id === space.created_by) throw actionRefused(`${actor.name} made this Space and always has edit access.`);
-    const want: Role | null = revoke
-      ? null
-      : payload.role === "collaborator" || payload.role === "editor"
-        ? "editor"
-        : payload.role === "viewer"
-          ? "viewer"
-          : null;
-    if (!revoke && !want) throw actionRefused("Choose Viewer or Editor.");
-    const done = { personId: actor.id, spaceId: space.id, role: want };
-    if (!want && !space.editors_group_id && !space.viewers_group_id) return done;
+    return actor;
+  };
+  const wantedRole = (role: unknown): Role | null =>
+    role === "collaborator" || role === "editor" ? "editor" : role === "viewer" ? "viewer" : null;
+
+  /**
+   * Puts someone in the editors group, the viewers group or neither. They are
+   * added before they are taken out, so a change of role never leaves them
+   * without what they had.
+   */
+  async function place(ids: { editors: string; viewers: string }, actor: CloudActor, want: Role | null) {
     if (!groups) throw unavailable("Sharing a Space with chosen people");
-    const ids = await ensureGroups(space);
     const member: GroupMember = { type: actor.kind === "person" ? "user" : "agent", id: actor.id };
     // Zo is asked afresh: the list may have been changed there since it was last read.
     directory.forgetGroup(ids.editors);
@@ -1697,13 +1817,125 @@ export function createServer(deps: {
       directory.forgetGroup(ids.editors);
       directory.forgetGroup(ids.viewers);
     }
+    if (want) await letCall(actor);
+  }
+
+  /**
+   * An agent given a place in the feed is also let call this server, when the
+   * install names the group for that, so it can read and post by itself. It
+   * keeps that when it later leaves a Space: with no Space it sees nothing.
+   */
+  async function letCall(actor: CloudActor) {
+    const groupId = config.agentsGroupId;
+    if (actor.kind !== "agent" || !groups || !groupId) return;
+    try {
+      if ((await directory.groupMembers(groupId)).has(actor.id)) return;
+      await groups.add(groupId, { type: "agent", id: actor.id });
+      directory.forgetGroup(groupId);
+    } catch (error) {
+      console.error("agent not let call the server", error instanceof Error ? error.message : error);
+    }
+  }
+
+  /** Makes someone a Viewer or an Editor of a Space, or neither, by moving them between its two Zo groups. */
+  async function setAccess(ctx: Context, raw: Record<string, unknown>, revoke: boolean) {
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const space = requireSpace(ctx, String(payload.rootSpaceId ?? payload.spaceId ?? ""));
+    const actor = personOrAgent(ctx, payload.personId ?? payload.actorId);
+    if (!space.home && actor.id === space.created_by)
+      throw actionRefused(`${actor.name} made this Space and always has edit access.`);
+    if (ctx.owners.has(actor.id)) throw actionRefused(`${actor.name} is a workspace owner and edits every Space.`);
+    const want = revoke ? null : wantedRole(payload.role);
+    if (!revoke && !want) throw actionRefused("Choose Viewer or Editor.");
+    const done = { personId: actor.id, spaceId: space.id, role: want };
+    if (!want && !space.editors_group_id && !space.viewers_group_id) return done;
+    await place(await ensureGroups(space), actor, want);
     return done;
+  }
+
+  /** The two Zo groups whose members are in every Space, made the first time someone is given that. */
+  async function ensureEveryGroups() {
+    const [, held] = await readSpaces();
+    if (held.editor && held.viewer) return { editors: held.editor, viewers: held.viewer };
+    if (!groups) throw unavailable("Adding someone to every Space");
+    const [editors, viewers] = await Promise.all([
+      held.editor ?? groups.create("Zo Feed: editors of every Space"),
+      held.viewer ?? groups.create("Zo Feed: viewers of every Space"),
+    ]);
+    const [, kept] = (await db.run([
+      {
+        sql: `insert into workspace_role (role, group_id) values ('editor', $1), ('viewer', $2)
+              on conflict (role) do nothing`,
+        params: [editors, viewers],
+      },
+      { sql: EVERY_GROUPS_SQL },
+    ])) as [null, Required<EveryGroups>];
+    forgetSpaces();
+    return { editors: kept.editor, viewers: kept.viewer };
+  }
+
+  /**
+   * Makes someone a Viewer or an Editor of every Space, now and later, or
+   * takes that back. Owners decide it: it is the nearest thing to being one.
+   */
+  async function setEverywhere(ctx: Context, raw: Record<string, unknown>) {
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can add someone to every Space.");
+    const actor = personOrAgent(ctx, payload.actorId ?? payload.personId);
+    if (ctx.owners.has(actor.id))
+      throw actionRefused(`${actor.name} is a workspace owner and already edits every Space.`);
+    const want = wantedRole(payload.role);
+    if (payload.role != null && !want) throw actionRefused("Choose Viewer, Editor or neither.");
+    const done = { actorId: actor.id, everywhere: want };
+    const [, held] = await readSpaces();
+    if (!want && !held.editor && !held.viewer) return done;
+    await place(await ensureEveryGroups(), actor, want);
+    return done;
+  }
+
+  /**
+   * What one person or agent is in each Space the caller can see, and whether
+   * they are in every Space: the other way round from a Space's own list, for
+   * placing someone who has just joined the workspace.
+   */
+  function readActorAccess(ctx: Context, raw: Record<string, unknown>) {
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const actor = personOrAgent(ctx, payload.actorId ?? payload.personId);
+    const owner = ctx.owners.has(actor.id);
+    return {
+      actorId: actor.id,
+      owner,
+      everywhere: ctx.everywhere.editors.has(actor.id)
+        ? ("editor" as const)
+        : ctx.everywhere.viewers.has(actor.id)
+          ? ("viewer" as const)
+          : null,
+      mayChangeEverywhere: ctx.isOwner && !owner,
+      spaces: ctx.spaces
+        .filter((space) => ctx.members.has(space.id) && !space.archived)
+        .map((space) => {
+          const held = ctx.members.get(space.id)!;
+          const maker = !space.home && space.created_by === actor.id;
+          return {
+            spaceId: space.id,
+            name: space.name,
+            role: ctx.roleOf(space.id, actor.id),
+            listed: held.editors.has(actor.id)
+              ? ("editor" as const)
+              : held.viewers.has(actor.id)
+                ? ("viewer" as const)
+                : null,
+            maker,
+            mayChange: ctx.manages(space) && !owner && !maker,
+          };
+        }),
+    };
   }
 
   async function deleteSpace(ctx: Context, raw: Record<string, unknown>) {
     const input = cloudActionSchemas["cloud.space.delete"].parse(raw);
     const space = requireSpace(ctx, input.actorId);
-    if (space.home) throw actionRefused("Home can't be deleted: it's where a Post goes when no other Space is chosen.");
+    if (space.home) throw actionRefused("Home can't be deleted: it's the Space every workspace starts with.");
     const [counts] = (await db.run([
       {
         sql: `with gone as (delete from space where id = $1 returning id),
@@ -1793,7 +2025,6 @@ export function createServer(deps: {
 
   /** Topics are shared: everyone in the workspace sees the same list and anyone can change it. */
   async function saveTopic(ctx: Context, raw: Record<string, unknown>) {
-    if (ctx.caller.kind !== "person") throw actionRefused("Only a person can change Topics.");
     const { name, tags } = topicInput(raw);
     const id = typeof raw.topicId === "string" && raw.topicId ? raw.topicId : `top_${crypto.randomUUID().slice(0, 12)}`;
     try {
@@ -1835,15 +2066,14 @@ export function createServer(deps: {
   }
 
   async function deleteTopic(ctx: Context, raw: Record<string, unknown>) {
-    if (ctx.caller.kind !== "person") throw actionRefused("Only a person can change Topics.");
     await db.run([{ sql: `delete from topic where id = $1`, params: [String(raw.topicId ?? "")] }]);
     return { deleted: true };
   }
 
   /**
    * Where a new Post goes before it is sent: the Space the person chose, else
-   * the first Space the text tags (`@design`), else Home. Every Space here is
-   * seen by everyone it could tag, so nobody is ever "unseen".
+   * the first Space the text tags (`@design`), else Home, or their first Space
+   * when they do not post in Home. Nobody is ever "unseen" here.
    */
   function placePost(ctx: Context, raw: Record<string, unknown>) {
     const input = cloudActionSchemas["cloud.post.place"].parse(raw);
@@ -1852,10 +2082,10 @@ export function createServer(deps: {
       return { destinationId: input.destinationId, unseen: [] };
     }
     const tagged = new Set([...input.text.matchAll(MENTION)].map((match) => match[1]!.toLowerCase()));
-    const space = ctx.spaces.find(
-      (row) => !row.home && tagged.has(row.handle.toLowerCase()) && ctx.writable.includes(row.id),
-    );
-    return { destinationId: space?.id ?? ctx.home.id, unseen: [] };
+    const space = ctx.spaces.find((row) => tagged.has(row.handle.toLowerCase()) && ctx.writable.includes(row.id));
+    const destinationId = space?.id ?? ctx.defaultSpaceId;
+    if (!destinationId) throw actionRefused(NO_SPACE);
+    return { destinationId, unseen: [] };
   }
 
   /**
@@ -1904,7 +2134,11 @@ export function createServer(deps: {
   const EMPTY: Record<string, (ctx: Context) => unknown> = {
     "cloud.feed.update": () => ({ updated: true }),
     // No guessing a Space from the words yet: a Post goes to Home unless the person picks or tags one.
-    "cloud.post.suggest_space": (ctx) => ({ destinationId: ctx.home.id, suggested: false, reason: null }),
+    "cloud.post.suggest_space": (ctx) => ({
+      destinationId: ctx.defaultSpaceId ?? ctx.home.id,
+      suggested: false,
+      reason: null,
+    }),
     "cloud.notification.read": () => ({ read: true }),
     "cloud.notification.custom.list": () => ({ notifications: [], conversations: [] }),
     "cloud.widget.read": () => ({ widgets: [] }),
@@ -1957,8 +2191,17 @@ export function createServer(deps: {
         return setAccess(ctx, input, false);
       case "person.access.revoke":
         return setAccess(ctx, input, true);
+      case "cloud.space.access.set": {
+        // The same change under a plainer name, for agents: a role, or null to take someone out.
+        const asked = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as { role?: unknown };
+        return setAccess(ctx, input, asked.role == null);
+      }
       case "person.read":
         return readContact(ctx, input);
+      case "cloud.access.read":
+        return readActorAccess(ctx, input);
+      case "cloud.access.everywhere.set":
+        return setEverywhere(ctx, input);
       case "artifact.upload.prepare":
         return prepareUpload(ctx, raw);
       case "artifact.upload.complete":

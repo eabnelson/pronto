@@ -59,8 +59,8 @@ function peopleNames(people: { name: string }[]) {
 /**
  * Who can see or use one profile or Space. A Space has Viewers and Editors,
  * people and agents alike: the ones listed here are its two Zo groups, so what
- * is set here is what Zo enforces. Anyone whose role in the workspace puts
- * them in every Space is shown too, and is changed in Zo, not here.
+ * is set here is what Zo enforces. Workspace owners, and anyone made a Viewer
+ * or an Editor of every Space, are shown too; that is not changed per Space.
  */
 export function PermissionsDialog({
   actor,
@@ -161,11 +161,11 @@ export function PermissionsDialog({
           .map((r) => ({
             person: graph.people.find((p) => p.id === r.personId),
             role: r.role === "collaborator" ? ("editor" as Role) : ("viewer" as Role),
-            // There because of their role in the workspace, not this Space's own list.
-            given: r.inheritedFrom.length > 0,
+            // There as a workspace owner, or for being in every Space, not by this Space's own list.
+            given: r.inheritedFrom[0] ?? null,
           }))
           .filter(
-            (entry): entry is { person: PeopleGraph["people"][number]; role: Role; given: boolean } =>
+            (entry): entry is { person: PeopleGraph["people"][number]; role: Role; given: string | null } =>
               entry.person !== undefined,
           )
       : [];
@@ -176,9 +176,9 @@ export function PermissionsDialog({
           !p.owner &&
           p.status === "active" &&
           !p.agent?.yours &&
-          // Whoever made a Space always edits it.
-          p.id !== actor.ownerId &&
-          // Someone the workspace makes a Viewer can still be made an Editor here.
+          // Whoever made a Space always edits it. Home has no maker.
+          (actor.home || p.id !== actor.ownerId) &&
+          // A Viewer of every Space can still be made an Editor of this one.
           !access.some((a) => a.person.id === p.id && !(a.given && a.role === "viewer")),
       )
     : [];
@@ -237,7 +237,7 @@ export function PermissionsDialog({
               ? "Viewers can see this agent’s profile. Editors can also prompt it in your cloud. This never changes what they can see in your spaces."
               : actor.kind === "person"
                 ? "Viewers can see this profile and its posts. This never changes what they can see in your spaces."
-                : "Viewers can see this Space; Editors can also post in it. People and agents are added the same way. Each Space has its own list, besides whoever the workspace’s roles put in every Space."}
+                : "Viewers can see this Space; Editors can also post in it. People and agents are added the same way. Each Space has its own list, besides the workspace’s owners and whoever is in every Space."}
           </p>
           {!graph && !loadError && (
             <ListPlaceholder
@@ -267,7 +267,11 @@ export function PermissionsDialog({
                   </strong>
                   <span className={s.muted}>
                     {given
-                      ? `${isAgent(person) ? `${agentLine(person)} · ` : ""}From their role in the workspace. Change it in Zo.`
+                      ? `${isAgent(person) ? `${agentLine(person)} · ` : ""}${
+                          given === "owner"
+                            ? "Workspace owner. Owners edit every Space."
+                            : "In every Space. Change that from their profile."
+                        }`
                       : roleHint(person, options.find((o) => o.value === role)?.hint, role)}
                   </span>
                   {changeError(`person:${person.id}`)}

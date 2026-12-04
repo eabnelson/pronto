@@ -8,7 +8,6 @@ import {
   spaceCategories,
 } from "@zo-feed/contracts";
 import { Avatar, Tabs, profileAudienceLine } from "./primitives";
-import { spaceAccess } from "./format";
 import s from "../studio-app.module.css";
 
 /**
@@ -99,11 +98,6 @@ export function SpaceRow({
       <Avatar actor={space} size={44} />
       <span>
         <strong>{cloudActorDisplayName(space)}</strong>
-        <small>
-          <span className={`${s.badge} ${space.visibility === "public" ? s.badgePublic : ""}`}>
-            {spaceAccess(space).label}
-          </span>
-        </small>
         {space.conversation ? (
           <span className={s.directoryRowDetail}>{cloudConversationLabel(space.conversation)}</span>
         ) : (

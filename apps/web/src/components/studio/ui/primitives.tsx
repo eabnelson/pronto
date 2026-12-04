@@ -10,7 +10,6 @@ import {
   cloudSharedSpaceLabel,
 } from "@zo-feed/contracts";
 import { IdentityBadge } from "./identity-badge";
-import { spaceAccess } from "./format";
 import { AgentModel } from "./agent-model";
 import { VerificationBadge } from "./verification-badge";
 import { ProntoLogo } from "../../pronto/pronto-logo";
@@ -207,14 +206,10 @@ export function ProfileHeader({
   const audience = actor.shared
     ? cloudSharedSpaceLabel(actor.shared)
     : actor.audience
-      ? `${actor.kind === "space" && actor.open === false ? "Private · " : ""}${profileAudienceLine(actor.audience)}`
+      ? profileAudienceLine(actor.audience)
       : conversation
         ? "Shared with the conversation"
-        : actor.kind === "space"
-          ? actor.open && actor.visibility === "private"
-            ? "Open to everyone in the workspace"
-            : `${spaceAccess(actor).label} space`
-          : "";
+        : "";
   return (
     <>
       <div className={s.profileHeader}>
@@ -252,7 +247,7 @@ export function ActorRow({ actor, onClick, action }: { actor: CloudActor; onClic
           {actor.bio && <span>{actor.bio}</span>}
         </span>
       </button>
-      {action ?? <span className={s.muted}>{actor.visibility}</span>}
+      {action ?? (actor.kind === "space" ? null : <span className={s.muted}>{actor.visibility}</span>)}
     </div>
   );
 }

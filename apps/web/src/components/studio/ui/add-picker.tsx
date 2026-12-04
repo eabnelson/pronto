@@ -6,13 +6,12 @@ import { artifactType } from "./artifact-type";
 import { Dialog } from "./dialog";
 import { IdentityBadge } from "./identity-badge";
 import { MentionResults, rankMentions, usernameQuery, type TagCandidate } from "./mentions";
-import { Avatar, SearchField, Tabs } from "./primitives";
-import { spaceAccess } from "./format";
+import { Avatar, profileAudienceLine, SearchField, Tabs } from "./primitives";
 import { zoResourceKind } from "./zo-resources";
 import s from "../studio-app.module.css";
 
-/** Who can see a Space. */
-const access = (actor: CloudActor): string => spaceAccess(actor).label;
+/** How many people a Space has, under its name. A Space is not called private or public: it has Viewers and Editors. */
+const access = (actor: CloudActor): string => (actor.audience ? profileAudienceLine(actor.audience) : "Space");
 
 /**
  * Where a new post is going, as a dropdown of the Spaces it can go to. A
@@ -38,24 +37,13 @@ export function PostingTo({
     <>
       <button
         type="button"
-        aria-label={
-          destination
-            ? `Posting to ${destination.name}, ${access(destination)}. Choose where to post`
-            : "Choose where to post"
-        }
+        aria-label={destination ? `Posting to ${destination.name}. Choose where to post` : "Choose where to post"}
         className={`${s.muted} ${s.postingTo}`}
         disabled={disabled}
         aria-haspopup="dialog"
         onClick={() => setOpen(true)}
       >
-        {destination ? (
-          <>
-            <Icon name={spaceAccess(destination).icon} size={16} />
-            Posting to {destination.name} · {access(destination)}
-          </>
-        ) : (
-          "Choose a Space"
-        )}
+        {destination ? <>Posting to {destination.name}</> : "Choose a Space"}
         <Icon name="chevron" size={14} />
       </button>
       {open && (

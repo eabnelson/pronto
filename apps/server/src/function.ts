@@ -27,6 +27,8 @@ declare const __ZO_FEED_CONFIG__: {
   ownersGroupId: string;
   /** The protected Knowledge folder that holds the files of Posts. Without it, Posts carry no files. */
   uploadsFolderId?: string;
+  /** The group that may use and view this Function. An agent given a place in a Space is added to it. */
+  agentsGroupId?: string;
   /** The sign-in clients whose ID tokens this server accepts. */
   clientIds: string[];
   version: string;
@@ -48,7 +50,7 @@ function serverFor(ctx: Context): Promise<Server> {
       createServer({
         db,
         directory: zoDirectory(zo, CONFIG),
-        config: { workspaceId: CONFIG.workspaceId },
+        config: { workspaceId: CONFIG.workspaceId, agentsGroupId: CONFIG.agentsGroupId },
         agents: zoAgents(zo),
         groups: zoGroups(zo, CONFIG.workspaceId),
         ...(CONFIG.uploadsFolderId ? { files: zoFiles(zo, CONFIG.uploadsFolderId) } : {}),

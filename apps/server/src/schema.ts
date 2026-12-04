@@ -141,6 +141,20 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create index file_loose on file (created_at) where post_id is null`,
     ],
   },
+  {
+    name: "0005-every-space",
+    statements: [
+      // No Space is open to the whole workspace any more: each has Viewers and Editors.
+      `alter table space drop column open`,
+      // The two Zo groups whose members are Viewers, or Editors, of every Space.
+      // Made the first time someone is given that; Zo holds who is in them.
+      `create table workspace_role (
+        role text primary key check (role in ('editor', 'viewer')),
+        group_id text not null,
+        created_at timestamptz not null default now()
+      )`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

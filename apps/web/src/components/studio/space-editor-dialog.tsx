@@ -16,7 +16,6 @@ import s from "./studio-app.module.css";
  */
 export function SpaceEditorDialog({
   space,
-  homeId,
   isOwner,
   busy,
   avatarPending,
@@ -30,7 +29,6 @@ export function SpaceEditorDialog({
   onDeleted,
 }: {
   space: CloudActor | "new";
-  homeId: string;
   isOwner: boolean;
   busy: boolean;
   avatarPending: boolean;
@@ -45,7 +43,7 @@ export function SpaceEditorDialog({
   /** After Delete Space: the editor closes and the Space's page goes. */
   onDeleted: () => void;
 }) {
-  const deletable = isOwner && space !== "new" && space.id !== homeId && !space.shared && !space.infrastructure;
+  const deletable = isOwner && space !== "new" && !space.home && !space.shared && !space.infrastructure;
   const deletion = useDeleteSpace({
     name: space === "new" ? "" : space.name,
     remove: deletable
@@ -108,11 +106,11 @@ export function SpaceEditorDialog({
             </label>
             {space === "new" && (
               <p className={`${s.field} ${s.muted}`}>
-                You and anyone whose workspace role covers every Space start in it. Add other people and agents as
-                Viewers or Editors with Share on the Space’s page.
+                You start in it, with the workspace’s owners and anyone who is in every Space. Add other people and
+                agents as Viewers or Editors with Share on the Space’s page.
               </p>
             )}
-            {space !== "new" && space.id !== homeId && (
+            {space !== "new" && !space.home && (
               <label className={s.field}>
                 <span>
                   <input type="checkbox" name="archived" defaultChecked={space.archived} /> Archive space

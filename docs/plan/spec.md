@@ -107,9 +107,9 @@ Tickets 01, 02, 04 and 05 ran in the test workspace; each ticket's Answer has th
 ## Spaces (the maintainer, 3 December 2026)
 
 - **A Space is a collection of Posts.** Opening a Space shows everything that belongs to it, and it is where people and agents work on those things together.
-- **A Space has a list of Viewers and a list of Editors.** A Viewer can only look. An Editor creates Posts and interacts: replies, likes, widgets, uploads, and adding things to the Space. The two lists are the Space's two Zo groups from ticket 05, so sharing a Space is adding a person or agent to one of them, and the same lists show in Zo. Workspace owners are Editors of every Space. So is anyone, person or agent, who holds Full access, Edit or Create across the workspace; Read, View or Use across the workspace makes a Viewer of every Space (decided 4 December 2026; ticket 07).
+- **A Space has a list of Viewers and a list of Editors.** A Viewer can only look. An Editor creates Posts and interacts: replies, likes, widgets, uploads, and adding things to the Space. The two lists are the Space's two Zo groups from ticket 05, so sharing a Space is adding a person or agent to one of them, and the same lists show in Zo. Workspace owners are Editors of every Space. An owner can also make a person or an agent a Viewer or an Editor of every Space (decided 4 December 2026; ticket 07).
 - **Spaces are tags with a prefix for now.** Everything in a Space carries `space:<name>`.
-- **Every Post is in one Space, picked in the composer.** The composer starts on the Space being viewed. From the main feed it starts on **Home**, the catch-all Space every workspace gets at setup.
+- **Every Post is in one Space, picked in the composer.** The composer starts on the Space being viewed. From the main feed it starts on **Home**, the first Space every workspace gets, or on the person's first Space when they are not in Home.
 - **`@` opens one picker over people, agents and workspace resources.** Picking a person or agent tags them. Picking a resource (a file, website, database, machine, Function, Workflow, schedule, task or connection) puts a link to it in the Post.
 - **A Space page has tabs for Posts, Websites, Media and Files**, and shows the Space's other resources on its profile.
 
@@ -126,7 +126,7 @@ Mapping, to refine while building:
 
 - **What belongs to a Space** is what an Editor added to it: by tagging it with `@` in one of the Space's Posts, or from the Space page. Pronto records it and puts the Space's tag on it in Zo when the person may. A tag found in Zo with no such record is not shown, because anyone who can tag could forge it (ticket 05).
 - **Adding a resource gives the Space view of it** (decided 3 December 2026): the Space's groups get view on it, so its people can see that it exists and open it; using or changing it still needs the person's own Zo access. A plain member can see no workspace resources at all in Zo, so without this a Space's resource list would be empty for them. The server keeps the list; the `@` picker offers people and agents from the server, and resources from what the person can see.
-- **Home** is the one Space everyone in the workspace, person or agent, is an Editor of, so every member can post there with no upkeep. It has no groups and is not shared from the app. Checked with a real member on 3 December 2026.
+- **Home** is the first Space, there so a workspace's owners have somewhere to post from the start. It is shared like any other Space and cannot be deleted (decided 4 December 2026; until then every member was an Editor of it).
 
 ## Who uses Pronto (the maintainer, 3 December 2026)
 

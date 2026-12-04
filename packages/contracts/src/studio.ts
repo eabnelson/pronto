@@ -956,11 +956,8 @@ export interface CloudActor {
   verified?: boolean;
   /** Current viewer may publish posts and replies here; always rechecked on write. */
   canPost?: boolean;
-  /**
-   * True for Home alone: the one Space everyone in the workspace is in. Every other Space has its
-   * own Viewers and Editors, with whoever the workspace's roles add to them.
-   */
-  open?: boolean;
+  /** True for Home alone, the Space a workspace starts with. It is a Space like any other, and cannot be deleted. */
+  home?: boolean;
   /** The Zo resources kept with a Space: its Websites, files and the rest. */
   resources?: CloudSpaceResource[];
   id: string;

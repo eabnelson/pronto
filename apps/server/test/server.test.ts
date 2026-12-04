@@ -16,6 +16,8 @@ const alex: Caller = { kind: "person", id: "usr_alex" };
 const sam: Caller = { kind: "person", id: "usr_sam" };
 const jo: Caller = { kind: "person", id: "usr_jo" };
 const scout: Caller = { kind: "agent", id: "agt_scout" };
+/** Everyone but the owner made an Editor of every Space, for tests that are not about who is where. */
+const EVERYONE = { editors: ["usr_sam", "usr_jo", "agt_scout", "agt_ledger"] };
 
 let server: Server;
 const call = <T>(caller: Caller, actionId: string, input: Record<string, unknown> = {}) =>
@@ -37,9 +39,7 @@ const refusal = async (work: Promise<unknown>) => {
 };
 
 beforeAll(async () => {
-  ({ server } = await createLocalServer({
-    directory: localDirectory(SAMPLE_WORKSPACE, { grp_editors: ["usr_sam"], grp_viewers: ["usr_jo"] }),
-  }));
+  ({ server } = await createLocalServer({ everywhere: EVERYONE }));
 });
 
 describe("the feed", () => {
@@ -176,37 +176,50 @@ describe("the feed", () => {
 });
 
 describe("Spaces", () => {
-  test("a role in the workspace makes someone an Editor or a Viewer of every Space, person or agent", async () => {
-    // Jo's workspace role lets them change things and Ledger's lets it look; Scout has none.
-    const { server: s } = await createLocalServer({
-      directory: localDirectory({ ...SAMPLE_WORKSPACE, standing: { usr_jo: "editor", agt_ledger: "viewer" } }),
-    });
+  test("an owner puts a person or an agent in every Space, as a Viewer or an Editor", async () => {
+    const { server: s } = await createLocalServer();
     const call = <T>(caller: Caller, actionId: string, input: Record<string, unknown> = {}) =>
       s.handle(caller, actionId, input) as Promise<T>;
     const post = (caller: Caller, text: string, extra: Record<string, unknown> = {}) =>
       call<{ id: string }>(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text, ...extra });
     const ledger: Caller = { kind: "agent", id: "agt_ledger" };
+    const everywhere = (caller: Caller, actorId: string, role: string | null) =>
+      call(caller, "cloud.access.everywhere.set", { actorId, role });
     const space = await call<{ id: string }>(sam, "cloud.space.create", { name: "Design Review", avatarUrl: null });
-    const state = await call<FeedState>(jo, "cloud.bootstrap");
-    const actor = state.actors.find((candidate) => candidate.id === space.id)!;
-    expect(actor.handle).toBe("design_review");
-    expect(actor.canPost).toBe(true);
-    // No Space is open to all: it has its maker, the owner, Jo as an Editor and Ledger as a Viewer.
-    expect(actor.open).toBe(false);
-    expect(actor.audience).toEqual({ viewers: 1, editors: 3 });
     const seen = async (caller: Caller) =>
       (await call<FeedState>(caller, "cloud.state.read", { mode: "latest" })).actors.find((a) => a.id === space.id);
+    // Nobody is in a Space until they are put there: only its maker and the owner so far.
+    expect(await seen(jo)).toBeUndefined();
+    expect((await refusal(post(jo, "Nowhere to post"))).message).toContain("haven't been added to a Space");
+    // Only an owner hands out every Space, and an owner needs no handing.
+    expect((await refusal(everywhere(sam, "usr_jo", "editor"))).message).toContain("Only a workspace owner");
+    expect((await refusal(everywhere(alex, "usr_alex", "editor"))).message).toContain("already edits every Space");
+    await everywhere(alex, "usr_jo", "editor");
+    await everywhere(alex, "agt_ledger", "viewer");
+
+    const actor = (await seen(jo))!;
+    expect(actor.handle).toBe("design_review");
+    expect(actor.canPost).toBe(true);
+    // Its maker, the owner and Jo edit; Ledger looks.
+    expect(actor.audience).toEqual({ viewers: 1, editors: 3 });
     expect((await seen(ledger))?.canPost).toBe(false);
     expect((await refusal(post(ledger, "Not mine to post", { destinationId: space.id }))).code).toBe("invalid_input");
     expect(await seen(scout)).toBeUndefined();
-    // Home is the one Space with everybody in it.
-    await post(scout, "Hello from Home");
+    type Places = { everywhere: string | null; spaces: { spaceId: string; role: string | null; mayChange: boolean }[] };
+    const places = await call<Places>(alex, "cloud.access.read", { actorId: "usr_jo" });
+    expect(places.everywhere).toBe("editor");
+    expect(places.spaces.map((row) => [row.spaceId, row.role])).toEqual([
+      ["home", "editor"],
+      [space.id, "editor"],
+    ]);
+
     const made = await post(jo, "First in Design", { destinationId: space.id });
     const scoped = await call<FeedState>(alex, "cloud.state.read", { mode: "latest", scopeId: space.id });
     expect(scoped.posts.map((p) => p.id)).toEqual([made.id]);
     const byAuthor = await call<FeedState>(alex, "cloud.state.read", { mode: "latest", scopeId: "usr_jo" });
     expect(byAuthor.posts.map((p) => p.id)).toEqual([made.id]);
 
+    // Being an Editor is not managing: only its maker or an owner changes a Space.
     expect(
       (
         await refusal(
@@ -232,9 +245,16 @@ describe("Spaces", () => {
     expect((await refusal(call(jo, "cloud.post.place", { text: "x", destinationId: "nowhere" }))).code).toBe(
       "invalid_input",
     );
+    // Sam is in one Space only, so that is where their Posts go.
+    expect((await call<Placed>(sam, "cloud.post.place", { text: "Plain words" })).destinationId).toBe(space.id);
+    expect((await call<FeedState>(sam, "cloud.bootstrap")).homeId).toBe(space.id);
     expect(await call<{ suggested: boolean }>(jo, "cloud.post.suggest_space", { text: "Design notes" })).toMatchObject({
       suggested: false,
     });
+
+    // Taking it back takes Jo out of every Space they were not also added to.
+    await everywhere(alex, "usr_jo", null);
+    expect(await seen(jo)).toBeUndefined();
     expect((await refusal(call(alex, "cloud.space.delete", { actorId: "home" }))).code).toBe("invalid_input");
     const gone = await call<{ posts: number }>(alex, "cloud.space.delete", { actorId: space.id });
     expect(gone.posts).toBe(1);
@@ -309,8 +329,8 @@ describe("sharing a Space", () => {
 
     const { id } = await ask<{ id: string }>(sam, "cloud.space.create", { name: "Board" });
     expect(Object.keys(groups.groups)).toHaveLength(2);
-    // Its Editors so far: its maker, and the workspace owner by their role.
-    expect(await sees(sam, id)).toMatchObject({ open: false, canPost: true, audience: { viewers: 0, editors: 2 } });
+    // Its Editors so far: its maker, and the workspace owner.
+    expect(await sees(sam, id)).toMatchObject({ canPost: true, audience: { viewers: 0, editors: 2 } });
     expect(await sees(jo, id)).toBeUndefined();
     // A workspace owner sees every Space, as they do everything else in Zo.
     expect((await sees(alex, id))?.canPost).toBe(true);
@@ -342,10 +362,10 @@ describe("sharing a Space", () => {
     expect(await sees(scout, id)).toMatchObject({ canPost: false });
 
     const access = await ask<Access>(sam, "cloud.space.access.read", { actorId: id });
-    // The owner is listed too, as there because of the workspace rather than this Space's own list.
+    // The owner is listed too, as there for being an owner rather than by this Space's own list.
     expect(
       access.graph.relationships.map((row) => `${row.personId}:${row.role}:${row.inheritedFrom.join()}`).sort(),
-    ).toEqual(["agt_scout:viewer:", "usr_alex:collaborator:workspace", "usr_jo:collaborator:"]);
+    ).toEqual(["agt_scout:viewer:", "usr_alex:collaborator:owner", "usr_jo:collaborator:"]);
     expect(access.graph.people.map((person) => person.id)).toContain("agt_ledger");
     expect((await refusal(share(sam, "usr_sam", "viewer"))).message).toContain("made this Space");
 
@@ -358,25 +378,94 @@ describe("sharing a Space", () => {
     expect(Object.keys(groups.groups)).toHaveLength(0);
   });
 
-  test("Home has everyone, people and agents, and is not shared from the app", async () => {
-    const groups = localGroups();
-    const fresh = await createLocalServer({ directory: localDirectory(SAMPLE_WORKSPACE, groups.groups), groups });
+  test("Home is the first Space: owners have it, and it is shared like any other", async () => {
+    const groups = localGroups({ grp_agents: [] });
+    const fresh = await createLocalServer({
+      directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
+      groups,
+      agentsGroupId: "grp_agents",
+    });
     const s = fresh.server;
-    const state = (await s.handle(jo, "cloud.bootstrap", {})) as FeedState;
-    const home = state.actors.find((actor) => actor.id === state.homeId)!;
-    expect(home).toMatchObject({ open: true, canPost: true });
-    expect(home.audience).toBeUndefined();
+    const share = (caller: Caller, personId: string, role: string) =>
+      s.handle(caller, "person.access.set", { payload: { personId, rootSpaceId: "home", role } });
+    // Jo reads first, so Home's row is made in their name. That gives them nothing.
+    const before = (await s.handle(jo, "cloud.bootstrap", {})) as FeedState;
+    expect(before.actors.some((actor) => actor.kind === "space")).toBe(false);
+    expect((await refusal(share(jo, "usr_jo", "collaborator"))).code).toBe("not_found");
+    expect((await refusal(s.handle(scout, "cloud.post.create", { text: "An agent with no Space" }))).message).toContain(
+      "haven't been added to a Space",
+    );
+
+    const owner = (await s.handle(alex, "cloud.bootstrap", {})) as FeedState;
+    const home = owner.actors.find((actor) => actor.id === owner.homeId)!;
+    expect(home).toMatchObject({ name: "Home", home: true, canPost: true, audience: { viewers: 0, editors: 1 } });
+
+    await share(alex, "usr_jo", "viewer");
+    await share(alex, "agt_scout", "collaborator");
+    expect(Object.keys(groups.groups)).toHaveLength(3);
+    const after = (await s.handle(jo, "cloud.bootstrap", {})) as FeedState;
+    expect(after.actors.find((actor) => actor.id === "home")).toMatchObject({
+      canPost: false,
+      audience: { viewers: 1, editors: 2 },
+    });
     await s.handle(scout, "cloud.post.create", { text: "An agent posts in Home" });
+    // An agent given a place is also let call the server by itself.
+    expect(groups.groups.grp_agents).toEqual(["agt_scout"]);
+    // Being added to Home does not make Jo, in whose name its row was made, anything more than a Viewer.
+    expect((await refusal(share(jo, "usr_sam", "viewer"))).message).toContain("Only a workspace owner");
+  });
+
+  test("an agent does what a person in its place can", async () => {
+    const groups = localGroups();
+    const { server: s } = await createLocalServer({
+      directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
+      groups,
+    });
+    const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
+      s.handle(caller, action, input) as Promise<T>;
+    // Scout makes a Space, which makes it the Space's maker: it posts there, changes it and shares it.
+    const { id } = await ask<{ id: string }>(scout, "cloud.space.create", { name: "Research" });
+    const made = await ask<{ id: string }>(scout, "cloud.post.create", { text: "Findings so far #research" });
+    await ask(scout, "cloud.space.update", { actorId: id, name: "Research", description: "What Scout found." });
+    await ask(scout, "cloud.space.access.set", { spaceId: id, actorId: "usr_jo", role: "viewer" });
+    const forJo = await ask<FeedState>(jo, "cloud.state.read", { mode: "latest" });
+    expect(forJo.posts.map((p) => p.id)).toEqual([made.id]);
+    expect(forJo.actors.find((actor) => actor.id === id)).toMatchObject({ canPost: false, bio: "What Scout found." });
+    await ask(scout, "cloud.space.access.set", { spaceId: id, actorId: "usr_jo", role: null });
+    expect((await ask<FeedState>(jo, "cloud.state.read", { mode: "latest" })).posts).toEqual([]);
     expect(
-      (
-        await refusal(
-          s.handle(alex, "person.access.set", {
-            payload: { personId: "usr_jo", rootSpaceId: state.homeId, role: "viewer" },
-          }),
-        )
-      ).message,
-    ).toContain("Home has everyone");
-    expect(Object.keys(groups.groups)).toHaveLength(0);
+      (await refusal(ask(scout, "cloud.space.access.set", { spaceId: id, actorId: "usr_jo", role: "boss" }))).message,
+    ).toBe("Choose Viewer or Editor.");
+
+    // Topics, likes and edits are an agent's to make as well.
+    const topic = await ask<{ id: string }>(scout, "cloud.topic.save", { name: "Research", tags: ["research"] });
+    expect((await ask<FeedState>(scout, "cloud.state.read", { topic: topic.id })).posts.map((p) => p.id)).toEqual([
+      made.id,
+    ]);
+    await ask(scout, "cloud.post.react", { postId: made.id, kind: "like", active: true });
+    await ask(scout, "cloud.post.update", { postId: made.id, revision: 1, text: "Findings, revised #research" });
+    await ask(scout, "cloud.topic.delete", { topicId: topic.id });
+
+    // What an owner alone decides stays theirs, and the guide says where the agent stands.
+    expect(
+      (await refusal(ask(scout, "cloud.access.everywhere.set", { actorId: "agt_scout", role: "editor" }))).message,
+    ).toContain("Only a workspace owner");
+    type Guide = {
+      you: { everySpace: string | null };
+      defaultSpaceId: string;
+      spaces: { id: string; role: string; canManage: boolean }[];
+      actions: Record<string, unknown>;
+    };
+    const guide = await ask<Guide>(scout, "guide");
+    expect(guide.spaces).toEqual([expect.objectContaining({ id, role: "editor", canManage: true })]);
+    expect(guide.defaultSpaceId).toBe(id);
+    expect(Object.keys(guide.actions)).toEqual(
+      expect.arrayContaining(["cloud.space.create", "cloud.space.access.set", "cloud.topic.save", "cloud.post.delete"]),
+    );
+    await ask(alex, "cloud.access.everywhere.set", { actorId: "agt_scout", role: "editor" });
+    expect((await ask<Guide>(scout, "guide")).you.everySpace).toBe("editor");
+    expect((await ask<Guide>(scout, "guide")).spaces.map((space) => space.id)).toContain("home");
+    await ask(scout, "cloud.space.delete", { actorId: id });
   });
 });
 
@@ -415,21 +504,26 @@ describe("Zo resources", () => {
       (await ask<FeedState>(caller, "cloud.state.read", { mode: "latest" })).actors.find((actor) => actor.id === id);
     type Added = { groups: string[] };
 
-    // Sam reads first, so Home is made in their name.
-    const open = { id: (await ask<FeedState>(sam, "cloud.bootstrap")).homeId };
-    // Home has no groups to let in: sharing with the whole workspace is done in Zo.
-    expect((await ask<Added>(jo, "cloud.space.resource.add", { actorId: open.id, resource: site })).groups).toEqual([]);
-    expect((await space(alex, open.id))?.resources).toEqual([{ ...site, addedBy: "usr_jo", canRemove: true }]);
-    expect((await space(sam, open.id))?.resources?.[0]?.canRemove).toBe(true);
+    // Home keeps resources like any Space, and gets its two groups the first time they are needed.
+    const home = { id: (await ask<FeedState>(alex, "cloud.bootstrap")).homeId };
+    const inHome = await ask<Added>(alex, "cloud.space.resource.add", { actorId: home.id, resource: site });
+    expect(inHome.groups.sort()).toEqual(Object.keys(groups.groups).sort());
+    expect(inHome.groups).toHaveLength(2);
+    expect((await space(alex, home.id))?.resources).toEqual([{ ...site, addedBy: "usr_alex", canRemove: true }]);
 
     const closed = await ask<{ id: string }>(sam, "cloud.space.create", { name: "Board" });
+    const own = Object.keys(groups.groups).filter((group) => !inHome.groups.includes(group));
     await ask(sam, "person.access.set", { payload: { personId: "usr_jo", rootSpaceId: closed.id, role: "viewer" } });
     // A Viewer cannot add; an Editor can.
     expect((await refusal(ask(jo, "cloud.space.resource.add", { actorId: closed.id, resource: site }))).code).toBe(
       "invalid_input",
     );
     const added = await ask<Added>(sam, "cloud.space.resource.add", { actorId: closed.id, resource: site });
-    expect(added.groups.sort()).toEqual(Object.keys(groups.groups).sort());
+    expect(added.groups.sort()).toEqual(own.sort());
+    // Whoever is in every Space is let in too, through their own two groups.
+    await ask(alex, "cloud.access.everywhere.set", { actorId: "agt_scout", role: "viewer" });
+    const again = await ask<Added>(sam, "cloud.space.resource.add", { actorId: closed.id, resource: site });
+    expect(again.groups).toHaveLength(4);
     const grants = added.groups.map((group, index) => ({ id: `grant_${index}`, scopeType: "website", scopeId: group }));
     await ask(sam, "cloud.space.resource.granted", { actorId: closed.id, resourceId: site.id, grants });
     expect((await space(jo, closed.id))?.resources).toEqual([{ ...site, addedBy: "usr_sam", canRemove: false }]);
@@ -506,7 +600,7 @@ describe("agents", () => {
 
   test("tagging an agent sends it the thread, and its answer is posted as its reply", async () => {
     const agents = localAgents((_agent, text) => (text.includes("lunch") ? "Tacos. #food" : "Noted."));
-    const { server: s } = await createLocalServer({ agents });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
     const asked = await say(s, alex, "@scout where should we get lunch?");
     expect(agents.sent).toHaveLength(1);
     expect(agents.sent[0]!.agentId).toBe("agt_scout");
@@ -538,7 +632,7 @@ describe("agents", () => {
 
   test("while an agent writes, a Post shows nothing and the apps keep checking", async () => {
     const agents = localAgents(() => "Here.", 60_000);
-    const { server: s } = await createLocalServer({ agents });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
     const asked = await say(s, alex, "@scout and @ledger, a question");
     expect(agents.sent.map((sent) => sent.agentId).sort()).toEqual(["agt_ledger", "agt_scout"]);
     const post = (await read(s)).posts.find((p) => p.id === asked.id)!;
@@ -551,7 +645,7 @@ describe("agents", () => {
       if (agent === "agt_ledger") throw new Error("insufficient_credit");
       return "(no reply)";
     });
-    const { server: s } = await createLocalServer({ agents });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
     const quiet = await say(s, alex, "@scout fyi, nothing needed");
     const broken = await say(s, alex, "@ledger what did we spend?");
     const state = await read(s);
@@ -606,9 +700,9 @@ describe("agents", () => {
     expect(await offered()).toEqual(["agt_scout"]);
     await say(s, sam, "@scout and now?", { destinationId: id });
     expect(agents.sent.map((sent) => sent.agentId)).toEqual(["agt_scout"]);
-    // In Home every agent the person meets can be asked.
+    // With no Space named, every agent the person meets is listed.
     expect(
-      ((await s.handle(sam, "cloud.agent.list", { destinationId: "home" })) as { agents: { id: string }[] }).agents
+      ((await s.handle(sam, "cloud.agent.list", {})) as { agents: { id: string }[] }).agents
         .map((agent) => agent.id)
         .sort(),
     ).toEqual(["agt_ledger", "agt_scout"]);
@@ -659,7 +753,7 @@ describe("agents", () => {
 
   test("an agent's own Post asks no agent, and an agent can read the guide", async () => {
     const agents = localAgents();
-    const { server: s } = await createLocalServer({ agents });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
     await say(s, scout, "@ledger can you check this?");
     expect(agents.sent).toHaveLength(0);
     const guide = (await s.handle(scout, "guide")) as { you: { name: string }; spaces: { handle: string }[] };
@@ -669,7 +763,7 @@ describe("agents", () => {
 
   test("a person meets only the agents Zo shows them", async () => {
     const agents = localAgents(() => "Here.");
-    const { server: s } = await createLocalServer({ agents });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
     // Sam sees Ledger in Zo and not Scout; Jo sees no agent.
     const samSeesLedger: Caller = { ...sam, agents: new Set(["agt_ledger"]) };
     const joSeesNone: Caller = { ...jo, agents: new Set() };
@@ -760,7 +854,7 @@ describe("files in Posts", () => {
   }
 
   test("a Post carries uploaded files, and the Media and Files tabs find it", async () => {
-    const { server: s, files } = await createLocalServer();
+    const { server: s, files } = await createLocalServer({ everywhere: EVERYONE });
     const home = ((await s.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
     const photo = await upload(s, files, alex, home, "Launch day.png", "image/png");
     const notes = await upload(s, files, alex, home, "Notes.pdf", "application/pdf");
@@ -790,7 +884,7 @@ describe("files in Posts", () => {
   });
 
   test("an upload is its uploader's until it is posted, and a file goes on one Post only", async () => {
-    const { server: s, files } = await createLocalServer();
+    const { server: s, files } = await createLocalServer({ everywhere: EVERYONE });
     const home = ((await s.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
     const mine = await upload(s, files, alex, home, "Draft.txt", "text/plain");
     expect((await refusal(s.handle(sam, "cloud.artifact.read", { artifactId: mine }))).code).toBe("not_found");
@@ -815,7 +909,7 @@ describe("files in Posts", () => {
     expect((await refusal(tooBig)).message).toContain("50 MB");
   });
 
-  test("a private Space's files are for its people, and deleting a Post removes its files", async () => {
+  test("a Space's files are for its people, and deleting a Post removes its files", async () => {
     const groups = localGroups();
     const { server: s, files } = await createLocalServer({
       directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
