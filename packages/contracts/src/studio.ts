@@ -1519,10 +1519,10 @@ export interface CloudPost {
   sends?: number;
   /** Always null: Posts carry no agent work (ADR 0029, 0053). Kept for installed iOS builds. */
   workId: string | null;
-  /** `running` while an agent tagged here is writing its reply, so the apps keep checking. */
+  /** `running` while an agent tagged here is writing its reply, so the apps keep checking. Never shown. */
   workState: CloudWorkState | null;
-  /** Agents asked to answer this Post that have not answered: still writing, or could not. */
-  agentReplies?: { agentId: string; name: string; state: "replying" | "failed" }[];
+  /** Agents asked to answer this Post that could not. One still writing is not listed: its reply simply arrives. */
+  agentReplies?: { agentId: string; name: string; state: "failed" }[];
   activity?: CloudActivity | null;
   /** Why a ranked feed shows this post, such as "Replied to you"; null in Latest. */
   reason?: CloudFeedReason | null;

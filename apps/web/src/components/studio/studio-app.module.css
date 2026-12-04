@@ -5969,7 +5969,7 @@ button.deviceAgentLink:focus-visible strong {
   --select-padding-inline: 10px;
 }
 
-/* Under a Post that tagged an agent: typing dots while it writes, a line when it could not. */
+/* Under a Post that tagged an agent: a line when the agent could not reply. */
 .agentReplies {
   display: flex;
   flex-direction: column;

@@ -493,17 +493,14 @@ describe("agents", () => {
     ]);
   });
 
-  test("a Post says an agent is replying until it has", async () => {
+  test("while an agent writes, a Post shows nothing and the apps keep checking", async () => {
     const agents = localAgents(() => "Here.", 60_000);
     const { server: s } = await createLocalServer({ agents });
     const asked = await say(s, alex, "@scout and @ledger, a question");
     expect(agents.sent.map((sent) => sent.agentId).sort()).toEqual(["agt_ledger", "agt_scout"]);
     const post = (await read(s)).posts.find((p) => p.id === asked.id)!;
     expect(post.workState).toBe("running");
-    expect(post.agentReplies?.map((reply) => [reply.name, reply.state])).toEqual([
-      ["Ledger", "replying"],
-      ["Scout", "replying"],
-    ]);
+    expect(post.agentReplies).toBeUndefined();
   });
 
   test("a failed turn and an agent with nothing to say post no reply", async () => {

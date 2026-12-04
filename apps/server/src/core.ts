@@ -431,10 +431,13 @@ export function createServer(deps: {
         },
       ];
     });
-    const agentReplies = (row.turns ?? []).flatMap((turn) => {
+    // A Post never says an agent is writing: its answer arrives as a reply. Only one that could not answer is named.
+    const turns = row.turns ?? [];
+    const agentReplies = turns.flatMap((turn) => {
       const agent = ctx.actors.get(turn.agent_id) ?? ctx.unseen.get(turn.agent_id);
-      const state = turn.status === "running" ? ("replying" as const) : ("failed" as const);
-      return agent ? [{ agentId: agent.id, name: agent.name, state }] : [];
+      return agent && turn.status !== "running"
+        ? [{ agentId: agent.id, name: agent.name, state: "failed" as const }]
+        : [];
     });
     // Agents are asked side by side, so the order their turns were recorded in means nothing.
     agentReplies.sort((a, b) => a.name.localeCompare(b.name));
@@ -457,7 +460,7 @@ export function createServer(deps: {
       reposts: 0,
       sends: 0,
       workId: null,
-      workState: agentReplies.some((reply) => reply.state === "replying") ? "running" : null,
+      workState: turns.some((turn) => turn.status === "running") ? "running" : null,
       ...(agentReplies.length ? { agentReplies } : {}),
       via: row.via,
       tags,
@@ -805,7 +808,7 @@ export function createServer(deps: {
   /**
    * Collects the answers agents have finished: each becomes a reply under the
    * agent's name. Zo holds the turns, so this runs when someone reads the
-   * feed, and the apps keep reading while a Post says an agent is replying.
+   * feed, and the apps keep reading while a Post's `workState` is `running`.
    * A turn leaves `running` exactly once: answered, failed, or out of time.
    */
   function settleTurns(): Promise<void> {

@@ -9,3 +9,8 @@ List every workspace agent as an Agent Contact. Tagging one in a Post or reply, 
 ## What shipped
 
 Shipped on 3 December 2026 for Posts: tagging a workspace agent sends it the thread in one Zo session per thread and agent, and its answer becomes a reply; an agent given use of the Function can read the feed and post by itself. Chats with agents are not built.
+
+Decided on 4 December 2026:
+
+- **A Post shows no typing indicator.** While a tagged agent writes, the Post shows nothing and its answer simply arrives as a reply; the apps keep checking in the meantime. Typing dots belong to Chats. A Post still says when an agent could not reply.
+- **A person meets the agents Zo shows them**, and no others. The app asks Zo as the signed-in person and tells the server; an agent they cannot see keeps its name on what it wrote where they can read.
