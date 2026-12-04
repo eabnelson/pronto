@@ -173,6 +173,14 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create index post_resource_refs on post (space_id, created_at desc) where refs @> '[{"kind": "resource"}]'`,
     ],
   },
+  {
+    name: "0008-no-resources-added-by-hand",
+    statements: [
+      // A Space's resources are the ones its Posts point at and nothing else, so nothing is kept
+      // beside the Posts, and Zo Feed makes no grants in Zo for a Space's people.
+      `drop table space_resource`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

@@ -5,10 +5,11 @@ import type { ActionReply, ActionRequest } from "./workspace";
 import { ZoError, zoInvoke } from "./zo";
 
 /**
- * A workspace's Zo resources, read and shared as the signed-in person. The
- * workspace's own server never does this: it has its own identity in Zo and
- * sees little, while a person sees exactly what Zo lets them, so the picker
- * can never show someone a resource they could not open.
+ * A workspace's Zo resources, read as the signed-in person. The workspace's
+ * own server never does this: it has its own identity in Zo and sees little,
+ * while a person sees exactly what Zo lets them, so nobody is shown a
+ * resource they could not open. Nothing here changes who can see what in Zo:
+ * pointing at a resource in a Post gives no one access to it.
  */
 
 /** The resource types shown, newest first, before anything is typed. */
@@ -321,73 +322,6 @@ export function sampleResources(query: string): CloudResolvedReference[] {
     .map((resource) => reference(resource));
 }
 
-/**
- * What "view" means for each type, as Zo's built-in policies. A Website's
- * people can also visit it; a file's can read it. A type with no entry is
- * kept by a Space without Zo being asked: its people see it if Zo already
- * lets them.
- */
-const VIEW_POLICIES: Partial<Record<ZoResourceType, string[]>> = {
-  website: ["policy_zo_websites_view", "policy_zo_website_routes_access"],
-  database: ["policy_zo_databases_view"],
-  machine: ["policy_zo_machines_view"],
-  function: ["policy_zo_functions_view"],
-  workflow: ["policy_zo_workflows_view"],
-  file: ["policy_zo_knowledge_read"],
-  folder: ["policy_zo_knowledge_read"],
-};
-
-export type ResourceGrant = { id: string; scopeType: string; scopeId: string };
-
-/**
- * Lets a Space's groups view a resource, as the signed-in person: Zo allows
- * it only if they may share that resource. Returns the grants made and, when
- * Zo refused, why.
- */
-async function grantView(
-  accessToken: string,
-  workspaceId: string,
-  resource: ZoResource,
-  policies: readonly string[],
-  groups: readonly string[],
-): Promise<{ grants: ResourceGrant[]; refused: string | null }> {
-  const grants: ResourceGrant[] = [];
-  let refused: string | null = null;
-  for (const group of groups) {
-    try {
-      const made = await zoInvoke<{ id: string }>(accessToken, workspaceId, "zo.grant.create", {
-        assignee: { type: "group", id: group },
-        scope: { type: resource.resourceType, id: resource.id },
-        policy_ids: policies,
-      });
-      grants.push({ id: made.id, scopeType: resource.resourceType, scopeId: resource.id });
-    } catch (error) {
-      refused = error instanceof Error ? error.message : "Zo refused.";
-    }
-  }
-  return { grants, refused };
-}
-
-async function revokeGrants(accessToken: string, workspaceId: string, grants: readonly ResourceGrant[]) {
-  await Promise.all(
-    grants.map(async (grant) => {
-      try {
-        const { revision } = await zoInvoke<{ revision: number }>(accessToken, workspaceId, "zo.grant.get", {
-          grant_id: grant.id,
-        });
-        await zoInvoke(accessToken, workspaceId, "zo.grant.revoke", {
-          grant_id: grant.id,
-          scope: { type: grant.scopeType, id: grant.scopeId },
-          expected_revision: revision,
-        });
-      } catch (error) {
-        // Already gone, or no longer this person's to take back: Zo shows what is left on the resource.
-        console.error("grant not taken back", error instanceof ZoError ? `${error.status} ${error.code}` : "failed");
-      }
-    }),
-  );
-}
-
 /** How Zo is asked for one resource, by its kind. Zo answers only someone it lets read that resource. */
 const READ: Record<
   ZoResourceType,
@@ -657,10 +591,6 @@ const completed = (workspaceId: string, data: unknown): ActionReply => ({
   status: 200,
   body: { ok: true, value: { resourceId: workspaceId, status: "completed", data } },
 });
-const dataOf = <T>(reply: ActionReply): T | null => {
-  const body = reply.body as { ok?: boolean; value?: { data?: T } } | null;
-  return reply.status === 200 && body?.ok === true ? (body.value?.data ?? null) : null;
-};
 const inputOf = (request: ActionRequest) =>
   request.input && typeof request.input === "object" ? (request.input as Record<string, unknown>) : {};
 
@@ -692,37 +622,6 @@ export async function resourceAction(
   if (action === "cloud.post.create" && Array.isArray(input.references) && input.references.length) {
     const references = await withResourceTags(accessToken, workspaceId, input.references as PostReference[]);
     return forward({ ...request, input: { ...input, references } });
-  }
-  if (action === "cloud.space.resource.add") {
-    const reply = await forward(request);
-    const added = dataOf<{ groups?: string[] }>(reply);
-    const resource = input.resource as ZoResource | undefined;
-    if (!added || !resource || !added.groups?.length) return reply;
-    const policies = VIEW_POLICIES[resource.resourceType];
-    // Nothing in Zo gives a view of this kind alone, so who sees it is left as Zo already has it.
-    if (!policies) return completed(workspaceId, { ...added, groups: [] });
-    if (!accessToken) return completed(workspaceId, { ...added, shared: true, refused: null });
-    const { grants, refused } = await grantView(accessToken, workspaceId, resource, policies, added.groups);
-    if (grants.length)
-      await forward({
-        actionId: "cloud.space.resource.granted",
-        input: { actorId: input.actorId, resourceId: resource.id, grants },
-      });
-    return completed(workspaceId, { ...added, shared: grants.length === added.groups.length, refused });
-  }
-  if (action === "cloud.space.resource.remove") {
-    const reply = await forward(request);
-    const removed = dataOf<{ grants?: ResourceGrant[] }>(reply);
-    if (accessToken && removed?.grants?.length) await revokeGrants(accessToken, workspaceId, removed.grants);
-    return reply;
-  }
-  if (action === "cloud.space.delete" && accessToken) {
-    // A Zo group that still holds grants can't be deleted, so they are taken back before the Space goes.
-    const held = dataOf<{ grants?: ResourceGrant[] }>(
-      await forward({ actionId: "cloud.space.resource.grants", input: { actorId: input.actorId } }),
-    );
-    if (held?.grants?.length) await revokeGrants(accessToken, workspaceId, held.grants);
-    return forward(request);
   }
   return null;
 }

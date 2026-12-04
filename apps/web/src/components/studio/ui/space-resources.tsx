@@ -27,22 +27,18 @@ const host = (href: string | null | undefined) => {
 };
 
 /**
- * A Space's Zo resources as rows: its Websites, or its files. Each opens
- * where it lives in Zo, for whoever Zo lets in. One that is here because a
- * Post points at it has no Remove: it goes when the Post does.
+ * The Zo resources a Space's Posts point at, as rows: its Websites, or its
+ * files. Each opens where it lives in Zo, for whoever Zo lets in, and leaves
+ * the page when the last Post that points at it does.
  */
 export function SpaceResourceList({
   resources,
   label,
   onOpen,
-  onRemove,
-  busy,
 }: {
   resources: readonly CloudSpaceResource[];
   label: string;
   onOpen: (resource: CloudSpaceResource) => void;
-  onRemove: (resource: CloudSpaceResource) => void;
-  busy: boolean;
 }) {
   if (!resources.length) return null;
   return (
@@ -60,17 +56,6 @@ export function SpaceResourceList({
                 <small>{[kind.label, host(resource.href), resource.detail].filter(Boolean).join(" · ")}</small>
               </span>
             </button>
-            {resource.canRemove && (
-              <button
-                type="button"
-                className={s.smallButton}
-                disabled={busy}
-                aria-label={`Remove ${resource.label} from this Space`}
-                onClick={() => onRemove(resource)}
-              >
-                Remove
-              </button>
-            )}
           </div>
         );
       })}
@@ -82,13 +67,9 @@ export function SpaceResourceList({
 export function SpaceResourceChips({
   resources,
   onOpen,
-  onRemove,
-  busy,
 }: {
   resources: readonly CloudSpaceResource[];
   onOpen: (resource: CloudSpaceResource) => void;
-  onRemove: (resource: CloudSpaceResource) => void;
-  busy: boolean;
 }) {
   if (!resources.length) return null;
   return (
@@ -106,17 +87,6 @@ export function SpaceResourceChips({
               <Icon name={kind.icon} size={14} /> {resource.label}
               <span className={s.muted}> · {kind.label}</span>
             </button>
-            {resource.canRemove && (
-              <button
-                type="button"
-                className={s.chipMain}
-                disabled={busy}
-                aria-label={`Remove ${resource.label} from this Space`}
-                onClick={() => onRemove(resource)}
-              >
-                ×
-              </button>
-            )}
           </span>
         );
       })}

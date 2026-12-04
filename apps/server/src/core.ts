@@ -15,7 +15,6 @@ import {
   type CloudTopic,
   type PostBody,
   type ZoResource,
-  zoResourceSchema,
 } from "@zo-feed/contracts";
 import type { AgentRunner } from "./agents";
 import { z } from "zod";
@@ -69,18 +68,14 @@ type SpaceRow = {
   created_by: string;
   resources: SpaceResourceRow[];
 };
-/** A Zo grant made for a Space's group on a resource, as Zo needs it named to take it back. */
-type ResourceGrant = { id: string; scopeType: string; scopeId: string };
+/** A Zo resource on a Space's page: one its Posts point at. */
 type SpaceResourceRow = {
   id: string;
   type: ZoResource["resourceType"];
   label: string;
   href: string | null;
   added_by: string;
-  grants: ResourceGrant[];
   description?: string | null;
-  /** Here because a Post in the Space points at it. */
-  posted?: boolean;
 };
 /** A resource a Space's Post points at, as the newest such Post has it. */
 type ReferencedRow = {
@@ -239,9 +234,6 @@ const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'id', id, 'name', name, 'handle', handle, 'description', description, 'avatar', avatar, 'emoji', emoji,
   'links', links, 'home', home, 'viewers_group_id', viewers_group_id,
   'editors_group_id', editors_group_id, 'archived', archived, 'created_by', created_by,
-  'resources', (select coalesce(json_agg(json_build_object('id', r.resource_id, 'type', r.type, 'label', r.label,
-     'href', r.href, 'added_by', r.added_by, 'grants', r.grants) order by r.added_at, r.resource_id), '[]')
-     from space_resource r where r.space_id = space.id),
   'referenced', (select coalesce(json_agg(found.ref), '[]') from (
      select distinct on (ref->>'id') ref || jsonb_build_object('by', p.author_id) as ref
      from post p, jsonb_array_elements(p.refs) ref
@@ -251,34 +243,29 @@ const SPACES_SQL = `select coalesce(json_agg(json_build_object(
 ) order by home desc, lower(name)), '[]')::text as data from space`;
 
 /**
- * A Space's resources: the ones someone added to it, then every other one a
- * Post in it points at. Pointing at something in a Post is what puts it on the
- * Space's page; it is there for as long as such a Post is.
+ * A Space's resources are the ones its Posts point at. Pointing at something
+ * in a Post is the only thing that puts it on the Space's page, and it is
+ * there for as long as such a Post is. Nothing is added by hand, and being
+ * listed gives nobody access in Zo.
  */
-const withReferenced = (space: SpaceRow & { referenced?: ReferencedRow[] }): SpaceRow => {
+const withReferenced = (space: Omit<SpaceRow, "resources"> & { referenced?: ReferencedRow[] }): SpaceRow => {
   const { referenced = [], ...row } = space;
-  const kept = new Set(row.resources.map((resource) => resource.id));
   return {
     ...row,
-    resources: [
-      ...row.resources,
-      ...referenced.flatMap((ref): SpaceResourceRow[] =>
-        kept.has(ref.id) || !ref.label || !ref.resourceType
-          ? []
-          : [
-              {
-                id: ref.id,
-                type: ref.resourceType as ZoResource["resourceType"],
-                label: ref.label,
-                href: ref.href ?? null,
-                added_by: ref.by,
-                grants: [],
-                description: ref.description ?? null,
-                posted: true,
-              },
-            ],
-      ),
-    ],
+    resources: referenced.flatMap((ref): SpaceResourceRow[] =>
+      !ref.label || !ref.resourceType
+        ? []
+        : [
+            {
+              id: ref.id,
+              type: ref.resourceType as ZoResource["resourceType"],
+              label: ref.label,
+              href: ref.href ?? null,
+              added_by: ref.by,
+              description: ref.description ?? null,
+            },
+          ],
+    ),
   };
 };
 
@@ -333,7 +320,10 @@ export function createServer(deps: {
   const readSpaces = () => {
     if (!spaceCache || Date.now() - spaceCache.at > SPACE_TTL_MS) {
       const rows = db.run([{ sql: SPACES_SQL }, { sql: EVERY_GROUPS_SQL }]).then((data) => {
-        const [spaces, groups] = data as [(SpaceRow & { referenced?: ReferencedRow[] })[], EveryGroups];
+        const [spaces, groups] = data as [
+          (Omit<SpaceRow, "resources"> & { referenced?: ReferencedRow[] })[],
+          EveryGroups,
+        ];
         return [spaces.map(withReferenced), groups] as [SpaceRow[], EveryGroups];
       });
       spaceCache = { at: Date.now(), rows };
@@ -484,8 +474,6 @@ export function createServer(deps: {
           label: resource.label,
           href: resource.href,
           addedBy: resource.added_by,
-          canRemove: !resource.posted && (manages(space) || resource.added_by === caller.id),
-          ...(resource.posted ? { fromPosts: true } : {}),
           ...(resource.description ? { description: resource.description } : {}),
         })),
         audience: audienceOf(space),
@@ -1089,7 +1077,10 @@ export function createServer(deps: {
       `Editors: ${named("editor") || "none"}`,
       `Viewers: ${named("viewer") || "none"}`,
       ...(space.resources.length
-        ? ["Zo resources this Space keeps:", ...space.resources.map((resource) => `  - ${resourceLine(resource)}`)]
+        ? [
+            "Zo resources this Space's Posts point at:",
+            ...space.resources.map((resource) => `  - ${resourceLine(resource)}`),
+          ]
         : []),
       "",
       "The thread, oldest first:",
@@ -1413,17 +1404,6 @@ export function createServer(deps: {
           input: { name: "Launch", tags: ["launch", "onboarding"] },
         },
         "cloud.topic.delete": { does: "Deletes a Topic. Its Posts stay.", input: { topicId: "<topic id>" } },
-        "cloud.space.resource.add": {
-          does: "Keeps a Zo resource (a Website, file, database, machine, Function or Workflow) on a Space's page. The answer lists `groups`: grant each one view of the resource in Zo yourself, then report those grants with `cloud.space.resource.granted` ({actorId, resourceId, grants: [{id, scopeType, scopeId}]}).",
-          input: {
-            actorId: "<space id>",
-            resource: { id: "<resource id>", resourceType: "website", label: "Launch site", href: "https://…" },
-          },
-        },
-        "cloud.space.resource.remove": {
-          does: "Takes a resource off a Space's page. The answer lists the Zo grants made for it, for you to revoke.",
-          input: { actorId: "<space id>", resourceId: "<resource id>" },
-        },
         "artifact.upload.prepare": {
           does: 'Reserves room for a file, up to 50 MB, headed for a Post in a Space you post in. PUT the bytes to the `uploadUrl` in the answer with the `requiredHeaders`, then call `artifact.upload.complete` ({resourceId, payload: {uploadIntentId, name, kind: "uploaded_file"}}) and pass its `artifactId` in `artifactIds` on `cloud.post.create`.',
           input: { resourceId: "<space id>", payload: { size: 48213, mimeType: "image/png" } },
@@ -1923,105 +1903,6 @@ export function createServer(deps: {
     return { id: space.id, spaceId: space.id };
   }
 
-  const resourcePayload = (raw: Record<string, unknown>) =>
-    (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
-  const editableSpace = (ctx: Context, actorId: unknown) => {
-    const space = ctx.spaces.find((candidate) => candidate.id === actorId);
-    if (!space || !ctx.roles.has(space.id)) throw actionNotFound("That Space is unavailable.");
-    return space;
-  };
-
-  /**
-   * Keeps a Zo resource with a Space, so it shows on the Space's page. Anyone
-   * who can post there can add one. The answer names the groups the Space's
-   * people are in: the caller then asks Zo, as itself, to let those groups
-   * view the resource, and reports the grants back with `granted`.
-   */
-  async function addSpaceResource(ctx: Context, raw: Record<string, unknown>) {
-    const payload = resourcePayload(raw);
-    const space = editableSpace(ctx, payload.actorId);
-    if (!ctx.writable.includes(space.id)) throw actionRefused("Only people who can post in this Space can add to it.");
-    const parsed = zoResourceSchema.safeParse(payload.resource);
-    if (!parsed.success) throw actionRefused("That isn't something Zo Feed can add to a Space.");
-    const resource = parsed.data;
-    await db.run([
-      {
-        sql: `insert into space_resource (space_id, resource_id, type, label, href, added_by)
-              values ($1, $2, $3, $4, $5, $6)
-              on conflict (space_id, resource_id) do update set label = excluded.label, href = excluded.href`,
-        params: [space.id, resource.id, resource.resourceType, resource.label, resource.href ?? null, ctx.caller.id],
-      },
-    ]);
-    forgetSpaces();
-    const held = await ensureGroups(space).catch(() => null);
-    // Whoever is in every Space is in this one, so their two groups are let in too.
-    const [, every] = await readSpaces();
-    return {
-      spaceId: space.id,
-      resourceId: resource.id,
-      groups: [held?.viewers, held?.editors, every.viewer, every.editor].filter((id): id is string => !!id),
-    };
-  }
-
-  /** Records the Zo grants the app made for a resource just added, so removing it can take them back. */
-  async function recordResourceGrants(ctx: Context, raw: Record<string, unknown>) {
-    const payload = resourcePayload(raw);
-    const space = editableSpace(ctx, payload.actorId);
-    const grants = (Array.isArray(payload.grants) ? payload.grants : [])
-      .filter(
-        (grant): grant is ResourceGrant =>
-          !!grant &&
-          typeof grant === "object" &&
-          ["id", "scopeType", "scopeId"].every((key) => typeof (grant as Record<string, unknown>)[key] === "string"),
-      )
-      .slice(0, 8)
-      .map(({ id, scopeType, scopeId }) => ({ id, scopeType, scopeId }));
-    await db.run([
-      {
-        sql: `update space_resource set grants = $3::jsonb where space_id = $1 and resource_id = $2 and added_by = $4`,
-        params: [space.id, String(payload.resourceId ?? ""), JSON.stringify(grants), ctx.caller.id],
-      },
-    ]);
-    forgetSpaces();
-    return { spaceId: space.id, grants: grants.length };
-  }
-
-  const mayRemoveResource = (ctx: Context, space: SpaceRow, resource: SpaceResourceRow) =>
-    ctx.manages(space) || resource.added_by === ctx.caller.id;
-
-  /** Takes a resource out of a Space. The answer carries the Zo grants made for it, for the app to take back. */
-  async function removeSpaceResource(ctx: Context, raw: Record<string, unknown>) {
-    const payload = resourcePayload(raw);
-    const space = editableSpace(ctx, payload.actorId);
-    const resource = space.resources.find((candidate) => candidate.id === payload.resourceId);
-    if (!resource) return { spaceId: space.id, grants: [] };
-    if (!mayRemoveResource(ctx, space, resource))
-      throw actionRefused("Only whoever added this, the Space's maker or a workspace owner can remove it.");
-    // The grants come from the row as it is deleted, never from what was remembered of the Space.
-    const [gone] = (await db.run([
-      {
-        sql: `with gone as (delete from space_resource where space_id = $1 and resource_id = $2 returning grants)
-              select coalesce((select grants from gone), '[]'::jsonb)::text as data`,
-        params: [space.id, resource.id],
-      },
-    ])) as [ResourceGrant[]];
-    forgetSpaces();
-    return { spaceId: space.id, grants: gone };
-  }
-
-  /** The Zo grants made for a Space's resources, for whoever is about to delete the Space to take back first. */
-  async function spaceResourceGrants(ctx: Context, raw: Record<string, unknown>) {
-    const space = requireSpace(ctx, String(resourcePayload(raw).actorId ?? ""));
-    const [grants] = (await db.run([
-      {
-        sql: `select coalesce(json_agg(grant_row), '[]')::text as data
-              from space_resource r, jsonb_array_elements(r.grants) grant_row where r.space_id = $1`,
-        params: [space.id],
-      },
-    ])) as [ResourceGrant[]];
-    return { spaceId: space.id, grants };
-  }
-
   /** What the workspace itself makes someone in every Space, and why. */
   const givenEverywhere = (ctx: Context, id: string): { role: Role; from: "owner" | "everywhere" } | null =>
     ctx.owners.has(id)
@@ -2506,14 +2387,6 @@ export function createServer(deps: {
         return { graph: { people: contacts(ctx, false), spaces: [], relationships: relationships(ctx) } };
       case "cloud.space.access.read":
         return readAccess(ctx, input);
-      case "cloud.space.resource.add":
-        return addSpaceResource(ctx, input);
-      case "cloud.space.resource.granted":
-        return recordResourceGrants(ctx, input);
-      case "cloud.space.resource.remove":
-        return removeSpaceResource(ctx, input);
-      case "cloud.space.resource.grants":
-        return spaceResourceGrants(ctx, input);
       case "person.access.set":
         return setAccess(ctx, input, false);
       case "person.access.revoke":

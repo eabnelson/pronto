@@ -505,55 +505,6 @@ describe("Zo resources", () => {
     ).rejects.toThrow();
   });
 
-  test("a Space keeps resources, and names its groups so they can be let in", async () => {
-    const groups = localGroups();
-    const fresh = await createLocalServer({ directory: localDirectory(SAMPLE_WORKSPACE, groups.groups), groups });
-    const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
-      fresh.server.handle(caller, action, input) as Promise<T>;
-    const space = async (caller: Caller, id: string) =>
-      (await ask<FeedState>(caller, "cloud.state.read", { mode: "latest" })).actors.find((actor) => actor.id === id);
-    type Added = { groups: string[] };
-
-    // Home keeps resources like any Space, and gets its two groups the first time they are needed.
-    const home = { id: (await ask<FeedState>(alex, "cloud.bootstrap")).homeId };
-    const inHome = await ask<Added>(alex, "cloud.space.resource.add", { actorId: home.id, resource: site });
-    expect(inHome.groups.sort()).toEqual(Object.keys(groups.groups).sort());
-    expect(inHome.groups).toHaveLength(2);
-    expect((await space(alex, home.id))?.resources).toEqual([{ ...site, addedBy: "usr_alex", canRemove: true }]);
-
-    const closed = await ask<{ id: string }>(sam, "cloud.space.create", { name: "Board" });
-    const own = Object.keys(groups.groups).filter((group) => !inHome.groups.includes(group));
-    await ask(sam, "person.access.set", { payload: { personId: "usr_jo", rootSpaceId: closed.id, role: "viewer" } });
-    // A Viewer cannot add; an Editor can.
-    expect((await refusal(ask(jo, "cloud.space.resource.add", { actorId: closed.id, resource: site }))).code).toBe(
-      "invalid_input",
-    );
-    const added = await ask<Added>(sam, "cloud.space.resource.add", { actorId: closed.id, resource: site });
-    expect(added.groups.sort()).toEqual(own.sort());
-    // Whoever is in every Space is let in too, through their own two groups.
-    await ask(alex, "cloud.access.everywhere.set", { actorId: "agt_scout", role: "viewer" });
-    const again = await ask<Added>(sam, "cloud.space.resource.add", { actorId: closed.id, resource: site });
-    expect(again.groups).toHaveLength(4);
-    const grants = added.groups.map((group, index) => ({ id: `grant_${index}`, scopeType: "website", scopeId: group }));
-    await ask(sam, "cloud.space.resource.granted", { actorId: closed.id, resourceId: site.id, grants });
-    expect((await space(jo, closed.id))?.resources).toEqual([{ ...site, addedBy: "usr_sam", canRemove: false }]);
-    expect(
-      (await refusal(ask(jo, "cloud.space.resource.remove", { actorId: closed.id, resourceId: site.id }))).message,
-    ).toContain("Only whoever added this");
-    expect(
-      (await ask<{ grants: unknown[] }>(sam, "cloud.space.resource.grants", { actorId: closed.id })).grants,
-    ).toEqual(grants);
-    expect(
-      (
-        await ask<{ grants: unknown[] }>(sam, "cloud.space.resource.remove", {
-          actorId: closed.id,
-          resourceId: site.id,
-        })
-      ).grants,
-    ).toEqual(grants);
-    expect((await space(sam, closed.id))?.resources).toEqual([]);
-  });
-
   test("a Space lists every resource its Posts point at, for as long as they do", async () => {
     const { server: s } = await createLocalServer({ everywhere: EVERYONE });
     const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
@@ -574,27 +525,21 @@ describe("Zo resources", () => {
       parentId: first.id,
       references: [{ kind: "resource", ...task }],
     });
-    // Nobody takes one of these out of the Space: it is there because a Post points at it.
-    expect(await kept(sam)).toEqual([
-      {
-        ...site,
-        addedBy: "usr_sam",
-        canRemove: false,
-        fromPosts: true,
-        description: "The public page for the spring launch.",
-      },
-      { ...task, addedBy: "usr_jo", canRemove: false, fromPosts: true },
-    ]);
+    // Pointing at it in a Post is all that lists it, for a Viewer of the Space as for its maker.
+    const listed = [
+      { ...site, addedBy: "usr_sam", description: "The public page for the spring launch." },
+      { ...task, addedBy: "usr_jo" },
+    ];
+    expect(await kept(sam)).toEqual(listed);
+    expect(await kept(jo)).toEqual(listed);
     expect((await ask<CloudPost>(jo, "cloud.post.read", { postId: first.id })).references).toEqual([
       { kind: "resource", ...site, available: true, description: "The public page for the spring launch." },
     ]);
-    // One that is also added to the Space is listed once, as added.
-    await ask(sam, "cloud.space.resource.add", { actorId: id, resource: task });
-    expect((await kept(sam))?.map((resource) => [resource.id, resource.fromPosts ?? false])).toEqual([
-      ["tsk_copy", false],
-      ["res_site", true],
-    ]);
-    await ask(sam, "cloud.space.resource.remove", { actorId: id, resourceId: task.id });
+    // Nothing is added to a Space by hand, or taken out of it.
+    for (const action of ["cloud.space.resource.add", "cloud.space.resource.remove"])
+      expect((await refusal(ask(sam, action, { actorId: id, resource: task, resourceId: task.id }))).code).not.toBe(
+        "none",
+      );
     // A Post that goes takes what only it pointed at.
     await ask(jo, "cloud.post.delete", { postId: second.id });
     expect((await kept(sam))?.map((resource) => resource.id)).toEqual(["res_site"]);
@@ -928,8 +873,10 @@ describe("agents", () => {
     await ask(sam, "cloud.space.access.set", { spaceId: id, actorId: "agt_scout", role: "editor" });
     expect(groups.groups.grp_agents).toEqual(["agt_scout"]);
     const orders = { id: "res_orders", label: "Orders", resourceType: "database" as const, href: null };
-    await ask(sam, "cloud.space.resource.add", { actorId: id, resource: orders });
-    const earlier = await say(s, sam, "The launch date moved to the 14th", { destinationId: id });
+    const earlier = await say(s, sam, "The launch date moved to the 14th", {
+      destinationId: id,
+      references: [{ kind: "resource", ...orders }],
+    });
     const site = { id: "res_launch_site", label: "Launch site", resourceType: "website" as const };
     const asked = await say(s, sam, "@scout update the countdown on the site #launch", {
       destinationId: id,

@@ -1150,12 +1150,10 @@ export interface PostTagResults {
 }
 
 /** A Zo resource kept with a Space. */
+/** A Zo resource on a Space's page. It is there because a Post in the Space points at it, and for as long as one does. */
 export interface CloudSpaceResource extends ZoResource {
+  /** Who wrote the newest Post that points at it. */
   addedBy: string;
-  /** The viewer may take it out of the Space. Never true for one that is here because a Post points at it. */
-  canRemove: boolean;
-  /** Here because a Post in the Space points at it, not because someone added it to the Space. */
-  fromPosts?: boolean;
   description?: string;
   /** Set by the app when Zo does not let the viewer see it: it is then left off the page. */
   available?: boolean;
