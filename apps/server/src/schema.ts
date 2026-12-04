@@ -114,6 +114,33 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       )`,
     ],
   },
+  {
+    name: "0004-files",
+    statements: [
+      // A file someone uploaded for a Post. The bytes live in the file store (a Zo Knowledge
+      // folder); this row holds what the feed shows and which Post carries it.
+      // A row goes: reserved (store_file_id null) -> saved -> attached (post_id and attached_at set).
+      // Deleting its Post empties post_id, which marks the file for removal from the store.
+      `create table file (
+        id text primary key,
+        space_id text not null,
+        created_by text not null,
+        post_id text references post(id) on delete set null,
+        position integer not null default 0,
+        name text not null default '',
+        mime_type text not null,
+        size bigint not null,
+        sha256 text,
+        store_upload_id text not null,
+        upload_url text,
+        store_file_id text,
+        created_at timestamptz not null default now(),
+        attached_at timestamptz
+      )`,
+      `create index file_post on file (post_id, position, id)`,
+      `create index file_loose on file (created_at) where post_id is null`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

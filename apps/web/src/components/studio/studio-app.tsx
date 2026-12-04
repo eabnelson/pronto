@@ -954,9 +954,16 @@ export function StudioApp({
     !!draft &&
     ((!draft.parentId && !draft.chosen) ||
       state.actors.find((a) => a.id === draft.destinationId)?.ownerId === state.me.ownerId);
-  /** A reply's files upload to its Space: your own, or one shared with you to edit. */
+  /** A Post's files upload to its Space: any Space you can post to. */
   const canUpload =
-    canAttach || (!!draft && state.actors.find((a) => a.id === draft.destinationId)?.shared?.role === "editor");
+    canAttach ||
+    (!!draft &&
+      (() => {
+        const destination = state.actors.find((a) => a.id === draft.destinationId);
+        return (
+          destination?.shared?.role === "editor" || (destination?.kind === "space" && destination.canPost === true)
+        );
+      })());
   /** Something to post, and nothing else going on. */
   const postSync = useSyncedDraft({
     actions,
@@ -2874,11 +2881,15 @@ export function StudioApp({
                                   ? "Like a post to find it here."
                                   : view === "profile" && (profileTab === "apps" || profileTab === "files")
                                     ? activeActor.canPost
-                                      ? `Add ${profileTab === "apps" ? "a Website" : "a file"} from this workspace with Add from Zo.`
+                                      ? profileTab === "apps"
+                                        ? "Add a Website from this workspace with Add from Zo."
+                                        : "Files posted here show up in this tab. Add one already in Zo with Add from Zo."
                                       : "Nothing has been added here yet."
-                                    : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
-                                      ? "Zo Feed doesn’t show these yet."
-                                      : "Share a thought, a question or an update with your workspace."
+                                    : view === "profile" && profileTab === "media"
+                                      ? "Photos and videos posted here show up in this tab."
+                                      : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
+                                        ? "Zo Feed doesn’t show these yet."
+                                        : "Share a thought, a question or an update with your workspace."
                               }
                             >
                               {view !== "liked" && !(view === "profile" && profileTab !== "posts") && (

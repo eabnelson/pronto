@@ -35,7 +35,9 @@ export async function answer(
       : {};
   try {
     const data = await server.handle(caller, actionId, input);
-    if (!READ.test(actionId)) return { ok: true, value: { resourceId, status: "completed", data } };
+    // A finished upload answers as the file it made, which is how the screens learn its id.
+    const made = actionId === "artifact.upload.complete" ? (data as { artifactId?: string } | null)?.artifactId : null;
+    if (!READ.test(actionId)) return { ok: true, value: { resourceId: made ?? resourceId, status: "completed", data } };
     const digest = await digestOf(data);
     if (request.knownDigest === digest) return { ok: true, unchanged: true, digest };
     return { ok: true, value: { resourceId, status: "completed", data }, digest };

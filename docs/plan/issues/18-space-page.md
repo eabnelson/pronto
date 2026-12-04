@@ -17,3 +17,7 @@ What belongs to a Space is what an Editor added: by tagging it with `@` in one o
 The `@` picker in the composer searches people, agents and resources together, grouped. People and agents come from the server (ticket 07). Resources are the ones the signed-in person can see in Zo: `zo.workspace.list_resources` when they may call it, file search always, and the resources of the Spaces they are in. A picked resource becomes a `resource` part in the Post (ticket 06).
 
 Check the same flow on iOS in ticket 11.
+
+## What shipped
+
+Shipped on 3 and 4 December 2026: a Space's page has Posts, Websites, Media and Files. Websites and Files list the Zo resources added to the Space; Media and Files also show the Posts that carry photos, videos and other files.

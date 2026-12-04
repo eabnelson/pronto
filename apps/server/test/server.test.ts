@@ -9,6 +9,7 @@ import {
   localGroups,
   LOCAL_WORKSPACE_ID,
   SAMPLE_WORKSPACE,
+  type LocalFiles,
 } from "../src/local";
 
 const alex: Caller = { kind: "person", id: "usr_alex" };
@@ -550,5 +551,146 @@ describe("agents", () => {
     expect(outcomeFrom(history, ["t1"])).toEqual({ state: "failed", turnId: "t2", reason: "model_error" });
     expect(outcomeFrom(history, ["t1", "t2"])).toEqual({ state: "running" });
     expect(outcomeFrom([], [])).toEqual({ state: "running" });
+  });
+});
+
+describe("files in Posts", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+
+  /** Uploads one file the way the apps do: reserve, send the bytes, save. */
+  async function upload(
+    s: Server,
+    files: LocalFiles,
+    caller: Caller,
+    spaceId: string,
+    name: string,
+    mimeType: string,
+    content = "file bytes",
+  ) {
+    const data = bytes(content);
+    const prepared = (await s.handle(caller, "artifact.upload.prepare", {
+      resourceId: spaceId,
+      payload: { size: data.length, mimeType },
+    })) as { uploadIntentId: string; uploadUrl: string };
+    const target = (await s.handle(caller, "cloud.upload.target", { uploadIntentId: prepared.uploadIntentId })) as {
+      uploadUrl: string;
+    };
+    expect(files.put(target.uploadUrl.replace("local-upload:", ""), data)).toBe(true);
+    const saved = (await s.handle(caller, "artifact.upload.complete", {
+      resourceId: spaceId,
+      payload: { uploadIntentId: prepared.uploadIntentId, name, kind: "uploaded_file" },
+    })) as { artifactId: string };
+    return saved.artifactId;
+  }
+
+  test("a Post carries uploaded files, and the Media and Files tabs find it", async () => {
+    const { server: s, files } = await createLocalServer();
+    const home = ((await s.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
+    const photo = await upload(s, files, alex, home, "Launch day.png", "image/png");
+    const notes = await upload(s, files, alex, home, "Notes.pdf", "application/pdf");
+    const made = (await s.handle(alex, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "",
+      artifactIds: [photo, notes],
+    })) as { id: string };
+    const read = (await s.handle(sam, "cloud.post.read", { postId: made.id })) as CloudPost;
+    expect(read.artifacts.map((file) => [file.name, file.mimeType, file.url])).toEqual([
+      ["Launch day.png", "image/png", `/artifacts/${photo}`],
+      ["Notes.pdf", "application/pdf", `/artifacts/${notes}`],
+    ]);
+    const tab = async (postFilter: string) =>
+      ((await s.handle(sam, "cloud.state.read", { scopeId: home, postFilter })) as FeedState).posts.map((p) => p.id);
+    expect(await tab("media")).toEqual([made.id]);
+    expect(await tab("files")).toEqual([made.id]);
+    await s.handle(alex, "cloud.post.create", { clientId: crypto.randomUUID(), text: "Just words" });
+    expect(await tab("media")).toEqual([made.id]);
+    // Whoever can see the Post can fetch the file.
+    const file = (await s.handle(sam, "cloud.artifact.read", { artifactId: photo, address: true })) as {
+      name: string;
+      address: string;
+    };
+    expect(file.name).toBe("Launch day.png");
+    expect(new TextDecoder().decode(files.bytes(file.address.replace("local-file:", ""))!)).toBe("file bytes");
+  });
+
+  test("an upload is its uploader's until it is posted, and a file goes on one Post only", async () => {
+    const { server: s, files } = await createLocalServer();
+    const home = ((await s.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
+    const mine = await upload(s, files, alex, home, "Draft.txt", "text/plain");
+    expect((await refusal(s.handle(sam, "cloud.artifact.read", { artifactId: mine }))).code).toBe("not_found");
+    const attempt = (caller: Caller) =>
+      s.handle(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text: "Mine now", artifactIds: [mine] });
+    expect((await refusal(attempt(sam))).message).toContain("missing");
+    await attempt(alex);
+    expect((await refusal(attempt(alex))).message).toContain("missing");
+    // An upload whose bytes never came is not kept.
+    const prepared = (await s.handle(alex, "artifact.upload.prepare", {
+      resourceId: home,
+      payload: { size: 4, mimeType: "text/plain" },
+    })) as { uploadIntentId: string };
+    const unfinished = s.handle(alex, "artifact.upload.complete", {
+      payload: { uploadIntentId: prepared.uploadIntentId, name: "Never sent.txt", kind: "uploaded_file" },
+    });
+    expect((await refusal(unfinished)).message).toContain("didn't finish");
+    const tooBig = s.handle(alex, "artifact.upload.prepare", {
+      resourceId: home,
+      payload: { size: 51 * 1024 * 1024, mimeType: "video/mp4" },
+    });
+    expect((await refusal(tooBig)).message).toContain("50 MB");
+  });
+
+  test("a private Space's files are for its people, and deleting a Post removes its files", async () => {
+    const groups = localGroups();
+    const { server: s, files } = await createLocalServer({
+      directory: localDirectory(SAMPLE_WORKSPACE, groups.groups),
+      groups,
+    });
+    const space = (await s.handle(sam, "cloud.space.create", { name: "Board", open: false })) as { id: string };
+    const deck = await upload(s, files, sam, space.id, "Deck.pdf", "application/pdf");
+    const made = (await s.handle(sam, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      destinationId: space.id,
+      text: "For the board",
+      artifactIds: [deck],
+    })) as { id: string };
+    expect((await refusal(s.handle(jo, "cloud.artifact.read", { artifactId: deck }))).code).toBe("not_found");
+    expect((await refusal(upload(s, files, jo, space.id, "Mine.txt", "text/plain"))).message).toContain("Space");
+    const address = (
+      (await s.handle(sam, "cloud.artifact.read", { artifactId: deck, address: true })) as {
+        address: string;
+      }
+    ).address.replace("local-file:", "");
+    expect(files.bytes(address)).not.toBeNull();
+    await s.handle(sam, "cloud.post.delete", { postId: made.id });
+    expect(files.bytes(address)).toBeNull();
+    expect((await refusal(s.handle(sam, "cloud.artifact.read", { artifactId: deck }))).code).toBe("not_found");
+  });
+
+  test("editing a Post keeps, adds and drops files", async () => {
+    const { server: s, files } = await createLocalServer();
+    const home = ((await s.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
+    const first = await upload(s, files, alex, home, "One.png", "image/png");
+    const second = await upload(s, files, alex, home, "Two.png", "image/png");
+    const made = (await s.handle(alex, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "Two photos",
+      artifactIds: [first, second],
+    })) as { id: string };
+    const third = await upload(s, files, alex, home, "Three.png", "image/png");
+    await s.handle(alex, "cloud.post.update", {
+      postId: made.id,
+      revision: 1,
+      body: {
+        version: 1,
+        parts: [
+          { id: "t", kind: "text", text: "Now two others" },
+          { id: "a", kind: "image", artifactId: third },
+          { id: "b", kind: "image", artifactId: first },
+        ],
+      },
+    });
+    const read = (await s.handle(alex, "cloud.post.read", { postId: made.id })) as CloudPost;
+    expect(read.artifacts.map((file) => file.name)).toEqual(["Three.png", "One.png"]);
+    expect((await refusal(s.handle(alex, "cloud.artifact.read", { artifactId: second }))).code).toBe("not_found");
   });
 });

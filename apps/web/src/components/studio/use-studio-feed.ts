@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CloudFeedState } from "@zo-feed/contracts";
+import { useLiveHints } from "./live-hints";
 import { mergePolledPage } from "./merge-polled-page";
 import { pollBackoff, POLL_FAST_MS, serverStateIsFresh, startPolling } from "./poll-activity";
 import { keepsContent, ServerUnreachableError } from "./read-failure";
@@ -303,6 +304,15 @@ export function useStudioFeed(options: Options, adapter?: FeedReader) {
       finish();
     }
   }, [read, input, key, refresh, remember, fail, begin]);
+
+  // A hint that the workspace changed reads the feed now instead of at the next check.
+  const hintedPoll = useRef(poll);
+  useEffect(() => {
+    hintedPoll.current = poll;
+  });
+  useLiveHints((hint) => {
+    if (hint.type === "feed" && ready) void hintedPoll.current().catch(() => {});
+  });
 
   useEffect(() => {
     if (!ready) return;

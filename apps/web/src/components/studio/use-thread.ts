@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ThreadPostEntry } from "@zo-feed/contracts";
-import { POLL_LIVE_MS, threadHintId, useLiveHints } from "./live-hints";
+import { threadHintId, useLiveHints } from "./live-hints";
 import { pollBackoff, POLL_FAST_MS, startPolling } from "./poll-activity";
 import { keepsContent } from "./read-failure";
 import type { PageLoad } from "./ui/infinite-scroll";
@@ -57,8 +57,10 @@ export function useThread(
   /** Reads now, for a hint; set while a thread is open. */
   const hinted = useRef<() => void>(() => {});
   const rootId = state?.post.id === postId ? (state?.root?.id ?? state?.post.id ?? null) : null;
-  const live = useLiveHints(
+  useLiveHints(
     (hint) => {
+      // A workspace-wide hint may be about this thread, and reading to find out is cheap.
+      if (hint.type === "feed") hinted.current();
       if (hint.type === "thread" && rootId !== null && hint.rootId === threadHintId(rootId)) hinted.current();
     },
     rootId !== null ? { type: "thread", rootId: threadHintId(rootId) } : null,
@@ -160,7 +162,8 @@ export function useThread(
               (entry) => "workState" in entry && entry.workState === "running",
             )
           : false;
-        return awaited ? POLL_FAST_MS : live ? POLL_LIVE_MS : pollBackoff(quiet);
+        // Hints cover what people do in the app, not an agent posting by itself, so the usual checks stay.
+        return awaited ? POLL_FAST_MS : pollBackoff(quiet);
       },
     });
     // Hints that land during a read are answered by one more read after it.
@@ -189,7 +192,7 @@ export function useThread(
       if (pending.current?.id === postId) pending.current = null;
       stop();
     };
-  }, [postId, readThread, idle, live]);
+  }, [postId, readThread, idle]);
   return {
     data: state?.post.id === postId ? state : null,
     pageCount: loadedPages,

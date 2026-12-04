@@ -3,6 +3,7 @@ import type { AgentOutcome, AgentRunner } from "./agents";
 import { createServer, type Server } from "./core";
 import { migrate, SqlError, type Db, type Statement } from "./db";
 import type { Directory, DirectoryState, GroupAdmin } from "./directory";
+import { UploadNotFinished, type FileStore } from "./files";
 
 /**
  * The workspace server on this computer: Postgres in memory and a made-up
@@ -122,20 +123,64 @@ export function localAgents(
   };
 }
 
+/**
+ * Stand-in file store: bytes kept in memory. `put` is what sending an
+ * upload's bytes does, and `bytes` what fetching a file's address returns.
+ */
+export type LocalFiles = FileStore & {
+  put(uploadId: string, bytes: Uint8Array): boolean;
+  bytes(fileId: string): Uint8Array | null;
+};
+export function localFiles(): LocalFiles {
+  const uploads = new Map<string, { size: number; bytes: Uint8Array | null }>();
+  const kept = new Map<string, Uint8Array>();
+  return {
+    async prepare(file) {
+      const uploadId = `upl_${file.id}`;
+      uploads.set(uploadId, { size: file.size, bytes: null });
+      return { uploadId, uploadUrl: `local-upload:${uploadId}` };
+    },
+    async save(uploadId) {
+      const upload = uploads.get(uploadId);
+      if (!upload?.bytes) throw new UploadNotFinished("The upload has not finished.");
+      const fileId = `fil_${uploadId.slice(4)}`;
+      kept.set(fileId, upload.bytes);
+      uploads.delete(uploadId);
+      return { fileId };
+    },
+    async address(fileId) {
+      if (!kept.has(fileId)) throw new Error("not_found");
+      return `local-file:${fileId}`;
+    },
+    async remove(fileId) {
+      if (!kept.delete(fileId)) throw new Error("not_found");
+    },
+    put(uploadId, bytes) {
+      const upload = uploads.get(uploadId);
+      if (!upload || upload.size !== bytes.length) return false;
+      upload.bytes = bytes;
+      return true;
+    },
+    bytes: (fileId) => kept.get(fileId) ?? null,
+  };
+}
+
 export const LOCAL_WORKSPACE_ID = "wsp_local";
 
 export async function createLocalServer(
-  options: { directory?: Directory; agents?: AgentRunner; groups?: GroupAdmin } = {},
-): Promise<{ server: Server; db: Db }> {
+  options: { directory?: Directory; agents?: AgentRunner; groups?: GroupAdmin; files?: LocalFiles } = {},
+): Promise<{ server: Server; db: Db; files: LocalFiles }> {
   const db = localDb();
   await migrate(db);
   const groups = localGroups();
+  const files = options.files ?? localFiles();
   const server = createServer({
     db,
     directory: options.directory ?? localDirectory(SAMPLE_WORKSPACE, groups.groups),
     config: { workspaceId: LOCAL_WORKSPACE_ID },
     agents: options.agents ?? localAgents(undefined, 4000),
     groups: options.groups ?? groups,
+    files,
   });
-  return { server, db };
+  return { server, db, files };
 }

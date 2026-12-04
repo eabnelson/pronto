@@ -14,12 +14,15 @@ import { createServer, type Caller, type Server } from "./core";
 import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
 import { zoDirectory, zoGroups } from "./directory";
 import { answer } from "./envelope";
+import { zoFiles } from "./files";
 
 declare const __ZO_FEED_CONFIG__: {
   workspaceId: string;
   workspaceName: string;
   databaseId: string;
   ownersGroupId: string;
+  /** The protected Knowledge folder that holds the files of Posts. Without it, Posts carry no files. */
+  uploadsFolderId?: string;
   /** The sign-in clients whose ID tokens this server accepts. */
   clientIds: string[];
   version: string;
@@ -44,6 +47,7 @@ function serverFor(ctx: Context): Promise<Server> {
         config: { workspaceId: CONFIG.workspaceId },
         agents: zoAgents(zo),
         groups: zoGroups(zo, CONFIG.workspaceId),
+        ...(CONFIG.uploadsFolderId ? { files: zoFiles(zo, CONFIG.uploadsFolderId) } : {}),
       }),
     );
     ready = starting;

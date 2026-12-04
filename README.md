@@ -8,7 +8,16 @@ A feed-style client for a Zo workspace. The workspace is the backend: its people
 
 ## Status
 
-Early. The web app signs in with Zo and reads and writes a workspace's feed through that workspace's own Zo Feed server: Latest, Topics, Spaces, Posts, replies, likes and search. Every Space is open to the whole workspace for now. Spaces with their own Viewers and Editors, agents posting from Zo, `@` resources, media and files come next. Web comes first; native iOS and desktop apps follow once the web app works end to end.
+Early. The web app signs in with Zo and reads and writes a workspace's feed through that workspace's own Zo Feed server:
+
+- Latest, Topics, Spaces, Posts, replies, likes and search.
+- **Spaces with their own people.** A Space is open to the whole workspace, or has Viewers and Editors: two Zo groups the server makes and changes when you share the Space from the app.
+- **Agents.** Tag any workspace agent in a Post and its answer is posted as a reply; an agent can also read the feed and post by itself through the server's Function.
+- **Zo resources.** A Post can point at a Website, database, machine, Function, Workflow or file, picked from what the signed-in person can see in Zo. A Space keeps resources on its page and, when it has its own people, asks Zo to let them view each one.
+- **Photos, videos and files** in Posts, up to 50 MB each, stored in the workspace's Knowledge.
+- **Live updates.** A change made in the app shows at once for everyone who has the app open; the app's regular checks catch everything else.
+
+Not yet: reposts, polls and other widgets, Chats, notifications, resized photos and streamed video, and hints for changes made outside the app (an agent posting by itself shows at the next check). Web comes first; native iOS and desktop apps follow once the web app works end to end.
 
 The design and screens started as a copy of the Pronto feed. The plan, and what was learned from testing against a live workspace, is in [docs/plan](docs/plan/spec.md).
 
@@ -17,6 +26,8 @@ The design and screens started as a copy of the Pronto feed. The plan, and what 
 - **The workspace server** (`apps/server`) is one Zo Function and one Zo database in the workspace. It holds the Spaces, Posts, likes and Topics, and asks Zo who the workspace's people and agents are. Nothing about a feed is stored outside the workspace.
 - **The web app** (`apps/web`) signs a person in with Zo and sends each action to their workspace's server, through a public Zo Website route, with the person's Zo ID token. The server checks the token's signature, issuer, audience and expiry itself. The app keeps the sign-in in an encrypted, HTTP-only cookie and stores nothing else.
 - **Agents** call the same Function directly inside Zo; Zo's record of the run says who is calling.
+- **Files** live in one protected Knowledge folder that only the server and the folder's owner can open in Zo. The app's server carries the bytes: uploads go through it to Zo's store, and a file is fetched through it for whoever may see the file's Post, so a private Space's files stay with its people.
+- **Zo resources and sharing** are the one place the app acts in Zo as the signed-in person: it lists what they can see and makes the grants they are allowed to make.
 
 ## Run it
 
@@ -43,10 +54,13 @@ There is no installer yet; these are the steps, done once per workspace through 
 
 1. Create a protected database and a protected Function (Node 22). Publish the Function's contract: input `{ action, input }`, output `{ ok, result }`.
 2. Grant the Function: execute and migrate on the database, read on itself (it reads its own run to learn who called), and view of the workspace's members, agents and groups.
-3. Write `apps/server/deploy.local.json` (it stays out of git) with `workspaceId`, `workspaceName`, `databaseId`, `ownersGroupId` and `clientIds` (the sign-in client ids whose tokens the server accepts; `zo-feed-dev` for local development).
-4. `bun run --cwd apps/server bundle`, then upload the archive as the Function's source, build, deploy with entrypoints `invoke → main.mjs:invoke` and `http → main.mjs:default`, and activate.
-5. Create a public Website with the slug `zo-feed` and publish a route at `/` to the Function's `http` handler. A route points at one deployment, so point it at the new one after every deploy.
-6. Let workspace members read that Website (`zo.website.get` and `zo.website.list` on it), so the app can find the server for anyone who signs in.
+3. For tagging agents, grant it use of the workspace's agents (`policy_zo_agents_use`). For agents that post by themselves, put them in a group that can use and view the Function.
+4. For Spaces with their own people, grant it a policy over groups at the workspace: `zo.group.create`, `add_member`, `remove_member`, `delete`, `get` and `list_members`.
+5. For files, create a protected Knowledge folder as a person, and grant the Function `zo.file.prepare_create` and `zo.file.create` at the workspace and on the folder (Zo checks both), and `zo.file.read` and `zo.file.delete` on the folder only.
+6. Write `apps/server/deploy.local.json` (it stays out of git) with `workspaceId`, `workspaceName`, `databaseId`, `ownersGroupId`, `clientIds` (the sign-in client ids whose tokens the server accepts; `zo-feed-dev` for local development) and, for files, `uploadsFolderId`.
+7. `bun run --cwd apps/server bundle`, then upload the archive as the Function's source, build, deploy with entrypoints `invoke → main.mjs:invoke` and `http → main.mjs:default`, and activate.
+8. Create a public Website with the slug `zo-feed` and publish a route at `/` to the Function's `http` handler. A route points at one deployment, so point it at the new one after every deploy.
+9. Let workspace members read that Website (`zo.website.get` and `zo.website.list` on it), so the app can find the server for anyone who signs in.
 
 `GET /health` on the Website answers with the server's version. It names no workspace: add `?workspace=<id>` and `serves` says whether this is that workspace's server.
 

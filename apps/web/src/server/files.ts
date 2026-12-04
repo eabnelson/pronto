@@ -1,0 +1,142 @@
+import "server-only";
+import { createHash } from "node:crypto";
+import type { Session } from "./session";
+import { act, local, LOCAL, LOCAL_SESSION } from "./workspace";
+
+/** The largest file a Post can carry; the workspace's server holds the same line. */
+export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Where a workspace's server may send this app for a file's bytes: Zo's own
+ * store. This app serves many workspaces and each brings its own server, so
+ * an address is fetched only when it is one of these hosts.
+ */
+const STORE_HOSTS = new Set(["storage.googleapis.com"]);
+function storeAddress(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && STORE_HOSTS.has(url.hostname) ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+const dataOf = <T>(reply: { status: number; body: unknown }): T | null => {
+  const body = reply.body as { ok?: boolean; value?: { data?: T } } | null;
+  return reply.status === 200 && body?.ok === true ? (body.value?.data ?? null) : null;
+};
+
+/**
+ * Passes one reserved upload's bytes on to the store. The workspace's server
+ * says where they go, and only to the person who reserved it.
+ */
+export async function storeUpload(
+  session: Session | null,
+  workspaceId: string,
+  uploadIntentId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  const reply = await act(session, workspaceId, { actionId: "cloud.upload.target", input: { uploadIntentId } });
+  const target = dataOf<{ uploadUrl?: string; size?: number }>(reply);
+  if (!target)
+    return {
+      ok: false,
+      status: reply.status === 200 ? 502 : reply.status,
+      message: "That upload is unavailable. Attach the file again.",
+    };
+  if (target.size !== bytes.length)
+    return { ok: false, status: 400, message: "The file changed while it was uploading. Attach it again." };
+  if (LOCAL) {
+    const { files } = await local();
+    return files.put(String(target.uploadUrl).replace(/^local-upload:/, ""), bytes)
+      ? { ok: true }
+      : { ok: false, status: 400, message: "That upload is unavailable. Attach the file again." };
+  }
+  const address = storeAddress(target.uploadUrl);
+  if (!address) return { ok: false, status: 502, message: "The workspace's server gave no place for the file." };
+  try {
+    const sent = await fetch(address, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        // The store refuses bytes that arrive corrupted.
+        "x-goog-hash": `md5=${createHash("md5").update(bytes).digest("base64")}`,
+      },
+      body: bytes,
+      cache: "no-store",
+      signal: AbortSignal.timeout(120_000),
+    });
+    return sent.ok ? { ok: true } : { ok: false, status: 502, message: "The file store did not take the file." };
+  } catch {
+    return { ok: false, status: 502, message: "The file store did not answer. Try again." };
+  }
+}
+
+export type FileDetails = {
+  id: string;
+  name: string;
+  kind: string;
+  mimeType: string | null;
+  size: number;
+  versionId: string | null;
+};
+
+/**
+ * One file, if the signed-in person may see its Post. A file's address names
+ * no workspace, so each of the person's workspaces is asked in turn.
+ * `bytes` fetches the file itself, passing `range` on for video seeking.
+ */
+export async function findFile(
+  session: Session | null,
+  artifactId: string,
+  bytes?: { range: string | null },
+): Promise<{ details: FileDetails; content: Response | null } | null> {
+  const workspaces = LOCAL
+    ? LOCAL_SESSION.workspaces.map((workspace) => workspace.id)
+    : (session?.workspaces ?? []).filter((workspace) => workspace.host).map((workspace) => workspace.id);
+  for (const workspaceId of workspaces) {
+    const found = dataOf<FileDetails & { address?: string }>(
+      await act(session, workspaceId, {
+        actionId: "cloud.artifact.read",
+        input: { artifactId, ...(bytes ? { address: true } : {}) },
+      }),
+    );
+    if (!found) continue;
+    const { address, ...details } = found;
+    if (!bytes) return { details, content: null };
+    if (LOCAL) {
+      const { files } = await local();
+      const held = files.bytes(String(address).replace(/^local-file:/, ""));
+      return held ? { details, content: new Response(held as Uint8Array<ArrayBuffer>) } : null;
+    }
+    const from = storeAddress(address);
+    if (!from) return null;
+    const content = await fetch(from, {
+      headers: bytes.range ? { range: bytes.range } : {},
+      cache: "no-store",
+      signal: AbortSignal.timeout(120_000),
+    }).catch(() => null);
+    return content && (content.ok || content.status === 206) ? { details, content } : null;
+  }
+  return null;
+}
+
+/** Types a browser shows as they are and that cannot run script. Anything else is handed over as a download. */
+const SHOWN =
+  /^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm|quicktime)|audio\/[a-z0-9.+-]+|application\/pdf|text\/plain)$/;
+
+/** The headers a file is served with: its own type only when that is safe to show, and never sniffed. */
+export function fileHeaders(details: FileDetails, download: boolean): Headers {
+  const mime = (details.mimeType ?? "").split(";")[0]!.trim().toLowerCase();
+  const shown = !download && SHOWN.test(mime);
+  const headers = new Headers({
+    "content-type": shown ? (mime === "text/plain" ? "text/plain; charset=utf-8" : mime) : "application/octet-stream",
+    "content-disposition": `${shown ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(details.name || "file")}`,
+    "x-content-type-options": "nosniff",
+    // A file is one person's copy of something they were allowed to see: kept by their browser, never by a shared cache.
+    "cache-control": "private, max-age=86400",
+  });
+  if (mime !== "application/pdf") headers.set("content-security-policy", "default-src 'none'; sandbox");
+  return headers;
+}

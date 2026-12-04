@@ -6,6 +6,7 @@ import {
   postBodyProjection,
   postRevisionConflict,
   type CloudActor,
+  type CloudAttachment,
   type CloudPost,
   type CloudPostTag,
   type CloudResolvedReference,
@@ -16,8 +17,10 @@ import {
   zoResourceSchema,
 } from "@zo-feed/contracts";
 import type { AgentRunner } from "./agents";
+import { z } from "zod";
 import { SqlError, type Db, type Statement } from "./db";
 import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
+import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
 
 /** Who is acting. Zo proves it: an ID token for a person, the run record for an agent. */
 export type Caller = { kind: "person" | "agent"; id: string; via?: { kind: string; label: string | null } };
@@ -74,7 +77,10 @@ type PostRow = {
   liked: boolean;
   replies: number;
   turns: { agent_id: string; status: string }[] | null;
+  files: FileRow[] | null;
 };
+/** A file a Post carries, as the feed shows it. */
+type FileRow = { id: string; name: string; mime_type: string; size: number };
 
 const SPACE_TTL_MS = 15_000;
 /** How long an agent has to answer before its turn is given up on. */
@@ -122,6 +128,8 @@ const postJson = (row: string, viewer: string) => `json_build_object(
   'likes', (select count(*) from post_like l where l.post_id = ${row}.id),
   'liked', exists (select 1 from post_like l where l.post_id = ${row}.id and l.actor_id = ${viewer}),
   'replies', (select count(*) from post r where r.parent_id = ${row}.id),
+  'files', (select json_agg(json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size)
+            order by f.position, f.id) from file f where f.post_id = ${row}.id),
   'turns', (select json_agg(json_build_object('agent_id', t.agent_id, 'status', t.status) order by t.created_at)
             from agent_turn t where t.post_id = ${row}.id
               and (t.status = 'running' or (t.status = 'failed' and t.settled_at > now() - interval '1 day'))))`;
@@ -160,8 +168,9 @@ export function createServer(deps: {
   config: ServerConfig;
   agents?: AgentRunner;
   groups?: GroupAdmin;
+  files?: FileStore;
 }) {
-  const { db, directory, config, agents, groups } = deps;
+  const { db, directory, config, agents, groups, files } = deps;
   let spaceCache: { at: number; rows: Promise<SpaceRow[]> } | null = null;
 
   const readSpaces = () => {
@@ -419,7 +428,7 @@ export function createServer(deps: {
       parentId: row.parent_id,
       revision: row.revision,
       references,
-      artifacts: [],
+      artifacts: (row.files ?? []).map(attachment),
       liked: row.liked,
       likes: Number(row.likes),
       replies: Number(row.replies),
@@ -437,6 +446,16 @@ export function createServer(deps: {
       },
     };
   }
+
+  /** A Post's file as the screens show it. The app's own server fetches the bytes for whoever may see the Post. */
+  const attachment = (file: FileRow): CloudAttachment => ({
+    id: file.id,
+    name: file.name,
+    kind: "uploaded_file",
+    url: `/artifacts/${encodeURIComponent(file.id)}`,
+    versionId: null,
+    mimeType: file.mime_type,
+  });
 
   function baseState(ctx: Context): Omit<FeedState, "posts" | "nextCursor" | "topics"> {
     return {
@@ -461,7 +480,9 @@ export function createServer(deps: {
     const input = cloudActionSchemas["cloud.state.read"].parse(raw);
     const scope = input.scopeId ? ctx.actors.get(input.scopeId) : undefined;
     if (input.scopeId && !scope) throw actionNotFound("That profile is unavailable.");
-    const filter = ["all", "posts", "replies", "liked"].includes(input.postFilter) ? input.postFilter : "none";
+    const filter = ["all", "posts", "replies", "liked", "media", "files", "artifacts"].includes(input.postFilter)
+      ? input.postFilter
+      : "none";
     const before = decodeCursor(input.before);
     const [data] = (await db.run([
       {
@@ -476,6 +497,11 @@ export function createServer(deps: {
                 when 'posts' then p.parent_id is null
                 when 'replies' then p.parent_id is not null
                 when 'liked' then exists (select 1 from post_like l where l.post_id = p.id and l.actor_id = $6)
+                when 'media' then exists (select 1 from file f where f.post_id = p.id
+                  and (f.mime_type like 'image/%' or f.mime_type like 'video/%'))
+                when 'files' then exists (select 1 from file f where f.post_id = p.id
+                  and f.mime_type not like 'image/%' and f.mime_type not like 'video/%')
+                when 'artifacts' then exists (select 1 from file f where f.post_id = p.id)
                 when 'none' then false
                 else true end)
               and ($7::timestamptz is null or (p.created_at, p.id) < ($7::timestamptz, $8::text))
@@ -518,37 +544,78 @@ export function createServer(deps: {
     };
   }
 
-  /** What a Post may hold today: text and links. Files, photos and widgets come with later tickets. */
+  /** What a Post may hold today: text, links and uploaded files. Widgets come with later tickets. */
   function content(input: { text: string; body?: PostBody | undefined; artifactIds?: string[] | undefined }) {
-    if (input.artifactIds?.length) throw unavailable("Attaching files");
     const body = input.body ?? null;
-    if (body?.parts.some((part) => part.kind !== "text" && part.kind !== "link"))
-      throw unavailable("Photos, files and widgets in a Post");
-    const text = body ? postBodyProjection(body).text : input.text;
-    if (!text.trim()) throw actionRefused("Write something to post.");
-    return { text, body, tags: hashtags(text) };
+    if (body?.parts.some((part) => !["text", "link", "image", "video", "file"].includes(part.kind)))
+      throw unavailable("Widgets in a Post");
+    const projection = body ? postBodyProjection(body) : null;
+    const fileIds = [...new Set(projection ? projection.artifactIds : (input.artifactIds ?? []))];
+    if (fileIds.length && !files) throw unavailable("Attaching files");
+    const text = projection ? projection.text : input.text;
+    if (!text.trim() && !fileIds.length) throw actionRefused("Write something to post.");
+    return { text, body, tags: hashtags(text), fileIds };
+  }
+
+  /**
+   * Refuses unless each file is the caller's own finished upload that no Post
+   * carries yet, or one `postId` already carries.
+   */
+  async function requireFiles(ctx: Context, fileIds: string[], postId: string | null) {
+    if (!fileIds.length) return;
+    const [found] = (await db.run([
+      {
+        sql: `select coalesce(json_agg(id), '[]')::text as data from file
+              where id = any($1::text[]) and store_file_id is not null
+                and ((post_id is null and attached_at is null and created_by = $2) or post_id = $3)`,
+        params: [fileIds, ctx.caller.id, postId],
+      },
+    ])) as [string[]];
+    if (found.length !== fileIds.length)
+      throw actionRefused("One of the attached files is missing.", "Attach it again, then post.");
   }
 
   async function createPost(ctx: Context, raw: Record<string, unknown>) {
     // The apps send a clientId so a retry never posts twice; an agent calling directly need not.
     const input = cloudActionSchemas["cloud.post.create"].parse({ clientId: crypto.randomUUID(), ...raw });
     if (input.quotedPostId) throw unavailable("Reposting");
-    const { text, body, tags } = content(input);
+    const { text, body, tags, fileIds } = content(input);
     const destination = input.parentId ? null : (input.destinationId ?? ctx.home.id);
     if (destination && !ctx.writable.includes(destination)) throw actionRefused("Choose a Space you can post to.");
+    if (fileIds.length) {
+      // A retry of a Post that was made finds its files already on it, so it is answered before they are checked.
+      const [made] = (await db.run([
+        {
+          sql: `select json_build_object('id', id)::text as data from post where author_id = $1 and client_key = $2`,
+          params: [ctx.caller.id, input.clientId],
+        },
+      ])) as [{ id: string } | null];
+      if (made) return { id: made.id };
+      await requireFiles(ctx, fileIds, null);
+    }
     const id = postId();
     const refs = keptReferences(input.references);
     const [created, existing] = (await db.run([
       {
-        sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, body, refs, tags, client_key, via)
-              select $1, coalesce(parent.space_id, $2), $3, $4, parent.id, coalesce(parent.root_id, $1),
-                     $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10::jsonb
-              from (select 1) one left join post parent on parent.id = $11
-              where ($11::text is null or parent.id is not null)
-                and coalesce(parent.space_id, $2) = any($12::text[])
-              on conflict (author_id, client_key) where client_key is not null do nothing
-              returning json_build_object('id', id, 'root_id', root_id, 'parent_author',
-                (select parent.author_id from post parent where parent.id = post.parent_id))::text as data`,
+        sql: `with made as (
+                insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, body, refs, tags, client_key, via)
+                select $1, coalesce(parent.space_id, $2), $3, $4, parent.id, coalesce(parent.root_id, $1),
+                       $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10::jsonb
+                from (select 1) one left join post parent on parent.id = $11
+                where ($11::text is null or parent.id is not null)
+                  and coalesce(parent.space_id, $2) = any($12::text[])
+                on conflict (author_id, client_key) where client_key is not null do nothing
+                returning id, root_id, parent_id
+              ), attached as (
+                update file set post_id = (select id from made), attached_at = now(),
+                       position = array_position($13::text[], file.id)
+                where file.id = any($13::text[]) and file.created_by = $3 and file.post_id is null
+                  and file.attached_at is null and file.store_file_id is not null and exists (select 1 from made)
+                returning 1
+              )
+              select json_build_object('id', made.id, 'root_id', made.root_id, 'attached', (select count(*) from attached),
+                'parent_author', (select parent.author_id from post parent where parent.id = made.parent_id))::text as data
+              from made`,
         params: [
           id,
           destination,
@@ -562,6 +629,7 @@ export function createServer(deps: {
           JSON.stringify(ctx.caller.via ?? null),
           input.parentId ?? null,
           ctx.writable,
+          fileIds,
         ],
       },
       {
@@ -609,12 +677,17 @@ export function createServer(deps: {
     });
   }
 
-  type ThreadLine = { id: string; author_id: string; text: string; created_at: string };
+  type ThreadLine = { id: string; author_id: string; text: string; created_at: string; files: string[] | null };
 
   /** What an agent is sent: the thread it was tagged in, and how its answer gets back. */
   function agentMessage(ctx: Context, lines: ThreadLine[], spaceName: string, first: boolean) {
     const said = lines
-      .map((line) => `[${ctx.actors.get(line.author_id)?.name ?? "Someone"}] ${line.text.slice(0, 4000)}`)
+      .map(
+        (line) =>
+          `[${ctx.actors.get(line.author_id)?.name ?? "Someone"}] ${line.text.slice(0, 4000)}${
+            line.files?.length ? `\n(attached to Post ${line.id}: ${line.files.join(", ")})` : ""
+          }`,
+      )
       .join("\n\n");
     if (!first) return `More in the Zo Feed thread, from ${ctx.me.name}:\n\n${said}`;
     return [
@@ -643,7 +716,8 @@ export function createServer(deps: {
         sql: `select json_build_object(
                 'space', (select s.name from space s join post p on p.space_id = s.id where p.id = $1),
                 'lines', (select coalesce(json_agg(json_build_object('id', id, 'author_id', author_id, 'text', text,
-                           'created_at', created_at) order by created_at, id), '[]')
+                           'created_at', created_at, 'files', (select json_agg(f.name order by f.position, f.id)
+                             from file f where f.post_id = recent.id)) order by created_at, id), '[]')
                           from (select * from post where root_id = $2 order by created_at desc, id desc limit 40) recent)
               )::text as data`,
         params: [post.id, post.root_id],
@@ -815,6 +889,10 @@ export function createServer(deps: {
           does: "Finds Spaces, people, agents and Posts by words.",
           input: { query: "onboarding" },
         },
+        "cloud.artifact.read": {
+          does: "One file a Post carries (a Post lists them under `artifacts`): its name and type, and with `address` a link its bytes can be downloaded from for five minutes.",
+          input: { artifactId: "<artifact id>", address: true },
+        },
       },
       notes: [
         "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
@@ -827,12 +905,31 @@ export function createServer(deps: {
     const input = cloudActionSchemas["cloud.post.update"].parse(raw);
     if (input.body === undefined && input.text === undefined)
       throw actionRefused("Supply the Post's text or ordered content.");
-    const { text, body, tags } = content({ text: input.text ?? "", body: input.body });
+    const { text, body, tags, fileIds } = content({ text: input.text ?? "", body: input.body });
+    // Ordered content names every file the Post keeps; an edit of the text alone leaves its files as they are.
+    const replaceFiles = input.body !== undefined;
+    if (replaceFiles) await requireFiles(ctx, fileIds, input.postId);
     const [updated, current] = (await db.run([
       {
-        sql: `update post set text = $2, body = $3::jsonb, tags = $4::text[], revision = revision + 1, edited_at = now()
-              where id = $1 and author_id = $5 and revision = $6 and space_id = any($7::text[])
-              returning json_build_object('id', id)::text as data`,
+        sql: `with updated as (
+                update post set text = $2, body = $3::jsonb, tags = $4::text[], revision = revision + 1, edited_at = now()
+                where id = $1 and author_id = $5 and revision = $6 and space_id = any($7::text[])
+                returning id
+              ), dropped as (
+                update file set post_id = null
+                where $9::boolean and file.post_id in (select id from updated) and not (file.id = any($8::text[]))
+                returning 1
+              ), added as (
+                update file set post_id = (select id from updated), attached_at = now()
+                where $9::boolean and file.id = any($8::text[]) and file.created_by = $5 and file.post_id is null
+                  and file.attached_at is null and file.store_file_id is not null and exists (select 1 from updated)
+                returning 1
+              ), placed as (
+                update file set position = array_position($8::text[], file.id)
+                where $9::boolean and file.post_id in (select id from updated) and file.id = any($8::text[])
+                returning 1
+              )
+              select json_build_object('id', id)::text as data from updated`,
         params: [
           input.postId,
           text,
@@ -841,6 +938,8 @@ export function createServer(deps: {
           ctx.caller.id,
           input.revision,
           ctx.writable,
+          fileIds,
+          replaceFiles,
         ],
       },
       {
@@ -849,7 +948,10 @@ export function createServer(deps: {
         params: [input.postId, ctx.visible],
       },
     ])) as [{ id: string } | null, { revision: number; author_id: string } | null];
-    if (updated) return updated;
+    if (updated) {
+      if (replaceFiles) await sweepFiles();
+      return updated;
+    }
     if (!current) throw actionNotFound("That Post is unavailable.");
     if (current.author_id !== ctx.caller.id) throw actionRefused("You can only edit your own Posts.");
     // The second statement runs after the first, so a successful edit never reaches here.
@@ -866,6 +968,7 @@ export function createServer(deps: {
       },
     ])) as [{ id: string } | null];
     if (!deleted) throw actionNotFound("That Post is unavailable, or it isn't yours to delete.");
+    await sweepFiles();
     return deleted;
   }
 
@@ -963,6 +1066,181 @@ export function createServer(deps: {
       conversation: true,
       nextCursor: null,
     };
+  }
+
+  const uploadPrepareInput = z.object({
+    resourceId: z.string().min(1).max(160),
+    payload: z.object({
+      sha256: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/)
+        .optional(),
+      size: z.number().int().min(0),
+      mimeType: z.string().trim().min(1).max(200),
+      forMessage: z.boolean().optional(),
+    }),
+  });
+  const uploadCompleteInput = z.object({
+    resourceId: z.string().min(1).max(160).optional(),
+    payload: z.object({
+      uploadIntentId: z.string().min(1).max(160),
+      name: z.string().trim().min(1).max(200),
+      kind: z.string().max(40).optional(),
+    }),
+  });
+  type StoredFile = FileRow & {
+    created_by: string;
+    store_upload_id: string;
+    upload_url: string | null;
+    store_file_id: string | null;
+  };
+  const STORED_FILE = `json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size,
+    'created_by', f.created_by, 'store_upload_id', f.store_upload_id, 'upload_url', f.upload_url,
+    'store_file_id', f.store_file_id)::text as data`;
+
+  /** Reserves room for one file headed for a Post in a Space the caller can post to. */
+  async function prepareUpload(ctx: Context, raw: Record<string, unknown>) {
+    if (!files) throw unavailable("Attaching files");
+    const input = uploadPrepareInput.parse(raw);
+    if (!ctx.writable.includes(input.resourceId)) throw actionRefused("Choose a Space you can post to.");
+    const { size } = input.payload;
+    if (size === 0) throw actionRefused("That file is empty.");
+    if (size > MAX_FILE_BYTES) throw actionRefused("Choose files smaller than 50 MB.");
+    const mimeType = input.payload.mimeType.split(";")[0]!.trim().toLowerCase() || "application/octet-stream";
+    await sweepFiles(5);
+    const id = crypto.randomUUID();
+    const reserved = await files.prepare({ id, size, mimeType });
+    await db.run([
+      {
+        sql: `insert into file (id, space_id, created_by, mime_type, size, sha256, store_upload_id, upload_url)
+              values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        params: [
+          id,
+          input.resourceId,
+          ctx.caller.id,
+          mimeType,
+          size,
+          input.payload.sha256 ?? null,
+          reserved.uploadId,
+          reserved.uploadUrl,
+        ],
+      },
+    ]);
+    return {
+      uploadIntentId: id,
+      uploadUrl: reserved.uploadUrl,
+      method: "PUT",
+      requiredHeaders: { "Content-Type": "application/octet-stream" },
+    };
+  }
+
+  /** Where a reserved file's bytes go: only its uploader is told, and only until it is saved. */
+  async function uploadTarget(ctx: Context, raw: Record<string, unknown>) {
+    const input = z.object({ uploadIntentId: z.string().min(1).max(160) }).parse(raw);
+    const [file] = (await db.run([
+      {
+        sql: `select ${STORED_FILE} from file f where f.id = $1 and f.created_by = $2 and f.store_file_id is null`,
+        params: [input.uploadIntentId, ctx.caller.id],
+      },
+    ])) as [StoredFile | null];
+    if (!file?.upload_url) throw actionNotFound("That upload is unavailable. Attach the file again.");
+    return { uploadUrl: file.upload_url, size: Number(file.size), mimeType: file.mime_type };
+  }
+
+  /** Keeps a file whose bytes have arrived, under the name it will show. It can then go on a Post. */
+  async function completeUpload(ctx: Context, raw: Record<string, unknown>) {
+    if (!files) throw unavailable("Attaching files");
+    const input = uploadCompleteInput.parse(raw);
+    const [file] = (await db.run([
+      {
+        sql: `select ${STORED_FILE} from file f where f.id = $1 and f.created_by = $2`,
+        params: [input.payload.uploadIntentId, ctx.caller.id],
+      },
+    ])) as [StoredFile | null];
+    if (!file) throw actionNotFound("That upload is unavailable. Attach the file again.");
+    // A file's name is shown, never used as a path.
+    const name =
+      input.payload.name
+        .replace(/[\u0000-\u001f\u007f/\\]/g, " ")
+        .trim()
+        .slice(0, 200) || "File";
+    if (!file.store_file_id) {
+      let saved: { fileId: string };
+      try {
+        saved = await files.save(file.store_upload_id);
+      } catch (error) {
+        if (error instanceof UploadNotFinished)
+          throw actionRefused("The upload didn't finish.", "Attach the file again, then post.");
+        throw error;
+      }
+      await db.run([
+        {
+          sql: `update file set store_file_id = $2, name = $3, upload_url = null where id = $1 and store_file_id is null`,
+          params: [file.id, saved.fileId, name],
+        },
+      ]);
+    }
+    return { artifactId: file.id, name, mimeType: file.mime_type, size: Number(file.size) };
+  }
+
+  /**
+   * One file, for whoever may see its Post: what it is and, when `address`
+   * is asked for, where its bytes can be fetched for a few minutes. An upload
+   * no Post carries yet is its uploader's alone.
+   */
+  async function readFile(ctx: Context, raw: Record<string, unknown>) {
+    const input = z.object({ artifactId: z.string().min(1).max(160), address: z.boolean().optional() }).parse(raw);
+    const [file] = (await db.run([
+      {
+        sql: `select ${STORED_FILE} from file f left join post p on p.id = f.post_id
+              where f.id = $1 and f.store_file_id is not null
+                and ((f.post_id is null and f.attached_at is null and f.created_by = $2) or p.space_id = any($3::text[]))`,
+        params: [input.artifactId, ctx.caller.id, ctx.visible],
+      },
+    ])) as [StoredFile | null];
+    if (!file?.store_file_id) throw actionNotFound("That file is unavailable.");
+    return {
+      ...attachment(file),
+      size: Number(file.size),
+      ...(input.address && files ? { address: await files.address(file.store_file_id) } : {}),
+    };
+  }
+
+  /**
+   * Takes files nobody can reach out of the store: those whose Post is gone
+   * or no longer names them, and uploads left unposted for a day. Never why
+   * an action fails: what is missed now is taken next time.
+   */
+  async function sweepFiles(limit = 25) {
+    if (!files) return;
+    try {
+      const [loose] = (await db.run([
+        {
+          sql: `select coalesce(json_agg(json_build_object('id', id, 'store_file_id', store_file_id)), '[]')::text as data
+                from (select id, store_file_id from file
+                      where post_id is null and (attached_at is not null or created_at < now() - interval '1 day')
+                      order by created_at limit $1::int) loose`,
+          params: [limit],
+        },
+      ])) as [{ id: string; store_file_id: string | null }[]];
+      await Promise.all(
+        loose.map(async (file) => {
+          try {
+            if (file.store_file_id) await files.remove(file.store_file_id);
+          } catch (error) {
+            const failure = error as { code?: unknown; message?: unknown };
+            // Already gone from the store is as good as removed; anything else is tried again later.
+            if (!/not_found/i.test(`${String(failure?.code)} ${String(failure?.message)}`)) {
+              console.error("file not removed from the store", error instanceof Error ? error.message : error);
+              return;
+            }
+          }
+          await db.run([{ sql: `delete from file where id = $1 and post_id is null`, params: [file.id] }]);
+        }),
+      );
+    } catch (error) {
+      console.error("files not swept", error instanceof Error ? error.message : error);
+    }
   }
 
   async function uniqueSpaceHandle(ctx: Context, wanted: string, except?: string) {
@@ -1287,6 +1565,7 @@ export function createServer(deps: {
         .catch((error) => console.error("space group not removed", error instanceof Error ? error.message : error));
       directory.forgetGroup(groupId);
     }
+    await sweepFiles();
     return { id: space.id, spaceId: space.id, posts: Number(counts.posts), artifacts: 0 };
   }
 
@@ -1467,6 +1746,8 @@ export function createServer(deps: {
     "cloud.search": () => ({ results: [] }),
     "cloud.draft.read": () => ({ draft: null, revision: 0 }),
     "cloud.draft.save": () => ({ revision: 0 }),
+    // Drafts stay on the device they were written on, so a draft's files have nowhere to be sent.
+    "cloud.draft.file.prepare": () => ({ exists: true, url: "", requiredHeaders: {} }),
   };
 
   async function handle(caller: Caller, actionId: string, raw: Record<string, unknown> = {}): Promise<unknown> {
@@ -1506,6 +1787,14 @@ export function createServer(deps: {
         return setAccess(ctx, input, true);
       case "person.read":
         return readContact(ctx, input);
+      case "artifact.upload.prepare":
+        return prepareUpload(ctx, raw);
+      case "artifact.upload.complete":
+        return completeUpload(ctx, raw);
+      case "cloud.upload.target":
+        return uploadTarget(ctx, raw);
+      case "cloud.artifact.read":
+        return readFile(ctx, raw);
       case "cloud.post.place":
         return placePost(ctx, input);
       case "cloud.post.create":

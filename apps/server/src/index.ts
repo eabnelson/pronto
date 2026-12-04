@@ -20,3 +20,4 @@ export {
   type Person,
 } from "./directory";
 export { answer, type ActionEnvelope } from "./envelope";
+export { MAX_FILE_BYTES, UploadNotFinished, zoFiles, type FileStore } from "./files";

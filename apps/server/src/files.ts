@@ -1,0 +1,88 @@
+import { zoInvoke, type ZoClient } from "./db";
+
+/** The largest file a Post can carry. */
+export const MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+/**
+ * Where the bytes of a Post's files live. The server keeps each file's name,
+ * type and Post in its database and only an id here, so whoever can read a
+ * file is decided by its Post's Space, never by the store.
+ */
+export interface FileStore {
+  /** Reserves room for a file. Its bytes are then PUT to `uploadUrl`, which stops working after a while. */
+  prepare(file: { id: string; size: number; mimeType: string }): Promise<{ uploadId: string; uploadUrl: string }>;
+  /** Keeps a finished upload. Throws `UploadNotFinished` when the bytes have not all arrived. */
+  save(uploadId: string): Promise<{ fileId: string }>;
+  /** An address the bytes can be fetched from for a few minutes. */
+  address(fileId: string): Promise<string>;
+  remove(fileId: string): Promise<void>;
+}
+
+export class UploadNotFinished extends Error {
+  override readonly name = "UploadNotFinished";
+}
+
+/** Zo types a file by its extension, so the stored name carries one for the common kinds. */
+const EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/avif": "avif",
+  "image/heic": "heic",
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/wav": "wav",
+  "application/pdf": "pdf",
+  "text/plain": "txt",
+  "text/markdown": "md",
+  "text/csv": "csv",
+  "application/json": "json",
+  "application/zip": "zip",
+};
+
+/**
+ * Files in one Zo Knowledge folder. The folder is a protected one, so only
+ * this server and the folder's owner can open it in Zo: a file from a Space
+ * with its own people is not laid open to the rest of the workspace.
+ */
+export function zoFiles(zo: ZoClient, folderId: string): FileStore {
+  return {
+    async prepare(file) {
+      const mime = file.mimeType.split(";")[0]!.trim().toLowerCase();
+      const made = await zoInvoke<{ upload_id: string; upload_url: string }>(zo, "zo.file.prepare_create", {
+        parent_folder_id: folderId,
+        name: `${file.id}.${EXTENSIONS[mime] ?? "bin"}`,
+        byte_length: file.size,
+        media_type: mime || "application/octet-stream",
+      });
+      return { uploadId: made.upload_id, uploadUrl: made.upload_url };
+    },
+    async save(uploadId) {
+      try {
+        const saved = await zoInvoke<{ id: string }>(zo, "zo.file.create", { upload_id: uploadId });
+        return { fileId: saved.id };
+      } catch (error) {
+        // Zo answers `conflict` (upload_not_ready) while bytes are missing; how that reaches here is the runtime's choice.
+        const failure = error as { code?: unknown; message?: unknown };
+        if (/upload_not_ready|conflict/i.test(`${String(failure?.code)} ${String(failure?.message)}`))
+          throw new UploadNotFinished("The upload has not finished.");
+        throw error;
+      }
+    },
+    async address(fileId) {
+      const read = await zoInvoke<{ content?: { url?: string } }>(zo, "zo.file.read", {
+        file_id: fileId,
+        format: "url",
+      });
+      if (!read.content?.url) throw new Error("Zo gave no address for the file.");
+      return read.content.url;
+    },
+    async remove(fileId) {
+      await zoInvoke(zo, "zo.file.delete", { file_id: fileId });
+    },
+  };
+}

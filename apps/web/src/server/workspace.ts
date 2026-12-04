@@ -1,5 +1,6 @@
 import "server-only";
 import type { ActionEnvelope, Caller, Server } from "@zo-feed/server";
+import { changes, publish } from "./live";
 import { resourceAction } from "./resources";
 import type { Session } from "./session";
 import { zoInvoke } from "./zo";
@@ -45,16 +46,22 @@ export async function discover(accessToken: string, workspaceId: string): Promis
   }
 }
 
-type LocalServer = { server: Server; answer: typeof import("@zo-feed/server").answer; workspaceId: string };
+type LocalServer = {
+  server: Server;
+  answer: typeof import("@zo-feed/server").answer;
+  workspaceId: string;
+  files: import("@zo-feed/server/local").LocalFiles;
+};
 const globals = globalThis as { zoFeedLocal?: Promise<LocalServer> };
-function local(): Promise<LocalServer> {
+/** The sample workspace's server, kept for the life of this process. */
+export function local(): Promise<LocalServer> {
   globals.zoFeedLocal ??= (async () => {
     const [{ createLocalServer, LOCAL_WORKSPACE_ID }, { answer }] = await Promise.all([
       import("@zo-feed/server/local"),
       import("@zo-feed/server"),
     ]);
-    const { server } = await createLocalServer();
-    return { server, answer, workspaceId: LOCAL_WORKSPACE_ID };
+    const { server, files } = await createLocalServer();
+    return { server, answer, workspaceId: LOCAL_WORKSPACE_ID, files };
   })();
   return globals.zoFeedLocal;
 }
@@ -76,7 +83,37 @@ export async function act(session: Session | null, workspaceId: string, request:
   // Signed out, the workspace's server is asked anyway: it answers that the person must sign in.
   if (!LOCAL && !session) return forward(request);
   const handled = await resourceAction(LOCAL ? null : session!.accessToken, workspaceId, request, forward);
-  return handled ?? forward(request);
+  const reply = handled ?? (await forward(request));
+  // Everyone with this workspace open hears that it changed, and reads again.
+  if (reply.status === 200 && changes(request.actionId)) publish(workspaceId);
+  if (!handled && request.actionId === "artifact.upload.prepare") return throughThisApp(reply, workspaceId);
+  return reply;
+}
+
+/**
+ * A reserved upload, re-addressed to this app. The store takes a file's bytes
+ * from a server, not from a page, so the browser sends them here and
+ * `/api/studio/uploads` passes them on.
+ */
+function throughThisApp(reply: ActionReply, workspaceId: string): ActionReply {
+  const body = reply.body as { ok?: boolean; value?: { data?: { uploadIntentId?: unknown } } } | null;
+  const id = body?.ok === true ? body.value?.data?.uploadIntentId : undefined;
+  if (reply.status !== 200 || typeof id !== "string") return reply;
+  return {
+    status: 200,
+    body: {
+      ...body,
+      value: {
+        ...body!.value,
+        data: {
+          uploadIntentId: id,
+          uploadUrl: `/api/studio/uploads/${encodeURIComponent(id)}?studio=${encodeURIComponent(workspaceId)}`,
+          method: "PUT",
+          requiredHeaders: { "Content-Type": "application/octet-stream" },
+        },
+      },
+    },
+  };
 }
 
 /** Sends one action to a workspace's server as the signed-in person. */
