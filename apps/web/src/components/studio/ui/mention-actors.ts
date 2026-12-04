@@ -17,6 +17,14 @@ export interface PostTags {
 }
 export const PostTagScope = createContext<PostTags | null>(null);
 
+/** The workspace tags the Post being shown writes in its text: each tag's name, by the word after its `#`. */
+export const PostHashtags = createContext<ReadonlyMap<string, string>>(new Map());
+const NO_HASHTAGS: ReadonlyMap<string, string> = new Map();
+export function postHashtags(post: Pick<CloudPost, "workspaceTags">): ReadonlyMap<string, string> {
+  const written = (post.workspaceTags ?? []).filter((tag) => tag.token);
+  return written.length ? new Map(written.map((tag) => [tag.token!.toLowerCase(), tag.name])) : NO_HASHTAGS;
+}
+
 /** A Post's tags as MentionText reads them, or null when the server sent none. */
 export function postTags(post: Pick<CloudPost, "tags" | "tagStudio">): PostTags | null {
   if (post.tags === undefined) return null;

@@ -4,6 +4,7 @@ import { createServer, type Server } from "./core";
 import { migrate, SqlError, type Db, type Statement } from "./db";
 import type { Directory, DirectoryState, GroupAdmin } from "./directory";
 import { UploadNotFinished, type FileStore } from "./files";
+import type { TagSource, WorkspaceTag } from "./tags";
 
 /**
  * The workspace server on this computer: Postgres in memory and a made-up
@@ -165,6 +166,25 @@ export function localFiles(): LocalFiles {
   };
 }
 
+/** The sample workspace's tags, as Zo would list them: some one word, some not. */
+export const SAMPLE_TAGS: WorkspaceTag[] = [
+  { id: "tag_launch", name: "launch" },
+  { id: "tag_branding", name: "branding" },
+  { id: "tag_design", name: "design" },
+  { id: "tag_research", name: "research" },
+  { id: "tag_onboarding", name: "onboarding" },
+  { id: "tag_brand_refresh", name: "Brand refresh" },
+  { id: "tag_type_note", name: "type:note" },
+  { id: "tag_q4_planning", name: "Q4 planning" },
+];
+
+/** Stand-in workspace tags, kept in `tags`: change the list as someone would change tags in Zo. */
+export function localTags(tags: WorkspaceTag[] = SAMPLE_TAGS.map((tag) => ({ ...tag }))): TagSource & {
+  tags: WorkspaceTag[];
+} {
+  return { tags, list: async () => tags.map((tag) => ({ ...tag })) };
+}
+
 export const LOCAL_WORKSPACE_ID = "wsp_local";
 
 /** Who the sample workspace's owner has put in every Space, so its feed has more than one voice. */
@@ -183,6 +203,8 @@ export async function createLocalServer(
      */
     everywhere?: { editors?: string[]; viewers?: string[] };
     agentsGroupId?: string;
+    tags?: TagSource;
+    tagsTtlMs?: number;
   } = {},
 ): Promise<{ server: Server; db: Db; files: LocalFiles }> {
   const db = localDb();
@@ -203,10 +225,11 @@ export async function createLocalServer(
   const server = createServer({
     db,
     directory: options.directory ?? localDirectory(SAMPLE_WORKSPACE, groups.groups),
-    config: { workspaceId: LOCAL_WORKSPACE_ID, agentsGroupId: options.agentsGroupId },
+    config: { workspaceId: LOCAL_WORKSPACE_ID, agentsGroupId: options.agentsGroupId, tagsTtlMs: options.tagsTtlMs },
     agents: options.agents ?? localAgents(undefined, 4000),
     groups: options.groups ?? groups,
     files,
+    tags: options.tags ?? localTags(),
   });
   return { server, db, files };
 }

@@ -30,7 +30,7 @@ A social feed client built on a Zo workspace. The people and agents in the feed 
 - **Zo's permissions are the source of Space access** for members and agents. Each Space has a Knowledge folder; read-only access to it is View, and read, edit and create is Edit. The Pronto server reads Zo's answer and filters Posts by it.
 - **Everything stored lives in the workspace.** The hosted frontend keeps no data of its own.
 - **Agents are workspace agents.** No Agents outside Zo to start; they will be linked through Zo later. Every agent in the workspace can be tagged with no install step.
-- **Posts belong to a Space and carry tags.** Post tags are Zo workspace tags, and Topics are feeds built from them. A Space is a row in Pronto's database, a Zo tag and a Zo group; it may move to a higher-level Zo concept if one appears.
+- **Posts belong to a Space and carry tags.** Post tags are Zo workspace tags, and Topics are feeds built from them. Typing `#` looks a tag up, and a Post that points at a resource carries that resource's tags unseen (decided 4 December 2026; ticket 06). A Space is a row in Pronto's database, a Zo tag and a Zo group; it may move to a higher-level Zo concept if one appears.
 - **A Space can hold any workspace resource.** Anything carrying the Space's Zo tag belongs to it: files, tasks, agents, machines, databases, Functions, Workflows, schedules, websites and connections. A person sees only the ones Zo lets them read.
 - **Messaging.** People message agents and other people in the workspace from Pronto.
 - **Posts are a workspace primitive.** Agents and other workspace systems create, read and update Posts of every type through Pronto's tools.

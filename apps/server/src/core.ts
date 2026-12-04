@@ -9,6 +9,7 @@ import {
   type CloudAttachment,
   type CloudPost,
   type CloudPostTag,
+  type CloudPostWorkspaceTag,
   type CloudResolvedReference,
   type CloudState,
   type CloudTopic,
@@ -21,6 +22,7 @@ import { z } from "zod";
 import { SqlError, type Db, type Statement } from "./db";
 import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
 import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
+import { findTag, vocabularyOf, type TagSource, type Vocabulary } from "./tags";
 
 /** Who is acting. Zo proves it: an ID token for a person, the run record for an agent. */
 export type Caller = {
@@ -39,6 +41,8 @@ export type ServerConfig = {
   workspaceId: string;
   /** The Zo group whose members may call this server. An agent given a place in a Space is added to it. */
   agentsGroupId?: string | undefined;
+  /** How long the workspace's tags are remembered, when not a minute. Tests set 0. */
+  tagsTtlMs?: number | undefined;
 };
 
 export type Topic = CloudTopic;
@@ -96,8 +100,9 @@ type PostRow = {
 };
 /**
  * What a Post keeps beside its text: the people, Spaces and Zo resources added
- * to it, and who each `@tag` in the text named when it was written. A tag is
- * kept by id, so it goes on naming the same person whatever they are called later.
+ * to it, who each `@tag` in the text named when it was written, and which
+ * workspace tag each `#word` meant. Both are kept by id, so they go on meaning
+ * the same person or tag whatever those are called later.
  */
 type StoredRef = {
   kind: string;
@@ -105,10 +110,23 @@ type StoredRef = {
   label?: string;
   resourceType?: ZoResource["resourceType"];
   href?: string | null;
-  /** On a tag: the word after the `@`, lowercased. */
+  /** On a tag: the word after the `@` or the `#`, lowercased. */
   handle?: string;
   actorKind?: CloudActor["kind"];
+  /** On a resource: the workspace tags it had in Zo when it was added. The Post carries them unseen. */
+  tags?: { id: string; name: string }[];
 };
+/** A workspace tag written in the text as `#handle`. */
+type StoredHashtag = StoredRef & { kind: "tag"; handle: string; label: string };
+const isHashtag = (ref: StoredRef): ref is StoredHashtag => ref.kind === "tag" && typeof ref.handle === "string";
+/** Every workspace tag a Post carries, by id: the ones its text writes and the ones its resources bring. */
+const carriedTags = (refs: readonly StoredRef[]) => [
+  ...new Set(
+    refs.flatMap((ref) =>
+      isHashtag(ref) ? [ref.id] : ref.kind === "resource" ? (ref.tags ?? []).map((tag) => tag.id) : [],
+    ),
+  ),
+];
 type StoredTag = StoredRef & { kind: "mention"; handle: string; label: string; actorKind: CloudActor["kind"] };
 const isTag = (ref: StoredRef): ref is StoredTag => ref.kind === "mention" && typeof ref.handle === "string";
 /** A file a Post carries, as the feed shows it. */
@@ -119,11 +137,18 @@ const SPACE_TTL_MS = 15_000;
 const TURN_DEADLINE_SECONDS = 10 * 60;
 /** How often a read looks for unanswered turns when this instance knows of none. */
 const TURN_CHECK_MS = 30_000;
+/** How long the workspace's tags are remembered. */
+const TAGS_TTL_MS = 60_000;
+/** How soon Zo is asked again for a word that is no tag yet: someone may have just made it. */
+const TAGS_FRESH_MS = 5_000;
+/** How long a Zo that would not list the tags is left alone. */
+const TAGS_RETRY_MS = 15_000;
+const NO_TAGS = vocabularyOf([]);
 /** An agent that was tagged and has nothing to say answers with this, and no reply is posted. */
 const NO_REPLY = /^\(?no reply\)?\.?$/i;
 const HOME_ID = "home";
 const EMOJI = ["✨", "🌿", "🧭", "📚", "🎨", "🛠️", "🚀", "🍳", "🏡", "🎧", "📈", "🧪", "🗺️", "💡", "🪴", "🎯"];
-const HASHTAG = /(?<![\w/&#])#([A-Za-z0-9_]{1,40})\b/gu;
+const HASHTAG = /(?<![\w/&#])#([A-Za-z0-9_]{1,64})\b/gu;
 const MENTION = /(?<![\w/@.])@([A-Za-z0-9_]{1,40})\b/gu;
 
 const unavailable = (what: string) =>
@@ -149,7 +174,16 @@ const decodeCursor = (value: string | undefined): [string, string] | null => {
   }
   return null;
 };
-export const hashtags = (text: string) => [...new Set([...text.matchAll(HASHTAG)].map((m) => m[1]!.toLowerCase()))];
+/** Each `#word` in a text, lowercased, once. Which of them are workspace tags is settled against Zo's list. */
+const hashWords = (text: string) => [...new Set([...text.matchAll(HASHTAG)].map((m) => m[1]!.toLowerCase()))];
+/** A Topic as it is kept: its tags by Zo's id, and the name each had when it was saved. */
+type TopicRow = { id: string; name: string; tags: string[]; tag_names: string[] };
+const toTopic = (vocabulary: Vocabulary, row: TopicRow): Topic => ({
+  id: row.id,
+  name: row.name,
+  tagIds: row.tags,
+  tags: row.tags.map((id, index) => vocabulary.byId.get(id)?.name ?? row.tag_names[index] ?? id),
+});
 
 /** One row as JSON, with the reader's like and the counts the card shows. `$viewer` is the reader's id. */
 const postJson = (row: string, viewer: string) => `json_build_object(
@@ -204,8 +238,41 @@ export function createServer(deps: {
   agents?: AgentRunner;
   groups?: GroupAdmin;
   files?: FileStore;
+  /** The Zo workspace's tags. Without it the feed has no tags. */
+  tags?: TagSource;
 }) {
   const { db, directory, config, agents, groups, files } = deps;
+  const tagSource = deps.tags;
+  const tagsTtlMs = config.tagsTtlMs ?? TAGS_TTL_MS;
+
+  type TagRead = { vocabulary: Vocabulary; read: boolean };
+  let tagCache: { at: number; value: Promise<TagRead> } | null = null;
+  /**
+   * The workspace's tags, remembered for a minute. `maxAgeMs` asks Zo sooner.
+   * A Zo that does not answer reads as no tags, with `read` false: Posts still
+   * show, each tag under the name it was kept with.
+   */
+  const readTags = (maxAgeMs = tagsTtlMs): Promise<TagRead> => {
+    if (!tagCache || Date.now() - tagCache.at >= maxAgeMs) {
+      const value: Promise<TagRead> = (tagSource ? tagSource.list() : Promise.resolve([])).then(
+        (tags) => ({ vocabulary: vocabularyOf(tags), read: true }),
+        (error: unknown) => {
+          console.error("workspace tags not read", error instanceof Error ? error.message : error);
+          if (tagCache?.value === value) tagCache.at = Date.now() - tagsTtlMs + Math.min(TAGS_RETRY_MS, tagsTtlMs);
+          return { vocabulary: NO_TAGS, read: false };
+        },
+      );
+      tagCache = { at: Date.now(), value };
+    }
+    return tagCache.value;
+  };
+  /** The tags, asked for again when `words` holds one that is not among them yet. */
+  const tagsKnowing = async (words: readonly string[]): Promise<TagRead> => {
+    const known = await readTags();
+    return words.some((word) => !findTag(known.vocabulary, word))
+      ? readTags(Math.min(TAGS_FRESH_MS, tagsTtlMs))
+      : known;
+  };
   let spaceCache: { at: number; rows: Promise<[SpaceRow[], EveryGroups]> } | null = null;
 
   /** The Spaces, and the two groups for every Space: both change rarely and are read together. */
@@ -264,6 +331,8 @@ export function createServer(deps: {
     home: SpaceRow;
     visible: string[];
     writable: string[];
+    /** The workspace's tags, for the names Posts and Topics show. */
+    tags: Vocabulary;
   };
 
   async function context(caller: Caller): Promise<Context> {
@@ -390,6 +459,7 @@ export function createServer(deps: {
     }
     const writable = spaces.filter((s) => roles.get(s.id) === "editor" && !s.archived).map((s) => s.id);
     return {
+      tags: (await readTags()).vocabulary,
       caller,
       dir,
       isOwner,
@@ -507,6 +577,23 @@ export function createServer(deps: {
         },
       ];
     });
+    // A tag reads under the name Zo has for it now. One Zo no longer has keeps the name it was written with.
+    const written = row.refs.filter(isHashtag);
+    const workspaceTags: CloudPostWorkspaceTag[] = [
+      ...written.map((tag) => ({
+        id: tag.id,
+        name: ctx.tags.byId.get(tag.id)?.name ?? tag.label,
+        token: tag.handle,
+      })),
+      // What its resources brought: carried so Topics find the Post, with no word in the text.
+      ...row.refs
+        .flatMap((ref) => (ref.kind === "resource" ? (ref.tags ?? []) : []))
+        .filter(
+          (tag, index, all) =>
+            !written.some((one) => one.id === tag.id) && all.findIndex((one) => one.id === tag.id) === index,
+        )
+        .map((tag) => ({ id: tag.id, name: ctx.tags.byId.get(tag.id)?.name ?? tag.name, token: null })),
+    ];
     // A Post never says an agent is writing: its answer arrives as a reply. Only one that could not answer is named.
     const turns = row.turns ?? [];
     const agentReplies = turns.flatMap((turn) => {
@@ -547,6 +634,7 @@ export function createServer(deps: {
       ...(agentReplies.length ? { agentReplies } : {}),
       via: row.via,
       tags,
+      workspaceTags,
       can: {
         edit: writable && mine,
         delete: writable && (mine || ctx.isOwner),
@@ -624,7 +712,8 @@ export function createServer(deps: {
           select json_build_object(
             'posts', (select coalesce(json_agg(${postJson("page", "$6")} order by page.created_at desc, page.id desc), '[]') from page),
             'parents', (select coalesce(json_agg(${postJson("parents", "$6")}), '[]') from parents),
-            'topics', (select coalesce(json_agg(json_build_object('id', id, 'name', name, 'tags', tags) order by lower(name)), '[]') from topic)
+            'topics', (select coalesce(json_agg(json_build_object('id', id, 'name', name, 'tags', tags,
+                         'tag_names', tag_names) order by lower(name)), '[]') from topic)
           )::text as data`,
         params: [
           ctx.visible,
@@ -638,7 +727,7 @@ export function createServer(deps: {
           input.limit + 1,
         ],
       },
-    ])) as [{ posts: PostRow[]; parents: PostRow[]; topics: Topic[] }];
+    ])) as [{ posts: PostRow[]; parents: PostRow[]; topics: TopicRow[] }];
     const more = data.posts.length > input.limit;
     const rows = more ? data.posts.slice(0, input.limit) : data.posts;
     const last = rows.at(-1);
@@ -648,7 +737,7 @@ export function createServer(deps: {
       postParents: data.parents.map((row) => toPost(ctx, row)),
       deletedPostRoots: [],
       nextCursor: more && last ? encodeCursor([last.created_at, last.id]) : null,
-      topics: data.topics,
+      topics: data.topics.map((row) => toTopic(ctx.tags, row)),
       ...(scope?.kind === "space" ? { spaceApps: [] } : {}),
     };
   }
@@ -663,7 +752,26 @@ export function createServer(deps: {
     if (fileIds.length && !files) throw unavailable("Attaching files");
     const text = projection ? projection.text : input.text;
     if (!text.trim() && !fileIds.length) throw actionRefused("Write something to post.");
-    return { text, body, tags: hashtags(text), fileIds };
+    return { text, body, fileIds };
+  }
+
+  /**
+   * The workspace tags a text writes: each `#word` that is one of Zo's tags,
+   * kept by Zo's id. A word that is no tag stays plain text. An edit keeps
+   * what a word already meant in the Post.
+   */
+  async function hashtagsIn(text: string, before: readonly StoredRef[] = []): Promise<StoredHashtag[]> {
+    const words = hashWords(text);
+    if (!words.length) return [];
+    const kept = new Map(before.filter(isHashtag).map((tag) => [tag.handle, tag]));
+    const { vocabulary } = await tagsKnowing(words.filter((word) => !kept.has(word)));
+    return words.flatMap((word): StoredHashtag[] => {
+      const was = kept.get(word);
+      const tag = was ? vocabulary.byId.get(was.id) : findTag(vocabulary, word);
+      if (tag) return [{ kind: "tag", id: tag.id, handle: word, label: tag.name }];
+      // A tag Zo no longer has stays on the Post as it was.
+      return was ? [was] : [];
+    });
   }
 
   /**
@@ -688,7 +796,7 @@ export function createServer(deps: {
     // The apps send a clientId so a retry never posts twice; an agent calling directly need not.
     const input = cloudActionSchemas["cloud.post.create"].parse({ clientId: crypto.randomUUID(), ...raw });
     if (input.quotedPostId) throw unavailable("Reposting");
-    const { text, body, tags, fileIds } = content(input);
+    const { text, body, fileIds } = content(input);
     const destination = input.parentId ? null : (input.destinationId ?? ctx.defaultSpaceId);
     if (!input.parentId && !destination) throw actionRefused(NO_SPACE);
     if (destination && !ctx.writable.includes(destination)) throw actionRefused("Choose a Space you can post to.");
@@ -705,7 +813,8 @@ export function createServer(deps: {
     }
     const id = postId();
     const tagged = taggedIn(ctx, text);
-    const refs = [...keptReferences(input.references), ...tagged];
+    const refs = [...(await keptReferences(input.references)), ...tagged, ...(await hashtagsIn(text))];
+    const tags = carriedTags(refs);
     const [created, existing] = (await db.run([
       {
         sql: `with made as (
@@ -810,23 +919,47 @@ export function createServer(deps: {
     return [...tags.values()];
   }
 
-  /** The references a Post keeps: people and Spaces by id, and Zo resources with the name and address they were added under. */
-  function keptReferences(
+  /**
+   * The references a Post keeps: people and Spaces by id, and Zo resources
+   * with the name and address they were added under and the workspace tags
+   * they had. Whoever adds the resource says which tags those are, since Zo
+   * shows a resource's tags only to someone who can see it; a tag gives no
+   * access to anything, so a wrong one could do no more than a `#word` could.
+   */
+  async function keptReferences(
     references: readonly {
       kind: string;
       id: string;
       label?: string | undefined;
-      resourceType?: string | undefined;
+      resourceType?: ZoResource["resourceType"] | undefined;
       href?: string | null | undefined;
+      tags?: readonly (string | { id: string; name: string })[] | undefined;
     }[],
-  ) {
-    return references.flatMap((ref) => {
+  ): Promise<StoredRef[]> {
+    const named = references.flatMap((ref) =>
+      ref.kind === "resource" ? (ref.tags ?? []).filter((tag): tag is string => typeof tag === "string") : [],
+    );
+    const { vocabulary } = named.length ? await tagsKnowing(named) : await readTags();
+    return references.flatMap((ref): StoredRef[] => {
       if (ref.kind === "profile" || ref.kind === "space") return [{ kind: ref.kind, id: ref.id }];
-      if (ref.kind === "resource" && ref.label && ref.resourceType)
-        return [
-          { kind: ref.kind, id: ref.id, label: ref.label, resourceType: ref.resourceType, href: ref.href ?? null },
-        ];
-      return [];
+      if (ref.kind !== "resource" || !ref.label || !ref.resourceType) return [];
+      const tags = new Map<string, { id: string; name: string }>();
+      for (const given of ref.tags ?? []) {
+        const known = typeof given === "string" ? findTag(vocabulary, given) : vocabulary.byId.get(given.id);
+        // Zo's own answer is kept as given when this server has not heard of the tag yet.
+        const tag = known ?? (typeof given === "string" || !given.id.startsWith("tag_") ? null : given);
+        if (tag) tags.set(tag.id, { id: tag.id, name: tag.name });
+      }
+      return [
+        {
+          kind: ref.kind,
+          id: ref.id,
+          label: ref.label,
+          resourceType: ref.resourceType,
+          href: ref.href ?? null,
+          ...(tags.size ? { tags: [...tags.values()] } : {}),
+        },
+      ];
     });
   }
 
@@ -995,6 +1128,8 @@ export function createServer(deps: {
         }
         const text = outcome.text.slice(0, 20_000);
         const reply = text && !NO_REPLY.test(text) ? postId() : null;
+        // Whoever reads first collects the answer, so its tags are settled against everyone, not that reader's view.
+        const refs: StoredRef[] = reply ? [...taggedIn(ctx, text, [], true), ...(await hashtagsIn(text))] : [];
         await db.run([
           {
             sql: `with claimed as (
@@ -1012,10 +1147,9 @@ export function createServer(deps: {
               outcome.turnId,
               reply,
               text,
-              hashtags(text),
+              carriedTags(refs),
               JSON.stringify({ kind: "agent", label: null }),
-              // Whoever reads first collects the answer, so its tags are settled against everyone, not that reader's view.
-              JSON.stringify(taggedIn(ctx, text, [], true)),
+              JSON.stringify(refs),
             ],
           },
         ]);
@@ -1061,12 +1195,12 @@ export function createServer(deps: {
       defaultSpaceId: ctx.defaultSpaceId,
       actions: {
         "cloud.state.read": {
-          does: "The newest Posts you can see. `scopeId` narrows to one Space or one author; `topic` to a Topic by its id; `before` takes the last answer's `nextCursor`. The answer also lists the Spaces, people, agents and Topics.",
+          does: "The newest Posts you can see. `scopeId` narrows to one Space or one author; `topic` to a Topic by its id; `before` takes the last answer's `nextCursor`. The answer also lists the Spaces, people, agents and Topics, and each Post its `workspaceTags`: the workspace tags it carries, with a `token` when its text writes the tag and none when a resource it points at brought it.",
           input: { limit: 20 },
         },
         "cloud.post.thread.read": { does: "One Post with its whole thread.", input: { postId: "<post id>" } },
         "cloud.post.create": {
-          does: "Makes a Post in a Space (`defaultSpaceId` when `destinationId` is left out), or a reply when `parentId` is set. `#word` tags it and `@handle` mentions a person, agent or Space. `artifactIds` attaches uploaded files.",
+          does: "Makes a Post in a Space (`defaultSpaceId` when `destinationId` is left out), or a reply when `parentId` is set. `@handle` mentions a person, agent or Space. `#word` tags it with one of the workspace's tags, by the `token` `cloud.tag.list` gives; a word that is no workspace tag stays plain text. `artifactIds` attaches uploaded files. `references` points at Zo resources: [{kind: \"resource\", id, label, resourceType, href, tags}], where `tags` is the names of the resource's own Zo tags. The Post carries those without showing them, so it turns up in Topics made of them.",
           input: { text: "Shipped the new onboarding flow #launch", destinationId: "<space id>" },
         },
         "cloud.post.update": {
@@ -1120,9 +1254,12 @@ export function createServer(deps: {
           does: "The workspace's agents; with `destinationId`, the ones that can answer in that Space.",
           input: { destinationId: "<space id>" },
         },
-        "cloud.topic.tags": { does: "Every tag used in the workspace, the most used first.", input: {} },
+        "cloud.tag.list": {
+          does: "The workspace's tags, which are Zo's own: each with its `id`, its `name`, the `token` that writes it in a Post after a `#`, and how many Posts carry it, the most used first. `query` narrows by name. A new tag is made in Zo, by tagging something with it.",
+          input: { query: "lau" },
+        },
         "cloud.topic.save": {
-          does: "Makes a Topic, a feed of the Posts carrying any of its tags; with `topicId`, changes one.",
+          does: "Makes a Topic, a feed of the Posts you can see that carry any of its tags; with `topicId`, changes one. `tags` names workspace tags, by name, token or id.",
           input: { name: "Launch", tags: ["launch", "onboarding"] },
         },
         "cloud.topic.delete": { does: "Deletes a Topic. Its Posts stay.", input: { topicId: "<topic id>" } },
@@ -1158,7 +1295,7 @@ export function createServer(deps: {
     const input = cloudActionSchemas["cloud.post.update"].parse(raw);
     if (input.body === undefined && input.text === undefined)
       throw actionRefused("Supply the Post's text or ordered content.");
-    const { text, body, tags, fileIds } = content({ text: input.text ?? "", body: input.body });
+    const { text, body, fileIds } = content({ text: input.text ?? "", body: input.body });
     // Ordered content names every file the Post keeps; an edit of the text alone leaves its files as they are.
     const replaceFiles = input.body !== undefined;
     if (replaceFiles) await requireFiles(ctx, fileIds, input.postId);
@@ -1169,9 +1306,15 @@ export function createServer(deps: {
         params: [input.postId, ctx.caller.id],
       },
     ])) as [{ refs: StoredRef[] } | null];
+    // What its resources brought stays with them, so an edit never loses a tag nobody can see.
     const refs = before
-      ? [...before.refs.filter((ref) => ref.kind !== "mention"), ...taggedIn(ctx, text, before.refs)]
+      ? [
+          ...before.refs.filter((ref) => ref.kind !== "mention" && ref.kind !== "tag"),
+          ...taggedIn(ctx, text, before.refs),
+          ...(await hashtagsIn(text, before.refs)),
+        ]
       : [];
+    const tags = carriedTags(refs);
     const [updated, current] = (await db.run([
       {
         sql: `with updated as (
@@ -2009,36 +2152,57 @@ export function createServer(deps: {
     ];
   }
 
-  const topicInput = (raw: Record<string, unknown>) => {
+  /**
+   * Topics are shared: everyone in the workspace sees the same list and anyone
+   * can change it. A Topic is a name and a set of the workspace's tags, each
+   * given by its name, its word or Zo's id. Its feed is every Post carrying
+   * any of them, in the Spaces the reader can see.
+   */
+  async function saveTopic(ctx: Context, raw: Record<string, unknown>) {
     const name = typeof raw.name === "string" ? raw.name.trim().slice(0, 60) : "";
-    const tags = [
+    const wanted = [
       ...new Set(
         (Array.isArray(raw.tags) ? raw.tags : [])
           .filter((tag): tag is string => typeof tag === "string")
-          .map((tag) => tag.trim().replace(/^#/, "").toLowerCase())
-          .filter((tag) => /^[a-z0-9_]{1,40}$/.test(tag)),
+          .map((tag) => tag.trim().replace(/^#/, ""))
+          .filter(Boolean),
       ),
     ].slice(0, 20);
     if (!name) throw actionRefused("Give the Topic a name.");
-    if (!tags.length)
-      throw actionRefused("Add at least one tag to the Topic.", "A tag is letters, numbers or underscores.");
-    return { name, tags };
-  };
-
-  /** Topics are shared: everyone in the workspace sees the same list and anyone can change it. */
-  async function saveTopic(ctx: Context, raw: Record<string, unknown>) {
-    const { name, tags } = topicInput(raw);
+    if (!wanted.length) throw actionRefused("Add at least one tag to the Topic.", "Choose from the workspace's tags.");
     const id = typeof raw.topicId === "string" && raw.topicId ? raw.topicId : `top_${crypto.randomUUID().slice(0, 12)}`;
+    // A tag the Topic already holds stays, even one Zo no longer has.
+    const [held] = (await db.run([
+      {
+        sql: `select json_build_object('tags', tags, 'tag_names', tag_names)::text as data from topic where id = $1`,
+        params: [id],
+      },
+    ])) as [Pick<TopicRow, "tags" | "tag_names"> | null];
+    const heldNames = new Map((held?.tags ?? []).map((tag, index) => [tag, held?.tag_names[index] ?? tag]));
+    const { vocabulary, read } = await tagsKnowing(wanted.filter((tag) => !heldNames.has(tag)));
+    const chosen = new Map<string, string>();
+    for (const tag of wanted) {
+      const known = findTag(vocabulary, tag);
+      if (known) chosen.set(known.id, known.name);
+      else if (heldNames.has(tag)) chosen.set(tag, heldNames.get(tag)!);
+      else
+        throw read
+          ? actionRefused(
+              `This workspace has no tag called “${tag}”.`,
+              "A Topic is made of the workspace's tags. A new tag is made in Zo, by tagging something with it.",
+            )
+          : actionRefused("Zo didn't list the workspace's tags. Try again.");
+    }
     try {
       const [saved] = (await db.run([
         {
-          sql: `insert into topic (id, name, tags, created_by) values ($1, $2, $3::text[], $4)
-                on conflict (id) do update set name = excluded.name, tags = excluded.tags
-                returning json_build_object('id', id, 'name', name, 'tags', tags)::text as data`,
-          params: [id, name, tags, ctx.caller.id],
+          sql: `insert into topic (id, name, tags, tag_names, created_by) values ($1, $2, $3::text[], $4::text[], $5)
+                on conflict (id) do update set name = excluded.name, tags = excluded.tags, tag_names = excluded.tag_names
+                returning json_build_object('id', id, 'name', name, 'tags', tags, 'tag_names', tag_names)::text as data`,
+          params: [id, name, [...chosen.keys()], [...chosen.values()], ctx.caller.id],
         },
-      ])) as [Topic];
-      return saved;
+      ])) as [TopicRow];
+      return toTopic(vocabulary, saved);
     } catch (error) {
       if (error instanceof SqlError && error.sqlstate === "23505")
         throw actionRefused("There is already a Topic with that name.");
@@ -2047,24 +2211,32 @@ export function createServer(deps: {
   }
 
   /**
-   * The tags to make a Topic from: every tag in the workspace, the most used
-   * first, with how many Posts carry it. A tag's name is not private, so one
-   * used only in a Space the caller cannot see is listed too; the Topic still
-   * shows them only the Posts they can see.
+   * The workspace's tags: Zo's own, the most used in Posts first, each with
+   * how many Posts carry it. This is what a `#` looks up while someone writes
+   * and what a Topic is made from. A tag's name is not private, so everyone
+   * is offered the same list, and the count takes in Posts the caller cannot
+   * see; a Topic still shows them only the Posts they can.
    */
-  async function topicTags() {
-    const [tags] = (await db.run([
+  async function listTags(raw: Record<string, unknown>) {
+    const { vocabulary, read } = await readTags();
+    if (!read) throw actionRefused("Zo didn't list the workspace's tags. Try again.");
+    const [used] = (await db.run([
       {
-        sql: `select coalesce(json_agg(json_build_object('tag', used.tag, 'posts', used.posts)
-                order by used.posts desc, used.tag), '[]')::text as data
-              from (
-                select tag, count(*) as posts from post p, unnest(p.tags) as tag
-                group by tag order by count(*) desc, tag limit 300
-              ) used`,
+        sql: `select coalesce(json_agg(json_build_object('tag', used.tag, 'posts', used.posts)), '[]')::text as data
+              from (select tag, count(*) as posts from post p, unnest(p.tags) as tag group by tag) used`,
         params: [],
       },
     ])) as [{ tag: string; posts: number }[]];
-    return { tags: tags.map((used) => ({ tag: used.tag, posts: Number(used.posts) })) };
+    const posts = new Map(used.map((one) => [one.tag, Number(one.posts)]));
+    const query = typeof raw.query === "string" ? raw.query.trim().replace(/^#/, "").toLowerCase() : "";
+    const limit = typeof raw.limit === "number" && raw.limit > 0 ? Math.min(Math.floor(raw.limit), 1000) : 1000;
+    return {
+      tags: vocabulary.tags
+        .filter((tag) => !query || tag.name.toLowerCase().includes(query) || tag.token.includes(query))
+        .map((tag) => ({ id: tag.id, name: tag.name, token: tag.token, posts: posts.get(tag.id) ?? 0 }))
+        .sort((a, b) => b.posts - a.posts || a.name.localeCompare(b.name))
+        .slice(0, limit),
+    };
   }
 
   async function deleteTopic(ctx: Context, raw: Record<string, unknown>) {
@@ -2240,8 +2412,8 @@ export function createServer(deps: {
         return deleteTopic(ctx, raw);
       case "cloud.agent.list":
         return askableAgents(ctx, raw);
-      case "cloud.topic.tags":
-        return topicTags();
+      case "cloud.tag.list":
+        return listTags(raw);
       default: {
         const empty = EMPTY[action];
         if (empty) return empty(ctx);

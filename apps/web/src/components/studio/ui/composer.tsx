@@ -1,6 +1,7 @@
 "use client";
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
-import type { CloudActor, CloudResolvedReference } from "@zo-feed/contracts";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { CloudActor, CloudResolvedReference, CloudWorkspaceTag } from "@zo-feed/contracts";
+import { POST_HASHTAG } from "../../../shared/post-text";
 import { Icon } from "../icons";
 import { zoResourceKind } from "./zo-resources";
 import { Dialog } from "./dialog";
@@ -40,6 +41,7 @@ export function Composer({
   mentionSpaces,
   mentionResources,
   onResource,
+  workspaceTags,
   onSubmit,
   onPasteImages,
   pendingFiles = 0,
@@ -75,6 +77,11 @@ export function Composer({
   mentionResources?: ((query: string) => Promise<CloudResolvedReference[]>) | undefined;
   /** A Zo resource was picked from the @ list: its name is written in the text and it goes with the post. */
   onResource?: ((resource: CloudResolvedReference) => void) | undefined;
+  /**
+   * The workspace's tags, the most used first. Typing `#` looks one up and
+   * writes its word, and a tag's word in the text is highlighted.
+   */
+  workspaceTags?: (() => Promise<CloudWorkspaceTag[]>) | undefined;
   /** Sends the post on ⌘↵ (Ctrl+Enter elsewhere); omitted while it can't be sent. */
   onSubmit?: (() => void) | undefined;
   /** Takes pictures pasted into the text; omitted where files can't be added. */
@@ -178,10 +185,68 @@ export function Composer({
     search: canTag ? search : undefined,
     label: mentionResources ? "People, Spaces and Zo resources" : "People and Spaces to tag",
   });
+  // The tags already read, for highlighting. A lookup reads them again, so a tag made in Zo since then turns up.
+  const [knownTags, setKnownTags] = useState<readonly CloudWorkspaceTag[]>([]);
+  useEffect(() => {
+    if (!workspaceTags) return;
+    let current = true;
+    workspaceTags().then(
+      (found) => current && setKnownTags(found),
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [workspaceTags]);
+  const searchTags = useCallback(
+    async (query: string): Promise<MentionOption[]> => {
+      const all = await workspaceTags!();
+      setKnownTags(all);
+      const typed = query.trim().toLowerCase();
+      const word = typed.replace(/[^a-z0-9]+/gu, "_");
+      const starts = (tag: CloudWorkspaceTag) =>
+        tag.name.toLowerCase().startsWith(typed) || tag.token.startsWith(word) ? 0 : 1;
+      return all
+        .filter((tag) => !typed || tag.name.toLowerCase().includes(typed) || tag.token.includes(word))
+        .sort((a, b) => starts(a) - starts(b))
+        .slice(0, 8)
+        .map((tag) => ({
+          id: tag.id,
+          label: tag.name,
+          handle: tag.token,
+          detail: tag.posts ? `${tag.posts === 1 ? "1 Post" : `${tag.posts} Posts`}` : "Workspace tag",
+          badge: (
+            <span className={s.mentionResource} aria-hidden>
+              #
+            </span>
+          ),
+        }));
+    },
+    [workspaceTags],
+  );
+  const hashtags = useMentions({
+    field,
+    text,
+    sigil: "#",
+    ranked: false,
+    onText: (next) => onText(next, prunedTags(next, tags)),
+    search: workspaceTags ? searchTags : undefined,
+    label: "Workspace tags",
+  });
   // The textarea's own text is transparent; this shows it, with tags highlighted.
   const segments: ReactNode[] = [];
   let at = 0;
-  for (const { start, end } of tagRanges(text, tags)) {
+  const marked = tagRanges(text, tags).map(({ start, end }) => ({ start, end }));
+  const tagWords = new Set(knownTags.map((tag) => tag.token));
+  if (tagWords.size)
+    for (const match of text.matchAll(POST_HASHTAG)) {
+      const start = match.index + match[1]!.length,
+        end = start + match[2]!.length;
+      if (tagWords.has(match[2]!.slice(1).toLowerCase()) && !marked.some((r) => start < r.end && end > r.start))
+        marked.push({ start, end });
+    }
+  marked.sort((a, b) => a.start - b.start);
+  for (const { start, end } of marked) {
     segments.push(
       text.slice(at, start),
       <mark key={start} className={s.taggedName}>
@@ -211,21 +276,35 @@ export function Composer({
               data-autofocus
               rows={1}
               className={`${s.textarea} ${s.taggedInput}`}
-              placeholder={placeholder ?? (canTag ? "What’s new? Type @ to tag someone or a Space" : "What’s new?")}
+              placeholder={
+                placeholder ??
+                (canTag
+                  ? workspaceTags
+                    ? "What’s new? Type @ to tag someone or a Space, # to add a tag"
+                    : "What’s new? Type @ to tag someone or a Space"
+                  : "What’s new?")
+              }
               aria-label={inline ? "Reply text" : "Post text"}
-              {...mentions.fieldProps}
+              {...(hashtags.open ? hashtags.fieldProps : mentions.fieldProps)}
               value={text}
               onChange={(e) => {
                 e.target.style.height = "auto";
                 e.target.style.height = `${e.target.scrollHeight}px`;
                 onText(e.target.value, prunedTags(e.target.value, tags));
                 mentions.track(e.target);
+                hashtags.track(e.target);
               }}
               onScroll={(e) => {
                 if (backdrop.current) backdrop.current.scrollTop = e.currentTarget.scrollTop;
               }}
-              onSelect={(e) => mentions.track(e.currentTarget)}
-              onFocus={(e) => mentions.track(e.currentTarget, true)}
+              onSelect={(e) => {
+                mentions.track(e.currentTarget);
+                hashtags.track(e.currentTarget);
+              }}
+              onFocus={(e) => {
+                mentions.track(e.currentTarget, true);
+                hashtags.track(e.currentTarget, true);
+              }}
               onKeyDown={(e) => {
                 if (
                   isSendShortcut({
@@ -242,7 +321,7 @@ export function Composer({
                   onSubmit?.();
                   return;
                 }
-                if (!mentions.onKeyDown(e) && inline && e.key === "Escape") {
+                if (!hashtags.onKeyDown(e) && !mentions.onKeyDown(e) && inline && e.key === "Escape") {
                   e.preventDefault();
                   if (!posting) onClose();
                 }
@@ -258,6 +337,7 @@ export function Composer({
             />
           </div>
           {mentions.list}
+          {hashtags.list}
           {/* Everything that changes the post: its files, parts, references and draft sync choices. */}
           <fieldset className={s.composerFields} disabled={posting}>
             {children}

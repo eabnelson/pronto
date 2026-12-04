@@ -19,6 +19,7 @@ import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
 import { zoDirectory, zoGroups } from "./directory";
 import { answer } from "./envelope";
 import { zoFiles } from "./files";
+import { zoTags } from "./tags";
 
 declare const __ZO_FEED_CONFIG__: {
   workspaceId: string;
@@ -53,6 +54,7 @@ function serverFor(ctx: Context): Promise<Server> {
         config: { workspaceId: CONFIG.workspaceId, agentsGroupId: CONFIG.agentsGroupId },
         agents: zoAgents(zo),
         groups: zoGroups(zo, CONFIG.workspaceId),
+        tags: zoTags(zo, CONFIG.workspaceId),
         ...(CONFIG.uploadsFolderId ? { files: zoFiles(zo, CONFIG.uploadsFolderId) } : {}),
       }),
     );

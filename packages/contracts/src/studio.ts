@@ -267,6 +267,19 @@ export const cloudReferenceSchema = z
     label: zoResourceFields.label.optional(),
     resourceType: zoResourceFields.resourceType.optional(),
     href: zoResourceFields.href,
+    /**
+     * The workspace tags the resource has in Zo: names, or Zo's own `{id, name}`.
+     * The Post carries them, so it shows in Topics made of those tags, and never shows them.
+     */
+    tags: z
+      .array(
+        z.union([
+          z.string().trim().min(1).max(256),
+          z.object({ id: z.string().min(1).max(200), name: z.string().min(1).max(256) }).strict(),
+        ]),
+      )
+      .max(50)
+      .optional(),
   })
   .strict();
 export type CloudReference = z.infer<typeof cloudReferenceSchema>;
@@ -1533,6 +1546,27 @@ export interface CloudPost {
   tags?: CloudPostTag[];
   /** The Studio its tags belong to, when that isn't the reader's own; null or absent when it is. */
   tagStudio?: CloudTagStudio | null;
+  /**
+   * The workspace tags it carries. One written in the text has the `token`
+   * that follows its `#` there. One that came with a resource the Post points
+   * at has none, and is not shown on the Post.
+   */
+  workspaceTags?: CloudPostWorkspaceTag[];
+}
+/** A tag of the workspace: Zo's own tags, which the feed shares. */
+export interface CloudWorkspaceTag {
+  /** Zo's id for it, which outlasts a change of name. */
+  id: string;
+  name: string;
+  /** How a Post's text writes it after a `#`: the name in lower case, with `_` for anything but letters and numbers. */
+  token: string;
+  /** How many Posts carry it. */
+  posts?: number;
+}
+export interface CloudPostWorkspaceTag {
+  id: string;
+  name: string;
+  token: string | null;
 }
 /**
  * How a Post came (ADR 0029). `kind` is web, ios, mcp, cli, runner, agent or
@@ -1737,8 +1771,10 @@ export type CloudFeedState = CloudState;
 export interface CloudTopic {
   id: string;
   name: string;
-  /** Tags without the `#`, lower case. */
+  /** The names of its workspace tags, in the order of `tagIds`. */
   tags: string[];
+  /** Its workspace tags, by Zo's id for each. */
+  tagIds: string[];
 }
 export interface CloudState {
   /** The workspace's Topics, by name. */

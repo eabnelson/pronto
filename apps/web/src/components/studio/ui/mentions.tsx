@@ -7,6 +7,9 @@ import s from "../studio-app.module.css";
 /** An `@` and what follows it, up to three words, so a full name can be typed: "@alex riv". */
 const MENTION_TOKEN = /(^|[^A-Za-z0-9_@])@((?:[\p{L}\p{N}\p{M}_'’-]{1,40} ?){0,3})$/u;
 
+/** A `#` and what follows it, up to three words, since a workspace tag's name can hold spaces: "#brand ref". */
+const HASHTAG_TOKEN = /(^|[^A-Za-z0-9_#&/])#((?:[\p{L}\p{N}\p{M}_'’:./-]{1,64} ?){0,3})$/u;
+
 export const usernameQuery = (query: string) => query.trim().replace(/^@/u, "").toLowerCase();
 
 /** One ordering for every username-bearing identity; no type can hide another. */
@@ -31,8 +34,12 @@ export function rankMentions<T extends { id: string; handle: string; name?: stri
 }
 
 /** The @query being typed just before the caret, if any: part of a name, which may run over a space. */
-export function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
-  const match = MENTION_TOKEN.exec(text.slice(0, caret));
+export function mentionQuery(
+  text: string,
+  caret: number,
+  sigil: "@" | "#" = "@",
+): { start: number; query: string } | null {
+  const match = (sigil === "#" ? HASHTAG_TOKEN : MENTION_TOKEN).exec(text.slice(0, caret));
   if (!match) return null;
   return { start: caret - match[2]!.length - 1, query: match[2]! };
 }
@@ -330,6 +337,10 @@ export function appendTag(
  * Offers matches while a name is typed after an `@` in a text field and inserts the
  * chosen handle, or with `insertName` the chosen name. Wire `track` to the field's change and select events and
  * `onKeyDown` to its key events; render `list` next to the field.
+ *
+ * With `sigil` "#" it looks up workspace tags instead and writes `#` and the
+ * chosen tag's word. A `#` that finds no tag shows no list, so a number or an
+ * ordinary word after one is left alone.
  */
 export function useMentions<T extends MentionOption>({
   field,
@@ -339,7 +350,13 @@ export function useMentions<T extends MentionOption>({
   onChoose,
   label,
   insertName = false,
+  sigil = "@",
+  ranked = true,
 }: {
+  /** What opens the list: `@` for people, Spaces and resources, `#` for workspace tags. */
+  sigil?: "@" | "#";
+  /** False keeps the order `search` answered in. */
+  ranked?: boolean;
   field: RefObject<HTMLTextAreaElement | null>;
   text: string;
   /** The new text, and what was chosen when a choice made it. */
@@ -367,7 +384,12 @@ export function useMentions<T extends MentionOption>({
       void search(query)
         .then((options) => {
           if (current) {
-            setFound({ query, source: search, options: rankMentions(options, query), failed: false });
+            setFound({
+              query,
+              source: search,
+              options: ranked ? rankMentions(options, query) : options,
+              failed: false,
+            });
             setActive(0);
           }
         })
@@ -379,7 +401,7 @@ export function useMentions<T extends MentionOption>({
       current = false;
       clearTimeout(timer);
     };
-  }, [query, search, retry]);
+  }, [query, search, retry, ranked]);
   const result = found && found.query === query && found.source === search ? found : null;
   // Past the first word only a name that holds everything typed is offered, and while a longer
   // name is looked up, the names already found that still match stay on show.
@@ -387,16 +409,21 @@ export function useMentions<T extends MentionOption>({
   const named = (list: readonly T[]) =>
     spaced ? list.filter((option) => option.label.toLowerCase().includes(usernameQuery(query))) : [...list];
   const waiting = spaced && found && found.source === search && query.startsWith(found.query) ? found.options : [];
-  const options = named(result?.options ?? waiting);
+  const offered = result?.options ?? waiting;
+  const options = named(offered);
+  // A tag's word written out in full is finished at the space after it.
+  const finished =
+    sigil === "#" && spaced && offered.some((option) => option.handle === query.split(/\s/u)[0]!.toLowerCase());
+  const nothing = sigil === "#" && result !== null && !result.failed && !options.length;
   // With no such name the list closes, so an "@" before ordinary words stays out of the way.
-  const open = mention !== null && !(spaced && !options.length);
+  const open = mention !== null && !(spaced && !options.length) && !finished && !nothing;
   const track = (element: HTMLTextAreaElement, reopen = false) => {
     if (!reopen && dismissed.current?.text === element.value && dismissed.current.caret === element.selectionStart)
       return;
     dismissed.current = null;
     setMention(
       search && element.selectionStart === element.selectionEnd
-        ? mentionQuery(element.value, element.selectionStart)
+        ? mentionQuery(element.value, element.selectionStart, sigil)
         : null,
     );
   };
@@ -404,7 +431,7 @@ export function useMentions<T extends MentionOption>({
     const element = field.current;
     if (!element || !mention) return;
     const caret = element.selectionStart;
-    const inserted = `${insertName ? option.label : `@${option.handle}`} `;
+    const inserted = `${sigil === "#" ? `#${option.handle}` : insertName ? option.label : `@${option.handle}`} `;
     const end = caret + (/^[\p{L}\p{N}\p{M}_]*/u.exec(text.slice(caret))?.[0].length ?? 0);
     const next = text.slice(0, mention.start) + inserted + text.slice(end);
     onText(next, option);
@@ -483,5 +510,5 @@ export function useMentions<T extends MentionOption>({
       )}
     </div>
   ) : null;
-  return { track, onKeyDown, fieldProps, list };
+  return { track, onKeyDown, fieldProps, list, open };
 }

@@ -155,6 +155,17 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       )`,
     ],
   },
+  {
+    name: "0006-workspace-tags",
+    statements: [
+      // A tag is now one of the Zo workspace's own, kept by Zo's id for it. The words
+      // Posts and Topics held before were never workspace tags, so they are let go.
+      `update post set tags = '{}' where tags <> '{}'`,
+      `delete from topic`,
+      // Each tag's name when the Topic was saved, in the order of `tags`: shown if Zo no longer has the tag.
+      `alter table topic add column tag_names text[] not null default '{}'`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

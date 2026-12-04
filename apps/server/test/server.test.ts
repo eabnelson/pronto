@@ -7,6 +7,7 @@ import {
   localAgents,
   localDirectory,
   localGroups,
+  localTags,
   LOCAL_WORKSPACE_ID,
   SAMPLE_WORKSPACE,
   type LocalFiles,
@@ -105,6 +106,8 @@ describe("the feed", () => {
     const edited = await call<CloudPost>(alex, "cloud.post.read", { postId: first.id });
     expect(edited.text).toBe("Hello again #launch #notes");
     expect(edited.revision).toBe(2);
+    // #launch is one of the workspace's tags. #notes is not, so it is only a word.
+    expect(edited.workspaceTags).toEqual([{ id: "tag_launch", name: "launch", token: "launch" }]);
 
     await call(alex, "cloud.post.delete", { postId: first.id });
     const after = await call<FeedState>(alex, "cloud.state.read", { mode: "latest" });
@@ -337,12 +340,14 @@ describe("sharing a Space", () => {
 
     // A tag's name is not private: one used only here is still offered to everyone making a Topic,
     // and the Topic shows each person only the Posts they can see.
-    const tagged = await ask<{ id: string }>(sam, "cloud.post.create", { text: "#boardonly", destinationId: id });
+    const tagged = await ask<{ id: string }>(sam, "cloud.post.create", { text: "#research", destinationId: id });
     const offered = async (caller: Caller) =>
-      (await ask<{ tags: { tag: string }[] }>(caller, "cloud.topic.tags")).tags.map((used) => used.tag);
-    expect(await offered(sam)).toContain("boardonly");
-    expect(await offered(jo)).toContain("boardonly");
-    const topic = await ask<{ id: string }>(jo, "cloud.topic.save", { name: "Board", tags: ["boardonly"] });
+      (await ask<{ tags: { name: string; posts: number }[] }>(caller, "cloud.tag.list")).tags.find(
+        (tag) => tag.name === "research",
+      );
+    expect(await offered(sam)).toMatchObject({ posts: 1 });
+    expect(await offered(jo)).toMatchObject({ posts: 1 });
+    const topic = await ask<{ id: string }>(jo, "cloud.topic.save", { name: "Board", tags: ["research"] });
     expect((await ask<FeedState>(jo, "cloud.state.read", { mode: "latest", topic: topic.id })).posts).toEqual([]);
     await ask(jo, "cloud.topic.delete", { topicId: topic.id });
     await ask(sam, "cloud.post.delete", { postId: tagged.id });
@@ -550,30 +555,151 @@ describe("Zo resources", () => {
   });
 });
 
-describe("Topics", () => {
-  test("a Topic shows Posts carrying any of its tags", async () => {
+describe("Topics and tags", () => {
+  type Listed = { tags: { id: string; name: string; token: string; posts: number }[] };
+
+  test("a Topic shows Posts carrying any of its workspace tags", async () => {
     const a = await post(alex, "Shipping the #launch plan");
     const b = await post(sam, "New #branding ideas");
-    const c = await post(jo, "Lunch?");
+    const c = await post(jo, "Lunch? #hungry");
     const topic = await call<{ id: string }>(sam, "cloud.topic.save", {
       name: "Launch",
-      tags: ["#Launch", "branding"],
+      tags: ["#Launch", "tag_branding"],
     });
     const feed = await call<FeedState>(jo, "cloud.state.read", { mode: "latest", topic: topic.id });
     expect(feed.posts.map((p) => p.id).sort()).toEqual([a.id, b.id].sort());
-    // The tags a Topic can be made from: the ones on Posts the caller can see, most used first.
-    const more = await post(alex, "More #launch notes, and #Launch again");
-    const used = await call<{ tags: { tag: string; posts: number }[] }>(jo, "cloud.topic.tags");
-    expect(used.tags.filter((tag) => ["launch", "branding"].includes(tag.tag))).toEqual([
-      { tag: "launch", posts: 2 },
-      { tag: "branding", posts: 1 },
+    expect(feed.topics).toEqual([
+      { id: topic.id, name: "Launch", tags: ["launch", "branding"], tagIds: ["tag_launch", "tag_branding"] },
     ]);
-    await call(alex, "cloud.post.delete", { postId: more.id });
-    expect(feed.topics).toEqual([{ id: topic.id, name: "Launch", tags: ["launch", "branding"] }]);
+    // The workspace's tags, the most used first: what a # looks up and what a Topic is made from.
+    const more = await post(alex, "More #launch notes, and #Launch again");
+    const listed = await call<Listed>(jo, "cloud.tag.list");
+    expect(listed.tags.slice(0, 2)).toEqual([
+      { id: "tag_launch", name: "launch", token: "launch", posts: 2 },
+      { id: "tag_branding", name: "branding", token: "branding", posts: 1 },
+    ]);
+    expect(listed.tags).toHaveLength(8);
+    expect((await call<Listed>(jo, "cloud.tag.list", { query: "#bra" })).tags.map((tag) => tag.name)).toEqual([
+      "branding",
+      "Brand refresh",
+    ]);
+    // A Topic is made of the workspace's tags and nothing else.
+    expect((await refusal(call(sam, "cloud.topic.save", { name: "Food", tags: ["hungry"] }))).message).toBe(
+      "This workspace has no tag called “hungry”.",
+    );
     await call(alex, "cloud.topic.delete", { topicId: topic.id });
     const after = await call<FeedState>(jo, "cloud.state.read", { mode: "latest" });
     expect(after.topics).toEqual([]);
-    for (const id of [a.id, b.id, c.id]) await call(alex, "cloud.post.delete", { postId: id });
+    for (const id of [a.id, b.id, c.id, more.id]) await call(alex, "cloud.post.delete", { postId: id });
+  });
+
+  test("a tag is kept by Zo's id: its word, a new name, and a tag Zo no longer has", async () => {
+    const zo = localTags();
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE, tags: zo, tagsTtlMs: 0 });
+    const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
+      s.handle(caller, action, input) as Promise<T>;
+    const tagsOf = async (id: string) =>
+      (await ask<FeedState>(alex, "cloud.state.read", { mode: "latest" })).posts.find((p) => p.id === id)!
+        .workspaceTags;
+    // A name with a space or a colon is written as one word.
+    const made = await ask<{ id: string }>(alex, "cloud.post.create", {
+      text: "Thoughts on the #brand_refresh, filed as a #type_note and a #madeup word",
+    });
+    expect(await tagsOf(made.id)).toEqual([
+      { id: "tag_brand_refresh", name: "Brand refresh", token: "brand_refresh" },
+      { id: "tag_type_note", name: "type:note", token: "type_note" },
+    ]);
+    const topic = await ask<{ id: string }>(sam, "cloud.topic.save", { name: "Brand", tags: ["Brand refresh"] });
+    const inTopic = async () => {
+      const feed = await ask<FeedState>(jo, "cloud.state.read", { mode: "latest", topic: topic.id });
+      return { posts: feed.posts.map((p) => p.id), tags: feed.topics[0]!.tags };
+    };
+    expect(await inTopic()).toEqual({ posts: [made.id], tags: ["Brand refresh"] });
+
+    // Renamed in Zo: the Post and the Topic follow, and the word in the text still means it.
+    zo.tags.find((tag) => tag.id === "tag_brand_refresh")!.name = "Rebrand";
+    expect((await tagsOf(made.id))![0]).toEqual({ id: "tag_brand_refresh", name: "Rebrand", token: "brand_refresh" });
+    expect(await inTopic()).toEqual({ posts: [made.id], tags: ["Rebrand"] });
+    await ask(alex, "cloud.post.update", { postId: made.id, revision: 1, text: "Thoughts on the #brand_refresh" });
+    expect(await tagsOf(made.id)).toEqual([{ id: "tag_brand_refresh", name: "Rebrand", token: "brand_refresh" }]);
+    // The old word is free for whatever takes that name next: a new Post with it means the new tag.
+    const next = await ask<{ id: string }>(alex, "cloud.post.create", { text: "#rebrand it is" });
+    expect((await tagsOf(next.id))!.map((tag) => tag.id)).toEqual(["tag_brand_refresh"]);
+
+    // A tag made in Zo a moment ago is found the first time it is written.
+    zo.tags.push({ id: "tag_pricing", name: "Pricing" });
+    const priced = await ask<{ id: string }>(alex, "cloud.post.create", { text: "New #pricing page" });
+    expect(await tagsOf(priced.id)).toEqual([{ id: "tag_pricing", name: "Pricing", token: "pricing" }]);
+
+    // Deleted in Zo: what carried it keeps it, under the name it last had here.
+    zo.tags.splice(
+      zo.tags.findIndex((tag) => tag.id === "tag_brand_refresh"),
+      1,
+    );
+    expect(await tagsOf(made.id)).toEqual([{ id: "tag_brand_refresh", name: "Rebrand", token: "brand_refresh" }]);
+    await ask(alex, "cloud.post.update", { postId: made.id, revision: 2, text: "Still the #brand_refresh" });
+    expect((await tagsOf(made.id))!.map((tag) => tag.id)).toEqual(["tag_brand_refresh"]);
+    expect((await inTopic()).posts).toEqual([made.id, next.id].sort().reverse());
+    // The Topic can still be saved with it, and a new Post can no longer take it.
+    await ask(sam, "cloud.topic.save", { topicId: topic.id, name: "Brand", tags: ["tag_brand_refresh", "pricing"] });
+    expect((await inTopic()).tags).toEqual(["Brand refresh", "Pricing"]);
+    const late = await ask<{ id: string }>(alex, "cloud.post.create", { text: "#brand_refresh again" });
+    expect(await tagsOf(late.id)).toEqual([]);
+  });
+
+  test("a Post carries the tags of a resource it points at, unseen", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const ask = <T>(caller: Caller, action: string, input: Record<string, unknown> = {}) =>
+      s.handle(caller, action, input) as Promise<T>;
+    const site = { id: "res_launch_site", label: "Launch site", resourceType: "website" as const, href: null };
+    const made = await ask<{ id: string }>(sam, "cloud.post.create", {
+      text: "The site is up",
+      // As the app sends them: names, Zo's own {id, name}, and one this workspace does not have.
+      references: [{ kind: "resource", ...site, tags: ["Launch", { id: "tag_design", name: "design" }, "nosuchtag"] }],
+    });
+    const read = async () =>
+      (await ask<FeedState>(jo, "cloud.state.read", { mode: "latest" })).posts.find((p) => p.id === made.id)!;
+    const carried = [
+      { id: "tag_launch", name: "launch", token: null },
+      { id: "tag_design", name: "design", token: null },
+    ];
+    expect((await read()).workspaceTags).toEqual(carried);
+    // Nothing of them shows: not in the text, and not on the resource.
+    expect((await read()).text).toBe("The site is up");
+    expect((await read()).references).toEqual([{ kind: "resource", ...site, available: true }]);
+    const topic = await ask<{ id: string }>(jo, "cloud.topic.save", { name: "Design", tags: ["design"] });
+    const inTopic = async () =>
+      (await ask<FeedState>(jo, "cloud.state.read", { mode: "latest", topic: topic.id })).posts.map((p) => p.id);
+    expect(await inTopic()).toEqual([made.id]);
+    expect(
+      (await ask<Listed>(jo, "cloud.tag.list", { query: "design" })).tags.map((tag) => [tag.name, tag.posts]),
+    ).toEqual([["design", 1]]);
+    // An edit changes the words, and the resource's tags stay. One written in the text is then shown.
+    await ask(sam, "cloud.post.update", { postId: made.id, revision: 1, text: "The site is up #launch" });
+    expect(await inTopic()).toEqual([made.id]);
+    expect((await read()).workspaceTags).toEqual([
+      { id: "tag_launch", name: "launch", token: "launch" },
+      { id: "tag_design", name: "design", token: null },
+    ]);
+  });
+
+  test("a Zo that will not list its tags leaves Posts readable and says so where tags are asked for", async () => {
+    const { server: s } = await createLocalServer({
+      everywhere: EVERYONE,
+      tags: {
+        list: async () => {
+          throw new Error("permission_denied");
+        },
+      },
+    });
+    const made = (await s.handle(alex, "cloud.post.create", { text: "A #launch with no tags to be had" })) as {
+      id: string;
+    };
+    const state = (await s.handle(alex, "cloud.state.read", { mode: "latest" })) as FeedState;
+    expect(state.posts.find((p) => p.id === made.id)!.workspaceTags).toEqual([]);
+    expect((await refusal(s.handle(alex, "cloud.tag.list", {}))).message).toBe(
+      "Zo didn't list the workspace's tags. Try again.",
+    );
   });
 });
 

@@ -689,6 +689,9 @@
   font-size: 13px;
   cursor: pointer;
 }
+.tagChoice small {
+  font-variant-numeric: tabular-nums;
+}
 .tagChoice[aria-pressed="true"] {
   border-color: var(--link);
   background: color-mix(in srgb, var(--link) 12%, transparent);
@@ -4770,6 +4773,11 @@ button.deviceAgentLink:focus-visible strong {
 .mentionOption:hover,
 .mentionOption[aria-selected="true"] {
   background: var(--menu-hover);
+}
+/* A workspace tag in a Post's text: its name, quieter than a person's tag. */
+.postTag {
+  color: var(--link);
+  font-weight: 500;
 }
 .mention {
   margin-inline: 3px;

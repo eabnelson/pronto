@@ -7,6 +7,13 @@
 /** A tag as written: `@` and up to 40 letters, digits or underscores, not inside a word. */
 export const POST_TAG = /(^|[^A-Za-z0-9_@])(@[A-Za-z0-9_]{1,40})\b/gu;
 
+/**
+ * A workspace tag as written: `#` and the tag's word, up to 64 letters, digits
+ * or underscores, not inside a word or a link. Only a word the Post's own
+ * `workspaceTags` lists is a tag; any other stays as written.
+ */
+export const POST_HASHTAG = /(^|[^A-Za-z0-9_/&#])(#[A-Za-z0-9_]{1,64})\b/gu;
+
 const LINK = /https?:\/\/[^\s<>"\u0000-\u001f]+/gi;
 
 function trimLinkPunctuation(value: string): string {

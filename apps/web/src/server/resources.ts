@@ -126,6 +126,64 @@ export async function searchResources(
   return (found.hits ?? []).flatMap((hit) => (hit.resource ? listed(hit.resource, addresses) : fileHit(hit)));
 }
 
+/** The kinds of resource Zo keeps tags on. A Knowledge folder has none. */
+const TAGGED: ReadonlySet<string> = new Set(["website", "database", "machine", "function", "workflow", "file"]);
+type ZoTag = { id: string; name: string };
+type PostReference = { kind?: unknown; id?: unknown; resourceType?: unknown; tags?: unknown };
+
+/**
+ * A Post's references, each Zo resource with the tags it has in Zo, so the
+ * Post carries them. Asked as the person: Zo shows a resource's tags only to
+ * someone who can see it. Whatever the page said the tags were is dropped.
+ * A Zo that does not answer leaves the Post without them, and never unposted.
+ */
+async function withResourceTags(
+  accessToken: string | null,
+  workspaceId: string,
+  references: readonly PostReference[],
+): Promise<PostReference[]> {
+  const resources = references.filter(
+    (ref): ref is PostReference & { id: string; resourceType: string } =>
+      ref.kind === "resource" && typeof ref.id === "string" && typeof ref.resourceType === "string",
+  );
+  const tagged = resources.filter((ref) => TAGGED.has(ref.resourceType));
+  let found = new Map<string, ZoTag[]>();
+  if (!accessToken) found = new Map(tagged.map((ref) => [ref.id, SAMPLE_RESOURCE_TAGS[ref.id] ?? []]));
+  else if (tagged.length)
+    try {
+      const result = await zoInvoke<{ objects?: { target?: { id?: string }; tags?: ZoTag[] }[] }>(
+        accessToken,
+        workspaceId,
+        "zo.tag.of",
+        { workspace_id: workspaceId, targets: tagged.map((ref) => ({ kind: ref.resourceType, id: ref.id })) },
+      );
+      for (const object of result.objects ?? [])
+        if (object.target?.id)
+          found.set(
+            object.target.id,
+            (object.tags ?? []).map((tag) => ({ id: tag.id, name: tag.name })),
+          );
+    } catch (error) {
+      console.error("resource tags not read", error instanceof ZoError ? `${error.status} ${error.code}` : "failed");
+    }
+  return references.map((ref) => {
+    if (ref.kind !== "resource") return ref;
+    const { tags: _claimed, ...rest } = ref;
+    const tags = typeof ref.id === "string" ? found.get(ref.id) : undefined;
+    return tags?.length ? { ...rest, tags: tags.slice(0, 50) } : rest;
+  });
+}
+
+/** The tags the sample resources have, as Zo would answer them. */
+const SAMPLE_RESOURCE_TAGS: Record<string, ZoTag[]> = {
+  res_launch_site: [
+    { id: "tag_launch", name: "launch" },
+    { id: "tag_design", name: "design" },
+  ],
+  res_orders: [{ id: "tag_q4_planning", name: "Q4 planning" }],
+  kb_fil_brand: [{ id: "tag_brand_refresh", name: "Brand refresh" }],
+};
+
 /** Made-up resources for the app's local mode, where there is no Zo. */
 export function sampleResources(query: string): CloudResolvedReference[] {
   const q = query.trim().toLowerCase();
@@ -242,6 +300,10 @@ export async function resourceAction(
       const message = "Zo didn't answer the search. Try again.";
       return { status: 502, body: { ok: false, error: { code: "execution_failed", message }, message } };
     }
+  }
+  if (action === "cloud.post.create" && Array.isArray(input.references) && input.references.length) {
+    const references = await withResourceTags(accessToken, workspaceId, input.references as PostReference[]);
+    return forward({ ...request, input: { ...input, references } });
   }
   if (action === "cloud.space.resource.add") {
     const reply = await forward(request);

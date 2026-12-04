@@ -3,8 +3,8 @@ import { RecentItemSpaceContext } from "../use-recent-items";
 import { PostAttribution } from "./post-attribution";
 import { usePostExposure } from "../use-feed-signals";
 import { OrderedPostBody } from "./ordered-post-body";
-import { Children, cloneElement, isValidElement, useContext, useId, useState, type ReactNode } from "react";
-import { MentionActors, PostTagScope, postTags } from "./mention-actors";
+import { Children, cloneElement, isValidElement, useContext, useId, useMemo, useState, type ReactNode } from "react";
+import { MentionActors, PostHashtags, PostTagScope, postHashtags, postTags } from "./mention-actors";
 export { MentionActors } from "./mention-actors";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -27,7 +27,7 @@ import { AttachmentGallery } from "./attachments";
 import { age } from "./format";
 import { postPreview } from "./post-preview";
 import { ReferenceChips } from "../reference-chips";
-import { POST_TAG } from "../../../shared/post-text";
+import { POST_HASHTAG, POST_TAG } from "../../../shared/post-text";
 import { Icon } from "../icons";
 import s from "../studio-app.module.css";
 
@@ -153,264 +153,272 @@ export function PostCard({
   );
   // Its tags read in its own Studio, with a hint when that isn't the reader's (ADR 0055).
   const tagScope = postTags(post);
+  const hashtags = useMemo(() => postHashtags(post), [post]);
   return (
     <RecentItemSpaceContext.Provider value={post.destination.kind === "space" ? post.destination.id : undefined}>
-      <PostTagScope.Provider value={tagScope}>
-        <article
-          ref={exposure}
-          className={`${s.post} ${variant === "context" ? s.contextPost : variant === "focused" ? s.focusedPost : ""}`}
-          data-thread-focus={variant === "focused" ? "true" : undefined}
-          data-thread-line={showsThreadLine || undefined}
-          data-thread-incoming={connectsFromPrevious || undefined}
-          aria-label={`Post by ${post.author.name}`}
-          tabIndex={navigable ? 0 : undefined}
-          onClick={
-            navigable
-              ? (event) => {
-                  const target = event.target instanceof Element ? event.target : null;
-                  if (
-                    target?.closest(
-                      "a,button,input,select,textarea,summary,video,audio,[role=button],[role=checkbox],[contenteditable=true],[data-post-interactive]",
+      <PostHashtags.Provider value={hashtags}>
+        <PostTagScope.Provider value={tagScope}>
+          <article
+            ref={exposure}
+            className={`${s.post} ${variant === "context" ? s.contextPost : variant === "focused" ? s.focusedPost : ""}`}
+            data-thread-focus={variant === "focused" ? "true" : undefined}
+            data-thread-line={showsThreadLine || undefined}
+            data-thread-incoming={connectsFromPrevious || undefined}
+            aria-label={`Post by ${post.author.name}`}
+            tabIndex={navigable ? 0 : undefined}
+            onClick={
+              navigable
+                ? (event) => {
+                    const target = event.target instanceof Element ? event.target : null;
+                    if (
+                      target?.closest(
+                        "a,button,input,select,textarea,summary,video,audio,[role=button],[role=checkbox],[contenteditable=true],[data-post-interactive]",
+                      )
                     )
-                  )
-                    return;
-                  if (window.getSelection()?.toString()) return;
-                  action("open");
-                }
-              : undefined
-          }
-          onKeyDown={
-            navigable
-              ? (event) => {
-                  if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
-                    event.preventDefault();
+                      return;
+                    if (window.getSelection()?.toString()) return;
                     action("open");
                   }
-                }
-              : undefined
-          }
-        >
-          {onActor ? (
-            <button
-              className={`${s.iconButton} ${s.postAvatar}`}
-              aria-label={`View ${post.author.name}`}
-              onClick={() => onActor(post.author.id)}
-            >
-              <Avatar actor={post.author} />
-            </button>
-          ) : (
-            <a className={s.postAvatar} href={`/?actor=${encodeURIComponent(post.author.id)}`}>
-              <Avatar actor={post.author} />
-            </a>
-          )}
-          <div className={s.postBody}>
-            {replyingTo ? (
-              <p className={s.postReason}>Replying to {replyingTo}</p>
+                : undefined
+            }
+            onKeyDown={
+              navigable
+                ? (event) => {
+                    if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
+                      event.preventDefault();
+                      action("open");
+                    }
+                  }
+                : undefined
+            }
+          >
+            {onActor ? (
+              <button
+                className={`${s.iconButton} ${s.postAvatar}`}
+                aria-label={`View ${post.author.name}`}
+                onClick={() => onActor(post.author.id)}
+              >
+                <Avatar actor={post.author} />
+              </button>
             ) : (
-              post.reason &&
-              post.reason.kind !== "replied" &&
-              post.reason.kind !== "from_person" && <p className={s.postReason}>{post.reason.label}</p>
+              <a className={s.postAvatar} href={`/?actor=${encodeURIComponent(post.author.id)}`}>
+                <Avatar actor={post.author} />
+              </a>
             )}
-            <div className={s.postHeading}>
-              <span className={s.postAuthor}>
-                {onActor ? (
-                  <button className={s.author} onClick={() => onActor(post.author.id)}>
-                    {post.author.name}
-                  </button>
-                ) : (
-                  <a className={s.author} href={`/?actor=${encodeURIComponent(post.author.id)}`}>
-                    {post.author.name}
-                  </a>
-                )}
-                <VerificationBadge verified={post.author.verified === true} />
-              </span>
-              {post.destination.id !== post.author.id &&
-                (onActor ? (
-                  <button className={s.spaceLink} onClick={() => onActor(post.destination.id)}>
-                    <Icon name="arrow" size={14} />
-                    <span>{post.destination.name}</span>
-                  </button>
-                ) : (
-                  <a className={s.spaceLink} href={`/?actor=${encodeURIComponent(post.destination.id)}`}>
-                    <Icon name="arrow" size={14} />
-                    <span>{post.destination.name}</span>
-                  </a>
-                ))}
-              <time className={s.muted} dateTime={post.createdAt} title={new Date(post.createdAt).toLocaleString()}>
-                {age(post.createdAt)}
-              </time>
-              {post.editedAt && (
-                <time className={s.muted} dateTime={post.editedAt} title={new Date(post.editedAt).toLocaleString()}>
-                  Edited
+            <div className={s.postBody}>
+              {replyingTo ? (
+                <p className={s.postReason}>Replying to {replyingTo}</p>
+              ) : (
+                post.reason &&
+                post.reason.kind !== "replied" &&
+                post.reason.kind !== "from_person" && <p className={s.postReason}>{post.reason.label}</p>
+              )}
+              <div className={s.postHeading}>
+                <span className={s.postAuthor}>
+                  {onActor ? (
+                    <button className={s.author} onClick={() => onActor(post.author.id)}>
+                      {post.author.name}
+                    </button>
+                  ) : (
+                    <a className={s.author} href={`/?actor=${encodeURIComponent(post.author.id)}`}>
+                      {post.author.name}
+                    </a>
+                  )}
+                  <VerificationBadge verified={post.author.verified === true} />
+                </span>
+                {post.destination.id !== post.author.id &&
+                  (onActor ? (
+                    <button className={s.spaceLink} onClick={() => onActor(post.destination.id)}>
+                      <Icon name="arrow" size={14} />
+                      <span>{post.destination.name}</span>
+                    </button>
+                  ) : (
+                    <a className={s.spaceLink} href={`/?actor=${encodeURIComponent(post.destination.id)}`}>
+                      <Icon name="arrow" size={14} />
+                      <span>{post.destination.name}</span>
+                    </a>
+                  ))}
+                <time className={s.muted} dateTime={post.createdAt} title={new Date(post.createdAt).toLocaleString()}>
+                  {age(post.createdAt)}
                 </time>
-              )}
-              {onAction && (
-                <Menu
-                  label="Post options"
-                  className={`${s.iconButton} ${s.postMenu}`}
-                  items={[
-                    ...(canEdit ? [{ label: "Edit post", onSelect: () => action("edit") }] : []),
-                    {
-                      label: "Copy link",
-                      icon: "link",
-                      onSelect: () => action("share"),
-                    },
-                    ...(onActor && post.destination.kind === "space"
-                      ? [
-                          {
-                            label: "View space",
-                            icon: "square" as const,
-                            onSelect: () => onActor(post.destination.id),
-                          },
-                        ]
-                      : []),
-                    ...(onMove ? [{ label: "Move to…", disabled: busy, onSelect: onMove }] : []),
-                    ...(onDelete
-                      ? [
-                          {
-                            label: "Delete post",
-                            icon: "delete" as const,
-                            disabled: busy,
-                            separator: true,
-                            onSelect: onDelete,
-                          },
-                        ]
-                      : []),
-                  ]}
-                />
-              )}
-            </div>
-            {post.body ? (
-              <OrderedPostBody
-                body={post.body}
-                artifacts={post.artifacts}
-                hiddenArtifactId={hiddenArtifactId}
-                onOpen={onArtifact && ((a) => onArtifact(a, post))}
-                widgetPost={widgetPost}
-                linkPreviews={{
-                  fixtures: linkPreviewFixtures,
-                  attachedIds: [
-                    ...post.artifacts.map((artifact) => artifact.id),
-                    ...(hiddenArtifactId ? [hiddenArtifactId] : []),
-                  ],
-                  onArtifact:
-                    onReference &&
-                    ((artifact) =>
-                      onReference({ kind: "artifact", id: artifact.id, label: artifact.name, available: true })),
-                }}
-              />
-            ) : (
-              <>
-                {text && post.activity && onSubject ? (
-                  // The tag is its own link, so the sentence isn't a button here.
-                  <p className={s.text}>
-                    <ActivityText text={text} activity={post.activity} onSubject={onSubject} />
-                  </p>
-                ) : (
-                  text && (
-                    <PostMarkdown
-                      text={text}
-                      onActor={onActor}
-                      onText={variant !== "focused" && onAction ? () => action("open") : undefined}
-                      textHref={variant !== "focused" ? `/p/${post.id}` : undefined}
-                    />
-                  )
+                {post.editedAt && (
+                  <time className={s.muted} dateTime={post.editedAt} title={new Date(post.editedAt).toLocaleString()}>
+                    Edited
+                  </time>
                 )}
-                {preview && (
-                  <button
-                    type="button"
-                    className={s.showMore}
-                    aria-expanded={showingAll}
-                    onClick={() => setShowingAll(!showingAll)}
-                  >
-                    {showingAll ? "Show less" : "Show more"}
-                  </button>
-                )}
-                {post.activity && <ActivityMeta activity={post.activity} />}
-                <TextLinkPreviews
-                  widgetPost={widgetPost}
-                  text={post.text}
-                  attachedIds={[
-                    ...post.artifacts.map((artifact) => artifact.id),
-                    ...(hiddenArtifactId ? [hiddenArtifactId] : []),
-                  ]}
-                  fixtures={linkPreviewFixtures}
-                  onArtifact={
-                    onReference &&
-                    ((artifact) =>
-                      onReference({ kind: "artifact", id: artifact.id, label: artifact.name, available: true }))
-                  }
-                />
-                {post.quotedPost && (
-                  <PostTagScope.Provider value={null}>
-                    <QuotedPost
-                      quote={post.quotedPost}
-                      onOpen={
-                        onReference &&
-                        (() =>
-                          onReference({ kind: "post", id: post.quotedPost!.id, label: "Quoted post", available: true }))
-                      }
-                    />
-                  </PostTagScope.Provider>
-                )}
-                <AttachmentGallery
-                  widgetPost={widgetPost}
-                  artifacts={
-                    hiddenArtifactId ? post.artifacts.filter((a) => a.id !== hiddenArtifactId) : post.artifacts
-                  }
-                  onOpen={onArtifact && ((artifact) => onArtifact(artifact, post))}
-                />
-              </>
-            )}
-            {/* What the Post points at in Zo: a Website, a database, a file. People and Spaces are in its text. */}
-            {onReference && post.references.some((reference) => reference.kind === "resource") && (
-              <ReferenceChips
-                refs={post.references.filter((reference) => reference.kind === "resource")}
-                onOpen={onReference}
-              />
-            )}
-            {tagScope?.hint && post.tags?.length ? <p className={s.tagStudioHint}>Tags {tagScope.hint}</p> : null}
-            {(onAction || via || post.attribution) && (
-              <div className={s.postActions}>
                 {onAction && (
-                  <>
-                    <button
-                      aria-label={countedAction(post.liked ? "Unlike" : "Like", post.likes)}
-                      aria-pressed={post.liked}
-                      className={post.liked ? s.liked : ""}
-                      disabled={busy}
-                      onClick={() => action("like")}
-                    >
-                      <Icon name="heart" size={20} filled={post.liked} />
-                    </button>
-                    {post.likes > 0 && (
-                      <button aria-label={`See who liked this Post (${post.likes})`} onClick={() => action("likes")}>
-                        {actionCount.format(post.likes)}
-                      </button>
-                    )}
-                    <button
-                      aria-label={countedAction(
-                        post.destination.canPost === false ? "View replies" : "Reply",
-                        post.replies,
-                      )}
-                      onClick={() => action(post.destination.canPost === false ? "open" : "reply")}
-                    >
-                      <Icon name="reply" size={20} />
-                      {post.replies > 0 && <span>{actionCount.format(post.replies)}</span>}
-                    </button>
-                  </>
-                )}
-                {post.attribution?.requester || post.attribution?.agent || post.attribution?.connection ? (
-                  <PostAttribution post={post} onActor={onActor} />
-                ) : (
-                  via && <PostVia post={post} text={via} />
+                  <Menu
+                    label="Post options"
+                    className={`${s.iconButton} ${s.postMenu}`}
+                    items={[
+                      ...(canEdit ? [{ label: "Edit post", onSelect: () => action("edit") }] : []),
+                      {
+                        label: "Copy link",
+                        icon: "link",
+                        onSelect: () => action("share"),
+                      },
+                      ...(onActor && post.destination.kind === "space"
+                        ? [
+                            {
+                              label: "View space",
+                              icon: "square" as const,
+                              onSelect: () => onActor(post.destination.id),
+                            },
+                          ]
+                        : []),
+                      ...(onMove ? [{ label: "Move to…", disabled: busy, onSelect: onMove }] : []),
+                      ...(onDelete
+                        ? [
+                            {
+                              label: "Delete post",
+                              icon: "delete" as const,
+                              disabled: busy,
+                              separator: true,
+                              onSelect: onDelete,
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
                 )}
               </div>
-            )}
-            <AgentReplies replies={post.agentReplies ?? []} />
-          </div>
-        </article>
-      </PostTagScope.Provider>
+              {post.body ? (
+                <OrderedPostBody
+                  body={post.body}
+                  artifacts={post.artifacts}
+                  hiddenArtifactId={hiddenArtifactId}
+                  onOpen={onArtifact && ((a) => onArtifact(a, post))}
+                  widgetPost={widgetPost}
+                  linkPreviews={{
+                    fixtures: linkPreviewFixtures,
+                    attachedIds: [
+                      ...post.artifacts.map((artifact) => artifact.id),
+                      ...(hiddenArtifactId ? [hiddenArtifactId] : []),
+                    ],
+                    onArtifact:
+                      onReference &&
+                      ((artifact) =>
+                        onReference({ kind: "artifact", id: artifact.id, label: artifact.name, available: true })),
+                  }}
+                />
+              ) : (
+                <>
+                  {text && post.activity && onSubject ? (
+                    // The tag is its own link, so the sentence isn't a button here.
+                    <p className={s.text}>
+                      <ActivityText text={text} activity={post.activity} onSubject={onSubject} />
+                    </p>
+                  ) : (
+                    text && (
+                      <PostMarkdown
+                        text={text}
+                        onActor={onActor}
+                        onText={variant !== "focused" && onAction ? () => action("open") : undefined}
+                        textHref={variant !== "focused" ? `/p/${post.id}` : undefined}
+                      />
+                    )
+                  )}
+                  {preview && (
+                    <button
+                      type="button"
+                      className={s.showMore}
+                      aria-expanded={showingAll}
+                      onClick={() => setShowingAll(!showingAll)}
+                    >
+                      {showingAll ? "Show less" : "Show more"}
+                    </button>
+                  )}
+                  {post.activity && <ActivityMeta activity={post.activity} />}
+                  <TextLinkPreviews
+                    widgetPost={widgetPost}
+                    text={post.text}
+                    attachedIds={[
+                      ...post.artifacts.map((artifact) => artifact.id),
+                      ...(hiddenArtifactId ? [hiddenArtifactId] : []),
+                    ]}
+                    fixtures={linkPreviewFixtures}
+                    onArtifact={
+                      onReference &&
+                      ((artifact) =>
+                        onReference({ kind: "artifact", id: artifact.id, label: artifact.name, available: true }))
+                    }
+                  />
+                  {post.quotedPost && (
+                    <PostTagScope.Provider value={null}>
+                      <QuotedPost
+                        quote={post.quotedPost}
+                        onOpen={
+                          onReference &&
+                          (() =>
+                            onReference({
+                              kind: "post",
+                              id: post.quotedPost!.id,
+                              label: "Quoted post",
+                              available: true,
+                            }))
+                        }
+                      />
+                    </PostTagScope.Provider>
+                  )}
+                  <AttachmentGallery
+                    widgetPost={widgetPost}
+                    artifacts={
+                      hiddenArtifactId ? post.artifacts.filter((a) => a.id !== hiddenArtifactId) : post.artifacts
+                    }
+                    onOpen={onArtifact && ((artifact) => onArtifact(artifact, post))}
+                  />
+                </>
+              )}
+              {/* What the Post points at in Zo: a Website, a database, a file. People and Spaces are in its text. */}
+              {onReference && post.references.some((reference) => reference.kind === "resource") && (
+                <ReferenceChips
+                  refs={post.references.filter((reference) => reference.kind === "resource")}
+                  onOpen={onReference}
+                />
+              )}
+              {tagScope?.hint && post.tags?.length ? <p className={s.tagStudioHint}>Tags {tagScope.hint}</p> : null}
+              {(onAction || via || post.attribution) && (
+                <div className={s.postActions}>
+                  {onAction && (
+                    <>
+                      <button
+                        aria-label={countedAction(post.liked ? "Unlike" : "Like", post.likes)}
+                        aria-pressed={post.liked}
+                        className={post.liked ? s.liked : ""}
+                        disabled={busy}
+                        onClick={() => action("like")}
+                      >
+                        <Icon name="heart" size={20} filled={post.liked} />
+                      </button>
+                      {post.likes > 0 && (
+                        <button aria-label={`See who liked this Post (${post.likes})`} onClick={() => action("likes")}>
+                          {actionCount.format(post.likes)}
+                        </button>
+                      )}
+                      <button
+                        aria-label={countedAction(
+                          post.destination.canPost === false ? "View replies" : "Reply",
+                          post.replies,
+                        )}
+                        onClick={() => action(post.destination.canPost === false ? "open" : "reply")}
+                      >
+                        <Icon name="reply" size={20} />
+                        {post.replies > 0 && <span>{actionCount.format(post.replies)}</span>}
+                      </button>
+                    </>
+                  )}
+                  {post.attribution?.requester || post.attribution?.agent || post.attribution?.connection ? (
+                    <PostAttribution post={post} onActor={onActor} />
+                  ) : (
+                    via && <PostVia post={post} text={via} />
+                  )}
+                </div>
+              )}
+              <AgentReplies replies={post.agentReplies ?? []} />
+            </div>
+          </article>
+        </PostTagScope.Provider>
+      </PostHashtags.Provider>
     </RecentItemSpaceContext.Provider>
   );
 }
@@ -546,6 +554,8 @@ export function MentionText({
   const actors = useContext(MentionActors);
   // A Post's own tags, from its Studio, come first (ADR 0055).
   const scope = useContext(PostTagScope);
+  // The workspace tags this Post's text writes, shown by their names.
+  const hashtags = useContext(PostHashtags);
   const parts: ReactNode[] = [];
   const plainText = (value: string, key: number) =>
     !value ? null : textHref ? (
@@ -566,10 +576,29 @@ export function MentionText({
       value
     );
   let last = 0;
-  for (const match of text.matchAll(POST_TAG)) {
-    const start = match.index + match[1]!.length;
+  // Each @ tag and each workspace tag, in the order the text has them.
+  const marks = [...text.matchAll(POST_TAG)].map((match) => ({
+    start: match.index + match[1]!.length,
+    word: match[2]!,
+  }));
+  if (hashtags.size)
+    for (const match of text.matchAll(POST_HASHTAG))
+      if (hashtags.has(match[2]!.slice(1).toLowerCase()))
+        marks.push({ start: match.index + match[1]!.length, word: match[2]! });
+  marks.sort((a, b) => a.start - b.start);
+  for (const { start, word } of marks) {
+    if (start < last) continue;
     parts.push(plainText(text.slice(last, start), last));
-    const handle = match[2]!;
+    if (word.startsWith("#")) {
+      parts.push(
+        <span key={`hashtag-${start}`} className={s.postTag}>
+          #{hashtags.get(word.slice(1).toLowerCase())}
+        </span>,
+      );
+      last = start + word.length;
+      continue;
+    }
+    const handle = word;
     const key = handle.slice(1).toLowerCase();
     const known = actors.get(key);
     const actor = scope ? scope.tags.get(key) : known && { id: known.id, name: cloudActorDisplayName(known) };

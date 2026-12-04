@@ -68,7 +68,7 @@ import {
   studioMessageSearchResults,
 } from "@zo-feed/contracts";
 import { useStudioFilter } from "./use-studio-filter";
-import { groupFeedPosts, type CloudTopic } from "@zo-feed/contracts";
+import { groupFeedPosts, type CloudTopic, type CloudWorkspaceTag } from "@zo-feed/contracts";
 import { Icon } from "./icons";
 import { ArtifactViewer, type AppAccess } from "./artifact-viewer";
 import { MediaViewer, isVisualMedia } from "./ui/media-viewer";
@@ -586,6 +586,20 @@ export function StudioApp({
     [actions],
   );
   const searchZoResources = useCallback((query: string) => searchItems(query, "resource"), [searchItems]);
+  /** The workspace's tags for the composer's # lookup, asked for at most once a minute. */
+  const tagList = useRef<{ at: number; tags: Promise<CloudWorkspaceTag[]> } | null>(null);
+  const workspaceTags = useCallback(() => {
+    if (!tagList.current || Date.now() - tagList.current.at > 60_000) {
+      const tags = actions("studio.tag.list", {}).then(
+        (result) => (result.data as { tags?: CloudWorkspaceTag[] } | undefined)?.tags ?? [],
+      );
+      tagList.current = { at: Date.now(), tags };
+      tags.catch(() => {
+        if (tagList.current?.tags === tags) tagList.current = null;
+      });
+    }
+    return tagList.current.tags;
+  }, [actions]);
   const searchStudio = useCallback(
     async (query: string) =>
       (await actions("studio.reference.search", { query: query.slice(0, 200) })).data as CloudResolvedReference[],
@@ -2139,6 +2153,7 @@ export function StudioApp({
       mentionPeople={mentionPeople}
       mentionSpaces={mentionSpaces}
       mentionResources={searchZoResources}
+      workspaceTags={client.demo ? undefined : workspaceTags}
       onResource={(resource) =>
         editDraft((d) => ({ ...d, references: [...d.references.filter((v) => v.id !== resource.id), resource] }))
       }
@@ -2863,7 +2878,7 @@ export function StudioApp({
                               title={openTopic ? "Nothing in this Topic yet" : "This Topic is gone"}
                               text={
                                 openTopic
-                                  ? `Posts tagged ${openTopic.tags.map((tag) => `#${tag}`).join(" or ")} show up here.`
+                                  ? `Posts tagged ${openTopic.tags.join(" or ")} show up here.`
                                   : "Someone deleted it. Latest still shows every Post."
                               }
                             >
