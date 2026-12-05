@@ -1,18 +1,20 @@
-//! Widgets under a Post's text. Polls draw here; the other kinds show their title until they do.
+//! Widgets under a Post's text, as the web's native-widget.tsx draws them. Polls draw here;
+//! the other kinds say to open the Post on the web until they do.
 
-use feed_model::{Widget, WidgetDefinition};
-use rune::{Color, El, col, el, icon, row, text};
+use feed_model::{Actor, ActorKind, Participant, Widget, WidgetDefinition};
+use rune::{El, col, el, icon, row, text};
 
+use crate::avatar::avatar;
 use crate::{State, Theme, glyphs};
 
 pub fn widget(s: &State, w: &Widget, t: &Theme) -> El {
-    let frame = col()
+    let card = col()
         .key(format!("widget/{}", w.artifact_id))
         .w_full()
-        .mt(4.0)
-        .padding(14.0)
-        .gap(10.0)
-        .radius(14.0)
+        .mt(6.0)
+        .mb(4.0)
+        .radius(16.0)
+        .fill(t.canvas)
         .border(1.0, t.line);
     match &w.definition {
         WidgetDefinition::Poll {
@@ -28,7 +30,7 @@ pub fn widget(s: &State, w: &Widget, t: &Theme) -> El {
                 .cloned()
                 .unwrap_or_else(|| w.own_response.as_str().map(str::to_owned));
             let server_own = w.own_response.as_str();
-            // The counts with this reader's unconfirmed vote moved over.
+            // The counts with this reader's unsent or unconfirmed vote moved over.
             let count = |id: &str| {
                 let base = w.counts.get(id).copied().unwrap_or(0);
                 let was = u32::from(server_own == Some(id));
@@ -37,80 +39,84 @@ pub fn widget(s: &State, w: &Widget, t: &Theme) -> El {
             };
             let total: u32 = choices.iter().map(|c| count(&c.id)).sum();
             let show_results = results != "after_voting" || own.is_some() || *closed;
-            let mut poll = frame.child(text(title.clone()).font(t.ty.body_strong).color(t.text));
+            let can_vote = w.can_participate && !closed;
+            let mut options = col().w_full().px(16.0).pb(16.0).gap(6.0);
             for choice in choices {
                 let n = count(&choice.id);
                 let mine = own.as_deref() == Some(choice.id.as_str());
-                let share = if total > 0 {
+                let share = if show_results && total > 0 {
                     n as f32 / total as f32
                 } else {
                     0.0
                 };
-                let (artifact, choice_id) = (w.artifact_id.clone(), choice.id.clone());
-                let mut label = row().gap(6.0).center_y().child(
+                let voters: Vec<&Participant> = if show_results {
+                    w.participants
+                        .iter()
+                        .filter(|p| p.response.as_str() == Some(choice.id.as_str()))
+                        .take(4)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let mut faces = row();
+                for (i, p) in voters.iter().enumerate() {
+                    faces = faces.child(
+                        row()
+                            .size(24.0, 24.0)
+                            .radius(12.0)
+                            .center()
+                            .fill(t.canvas)
+                            .ml(if i == 0 { 0.0 } else { -6.0 })
+                            .child(avatar(s, &voter(p), 20.0, t)),
+                    );
+                }
+                let mut label = row().gap(6.0).center_y().grow(1.0).shrink().child(
                     text(choice.label.clone())
-                        .font(if mine { t.ty.body_strong } else { t.ty.body })
-                        .color(t.text),
+                        .font(t.ty.body)
+                        .color(if mine { t.link } else { t.text })
+                        .truncate(),
                 );
                 if mine {
-                    label = label.child(icon(&glyphs::CHECK, 16.0).color(t.text));
+                    label = label.child(icon(&glyphs::CHECK, 16.0).color(t.link));
                 }
-                let mut bar = row()
+                // As wide as its share of the votes, never narrower than its label.
+                let least = choice.label.chars().count() as f32 * 8.5
+                    + 56.0
+                    + if voters.is_empty() {
+                        0.0
+                    } else {
+                        14.0 + voters.len() as f32 * 18.0
+                    }
+                    + if mine { 22.0 } else { 0.0 };
+                let (artifact, choice_id) = (w.artifact_id.clone(), choice.id.clone());
+                let mut pill = row()
                     .key(format!("widget/{}/{}", w.artifact_id, choice.id))
-                    .w_full()
-                    .h(40.0)
+                    .w_frac(share)
+                    .min_w(least)
+                    .min_h(44.0)
+                    .px(12.0)
+                    .py(10.0)
+                    .gap(8.0)
+                    .center_y()
                     .radius(10.0)
-                    .fill(if show_results {
-                        Color::TRANSPARENT
+                    .fill(if mine {
+                        Theme::mix(t.accent, 0.10, t.canvas)
                     } else {
                         t.raised
                     })
-                    .border(1.0, if mine { t.text.alpha(0.5) } else { t.line })
-                    .clip_rounded(10.0)
                     .role("radio")
                     .label(choice.label.clone())
                     .checked(mine)
-                    .focusable(w.can_participate && !closed);
-                if show_results {
-                    bar = bar.child(
-                        el().absolute(0.0, 0.0)
-                            .h_full()
-                            .w_frac(share)
-                            .fill(if mine { t.link.alpha(0.22) } else { t.raised }),
-                    );
-                }
-                bar = bar.child(
-                    row()
-                        .w_full()
-                        .h_full()
-                        .px(12.0)
-                        .center_y()
-                        .justify_between()
-                        .child(label)
-                        .child(if show_results {
-                            text(format!("{}%", (share * 100.0).round()))
-                                .font(t.ty.small)
-                                .color(t.muted)
-                        } else {
-                            el()
-                        }),
-                );
-                if w.can_participate && !closed {
-                    bar = bar.on_press(move |s: &mut State| {
-                        let again = s
-                            .votes
-                            .get(&artifact)
-                            .cloned()
-                            .flatten()
-                            .or_else(|| own_vote(s, &artifact))
-                            == Some(choice_id.clone());
-                        s.votes.insert(
-                            artifact.clone(),
-                            if again { None } else { Some(choice_id.clone()) },
-                        );
+                    .focusable(can_vote)
+                    .child(label)
+                    .child(faces);
+                if can_vote {
+                    let own = own.clone();
+                    pill = pill.on_press(move |s: &mut State| {
+                        s.toggle_vote(&artifact, &choice_id, own.clone())
                     });
                 }
-                poll = poll.child(bar);
+                options = options.child(pill);
             }
             let votes = if total == 1 {
                 "1 vote".to_owned()
@@ -122,24 +128,52 @@ pub fn widget(s: &State, w: &Widget, t: &Theme) -> El {
             } else {
                 votes
             };
-            poll.child(text(status).font(t.ty.small).color(t.muted))
+            card.child(
+                row()
+                    .w_full()
+                    .px(14.0)
+                    .py(12.0)
+                    .child(text(title.clone()).font(t.ty.name).color(t.text).wrap()),
+            )
+            .child(options)
+            .child(
+                row()
+                    .w_full()
+                    .min_h(39.0)
+                    .px(16.0)
+                    .pt(10.0)
+                    .pb(12.0)
+                    .center_y()
+                    .child(text(status).font(t.ty.tiny).color(t.muted)),
+            )
         }
-        WidgetDefinition::Other => frame.child(
+        WidgetDefinition::Other => card.padding(14.0).child(
             text("Open this Post on the web to answer it.")
                 .font(t.ty.small)
                 .color(t.muted),
         ),
     }
+    .child(el())
 }
 
-/// The vote the server has for this reader, when nothing was tapped here yet.
-fn own_vote(s: &State, artifact: &str) -> Option<String> {
-    let feed = s.feed.as_ref()?;
-    feed.posts
-        .iter()
-        .flat_map(|p| p.widgets())
-        .find(|w| w.artifact_id == artifact)?
-        .own_response
-        .as_str()
-        .map(str::to_owned)
+/// A voter, drawn with the same avatar as everyone else.
+fn voter(p: &Participant) -> Actor {
+    Actor {
+        id: p.principal_id.clone(),
+        kind: if p.principal_id.starts_with("agt_") {
+            ActorKind::Agent
+        } else {
+            ActorKind::Person
+        },
+        name: p.name.clone(),
+        handle: String::new(),
+        bio: String::new(),
+        avatar_url: p.avatar_url.clone(),
+        emoji: None,
+        home: false,
+        archived: false,
+        parent_id: None,
+        can_post: false,
+        verified: false,
+    }
 }

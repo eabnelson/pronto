@@ -6,6 +6,11 @@ const config: NextConfig = {
   // The shared packages ship TypeScript source.
   // libheif decodes HEIC photos with WebAssembly; load it from node_modules.
   serverExternalPackages: ["libheif-js", "@electric-sql/pglite"],
+  // The Rune web client (scripts/build-canvas.sh) is static files in public/app; its page
+  // loads them relative to itself.
+  async redirects() {
+    return [{ source: "/app", destination: "/app/index.html", permanent: false }];
+  },
   transpilePackages: [
     "@zo-feed/contracts",
     "@zo-feed/coordination",

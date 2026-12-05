@@ -1,15 +1,20 @@
 import { NextResponse } from "next/server";
+import { loopbackFailure, loopbackRedirect } from "@/src/server/native-sign-in";
 import { takePendingSignIn, withTokens, writeSession, type Session } from "@/src/server/session";
 import { look } from "@/src/server/workspace";
 import { revoke, tokenRequest, ZO_AUTH, zoSession } from "@/src/server/zo";
 
 export const dynamic = "force-dynamic";
 
-/** Zo sends the person back here. Exchanges the code, reads which workspaces they approved, and keeps the sign-in in the cookie. */
+/** Zo sends the person back here, from a sign-in on the web or one the Mac or iPhone app started. Exchanges the code, reads which workspaces they approved, and keeps the sign-in in the cookie. */
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const back = (problem?: string) => NextResponse.redirect(new URL(problem ? `/?signin=${problem}` : "/", url.origin));
   const pending = await takePendingSignIn();
+  const native = pending?.native;
+  const back = (problem?: string) =>
+    NextResponse.redirect(
+      native && problem ? loopbackFailure(native, problem) : new URL(problem ? `/?signin=${problem}` : "/", url.origin),
+    );
   const params = url.searchParams;
   if (!pending || params.get("state") !== pending.state) return back("expired");
   if (params.get("iss") !== ZO_AUTH) return back("failed");
@@ -47,7 +52,10 @@ export async function GET(request: Request) {
       person: { id: zo.approving_subject?.id ?? "", name: "", email: null },
       workspaces,
     };
-    await writeSession(withTokens(empty, tokens));
+    const session = withTokens(empty, tokens);
+    // The Mac or iPhone app asked: its own sign-in goes to it, and this browser's stays as it was.
+    if (native) return NextResponse.redirect(await loopbackRedirect(native, session));
+    await writeSession(session);
     return back();
   } catch {
     return back("failed");

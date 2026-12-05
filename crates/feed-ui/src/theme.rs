@@ -1,7 +1,7 @@
 //! Zo Feed's look: the colours, type and sizes every screen takes, light and dark.
 //!
-//! The values carry over the web app's (apps/web/src/components/studio/ui/tokens.module.css),
-//! so the Rune clients and the legacy web UI can be compared side by side.
+//! The values are the web app's (apps/web/src/components/studio/ui/tokens.module.css and
+//! studio-app.module.css), so the Rune clients and the legacy web UI match side by side.
 
 use rune::color::hex;
 use rune::{Color, TextStyle};
@@ -10,44 +10,81 @@ use rune_kit::{Kit, PaletteSeed};
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
-    /// The page behind everything.
+    /// The page behind everything, and the feed panel.
     pub canvas: Color,
-    /// Cards, the composer and sheets.
+    /// Sheets and menus.
     pub surface: Color,
-    /// Chips, poll bars and pressed rows.
+    /// Hover and selected rows, chips, poll choices, neutral avatars.
     pub raised: Color,
     pub text: Color,
     pub muted: Color,
     pub line: Color,
     pub link: Color,
     pub liked: Color,
+    /// Count badges and the update dot.
+    pub badge: Color,
+    /// The verified mark and a chosen poll answer.
+    pub accent: Color,
+    /// A row under the pointer in a list (Activity).
     pub hover: Color,
     pub kit: Kit,
     pub ty: Type,
     pub size: Sizes,
 }
 
-/// The type scale: the web's 15 / 21 body, with the rest stepped from it.
+/// The web's type: 15 / 21 body in the system font, names at 650, titles at 20 / 600.
 #[derive(Clone, Copy, Debug)]
 pub struct Type {
     pub body: TextStyle,
+    /// A Post's author, a Space in a heading.
+    pub name: TextStyle,
     pub body_strong: TextStyle,
+    /// Times and counts beside a name.
+    pub meta: TextStyle,
     pub small: TextStyle,
     pub small_strong: TextStyle,
+    /// A screen's title in the header.
     pub title: TextStyle,
+    /// The workspace's name beside the mark.
+    pub brand: TextStyle,
     pub large_title: TextStyle,
+    /// "Recent Spaces", "Your agents".
     pub section: TextStyle,
+    /// A sidebar item's label.
+    pub nav: TextStyle,
+    pub badge: TextStyle,
+    /// A widget's footer ("2 votes").
+    pub tiny: TextStyle,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sizes {
-    /// The feed column's widest.
+    /// The feed column.
     pub column: f32,
+    /// The sidebar when it opens.
     pub sidebar: f32,
+    /// The sidebar's icon rail, always there on a wide window.
+    pub rail: f32,
     pub avatar: f32,
+    /// Space beside a Post's avatar and text: the web's `--post-gutter`.
     pub gutter: f32,
-    /// At this window width and wider the sidebar shows; narrower, a tab bar does.
+    pub header: f32,
+    /// The "Recently used" column beside the feed.
+    pub recent: f32,
+    /// At this window width and wider the rail shows; narrower, the phone layout does.
     pub wide_from: f32,
+    /// At this width and wider "Recently used" shows beside the feed.
+    pub recent_from: f32,
+}
+
+impl Type {
+    /// A selected sidebar item's label.
+    pub fn nav_strong(&self) -> TextStyle {
+        TextStyle {
+            weight: 600.0,
+            ..self.nav
+        }
+    }
 }
 
 fn color(s: &str) -> Color {
@@ -77,53 +114,37 @@ impl Theme {
             line_height: 21.0,
             ..kit.ty.body
         };
-        let ty = Type {
-            body,
-            body_strong: TextStyle {
-                weight: 600.0,
-                ..body
-            },
-            small: TextStyle {
-                size: 13.0,
-                line_height: 18.0,
-                ..body
-            },
-            small_strong: TextStyle {
-                size: 13.0,
-                line_height: 18.0,
-                weight: 600.0,
-                ..body
-            },
-            title: TextStyle {
-                size: 17.0,
-                line_height: 22.0,
-                weight: 700.0,
-                ..body
-            },
-            large_title: TextStyle {
-                size: 22.0,
-                line_height: 28.0,
-                weight: 700.0,
-                tracking: -0.4,
-                ..body
-            },
-            section: TextStyle {
-                size: 12.0,
-                line_height: 16.0,
-                weight: 600.0,
-                ..body
-            },
-        };
-        kit.ty.body = body;
-        kit.ty.ui = TextStyle {
-            size: 14.0,
-            line_height: 20.0,
+        let with = |size: f32, line_height: f32, weight: f32| TextStyle {
+            size,
+            line_height,
+            weight,
             ..body
         };
-        kit.ty.ui_medium = TextStyle {
-            weight: 600.0,
-            ..kit.ty.ui
+        let ty = Type {
+            body,
+            name: with(15.0, 21.0, 650.0),
+            body_strong: with(15.0, 21.0, 600.0),
+            meta: with(14.0, 21.0, 400.0),
+            small: with(13.0, 18.0, 400.0),
+            small_strong: with(13.0, 18.0, 600.0),
+            title: with(20.0, 26.0, 600.0),
+            brand: TextStyle {
+                tracking: -0.5,
+                italic: true,
+                ..with(20.0, 26.0, 600.0)
+            },
+            large_title: TextStyle {
+                tracking: -0.4,
+                ..with(22.0, 28.0, 700.0)
+            },
+            section: with(13.0, 18.0, 600.0),
+            nav: with(15.0, 32.0, 400.0),
+            badge: with(9.0, 14.0, 700.0),
+            tiny: with(11.0, 16.0, 400.0),
         };
+        kit.ty.body = body;
+        kit.ty.ui = with(14.0, 20.0, 400.0);
+        kit.ty.ui_medium = with(14.0, 20.0, 600.0);
         Theme {
             dark,
             canvas,
@@ -134,8 +155,10 @@ impl Theme {
             line: color(line),
             link,
             liked: color("#ff3040"),
+            badge: color("#e5484d"),
+            accent: color("#0095f6"),
             hover: if dark {
-                Color::WHITE.alpha(0.06)
+                Color::WHITE.alpha(0.08)
             } else {
                 Color::BLACK.alpha(0.04)
             },
@@ -143,24 +166,49 @@ impl Theme {
             ty,
             size: Sizes {
                 column: 640.0,
-                sidebar: 240.0,
+                sidebar: 230.0,
+                rail: 68.0,
                 avatar: 36.0,
-                gutter: 20.0,
-                wide_from: 760.0,
+                gutter: 24.0,
+                header: 72.0,
+                recent: 340.0,
+                wide_from: 701.0,
+                recent_from: 1152.0,
             },
         }
     }
 
-    /// A steady colour for someone without a picture, picked from their id.
-    pub fn avatar_color(&self, id: &str) -> Color {
-        let hash = id.bytes().fold(2_166_136_261u32, |h, b| {
-            (h ^ u32::from(b)).wrapping_mul(16_777_619)
-        });
-        let hue = (hash % 360) as f32;
-        if self.dark {
-            rune::oklch(0.56, 0.11, hue)
-        } else {
-            rune::oklch(0.66, 0.12, hue)
+    /// A chosen avatar colour by its name in the web's palette (avatar-options.ts), with the
+    /// ink drawn on it. `None` (or an unknown name) is "neutral": raised, with a hairline ring.
+    pub fn avatar_colors(&self, name: Option<&str>) -> (Color, Color, Option<Color>) {
+        let chosen = match name.unwrap_or("neutral") {
+            "slate" => "#475569",
+            "red" => "#DC2626",
+            "orange" => "#EA580C",
+            "amber" => "#D97706",
+            "lime" => "#65A30D",
+            "green" => "#16A34A",
+            "teal" => "#0D9488",
+            "sky" => "#0284C7",
+            "blue" => "#2563EB",
+            "indigo" => "#4F46E5",
+            "purple" => "#9333EA",
+            "pink" => "#DB2777",
+            _ => return (self.raised, self.text, Some(self.line)),
+        };
+        (color(chosen), Color::WHITE, None)
+    }
+
+    /// The web's `color-mix(in srgb, a p%, b)`.
+    pub fn mix(a: Color, p: f32, b: Color) -> Color {
+        // CSS mixes the encoded values; Rune's colours are linear.
+        use rune::color::{srgb_decode, srgb_encode};
+        let m = |x: f32, y: f32| srgb_decode(srgb_encode(x) * p + srgb_encode(y) * (1.0 - p));
+        Color {
+            r: m(a.r, b.r),
+            g: m(a.g, b.g),
+            b: m(a.b, b.b),
+            a: 1.0,
         }
     }
 }

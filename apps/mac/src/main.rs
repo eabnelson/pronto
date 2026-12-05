@@ -1,9 +1,24 @@
 //! Zo Feed for Mac: the shared screens in a window.
 //!
-//! `cargo run -p zo-feed-mac` opens it; `-- --snap feed.png --scene dark` renders it headless.
+//! It opens the workspace through the Zo Feed web app at `ZO_FEED_URL` (read when it starts,
+//! or baked in when it was built), signing in through the browser. Without one, or with
+//! `ZO_FEED_SAMPLE=1`, it shows the made-up sample workspace.
+//!
+//! `ZO_FEED_URL=https://… cargo run -p zo-feed-mac` opens it; `-- --snap feed.png --scene dark`
+//! renders the sample headless.
 
 #![forbid(unsafe_code)]
 
 fn main() {
-    rune::run(feed_ui::spec());
+    let origin = std::env::var("ZO_FEED_URL")
+        .ok()
+        .or_else(|| option_env!("ZO_FEED_URL").map(str::to_owned))
+        .map(|url| url.trim_end_matches('/').to_owned())
+        .filter(|url| {
+            url.starts_with("https://")
+                || url.starts_with("http://127.0.0.1")
+                || url.starts_with("http://localhost")
+        })
+        .filter(|_| std::env::var_os("ZO_FEED_SAMPLE").is_none());
+    feed_ui::run(feed_ui::Config { origin });
 }

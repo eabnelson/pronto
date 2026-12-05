@@ -100,14 +100,22 @@ The app runs on any Node host. On Vercel: a project whose root directory is `app
 
 ## Native and canvas apps (in progress)
 
-The Mac, iPhone and iPad apps, and the next web UI, are one set of screens written in Rust with [Rune](https://github.com/anomalyco/rune). Each platform's app is a thin shell around `crates/feed-ui`. The layout follows the window rather than the platform: from 760 points wide a sidebar shows the Spaces, narrower a tab bar does. For now they draw the sample feed only; reading and writing a real workspace comes next. The web app's current screens stay as the reference until the new ones match them, then they go.
+The Mac, iPhone and iPad apps, and the next web UI, are one set of screens written in Rust with [Rune](https://github.com/anomalyco/rune). Each platform's app is a thin shell around `crates/feed-ui`. The layout follows the window rather than the platform and matches the web app's: from 701 points wide the sidebar rail shows (it opens on hover, with recent Spaces and your agents) and from 1152 "Recently used" sits beside the feed; narrower, a top bar and tab bar do. The web app's current screens stay as the reference until the new ones match them, then they go.
+
+The Mac app and the browser build read a real workspace through the same app server the web UI uses (`crates/feed-client`): the feed refreshes every 15 seconds, and likes and poll votes go straight to the workspace. Writing Posts, the Post menu and owner settings are still web-only. The iPhone and iPad app draws the sample feed until it has a sign-in.
+
+- **Browser**: `scripts/build-canvas.sh` builds the canvas into `apps/web/public/app`, so the web app serves it at `/app`, signed in with the same cookie. `/app?sample` draws the sample.
+- **Mac**: `ZO_FEED_URL` (or the same variable when building) names the web app it signs in to; without it, or with `ZO_FEED_SAMPLE=1`, it draws the sample. Sign-in follows RFC 8252: the app listens on a loopback port and opens `/api/auth/native` in the browser, which asks Zo for a separate approval for this app. Zo returns to the web app, which sends a short-lived code to the loopback; the app trades it, with its PKCE verifier, at `/api/auth/native/token` for its own sealed token. The app keeps it in the Keychain and sends it as a bearer token; a renewed one comes back in `x-zo-feed-token`. Signing out revokes the app's Zo refresh token.
 
 Needs Rust (the version in `rust-toolchain.toml` installs itself through rustup).
 
 ```sh
-cargo run -p zo-feed-mac                                  # the Mac app
+cargo run -p zo-feed-mac                                  # the Mac app, on the sample
+ZO_FEED_URL=http://127.0.0.1:3000 cargo run -p zo-feed-mac # against a local `ZO_FEED_LOCAL=1 bun run dev`
+cargo run -p feed-client --example local_check -- http://127.0.0.1:3000 # the Mac app's sign-in, read and like, without a window
+scripts/build-canvas.sh                                   # the browser build, served at /app
 target/debug/zo-feed --snap feed.png --scene dark --settle # a screenshot, no window (scenes: --list-scenes)
-cargo test -p feed-model -p feed-ui
+cargo test --workspace
 scripts/web-build.sh zo-feed-canvas --out target/web/canvas   # the web build (needs wasm-bindgen-cli 0.2.129)
 scripts/ios-app apps/ios --target sim --bundle-id io.example.zofeed --display-name "Zo Feed"
 scripts/check-rune-pin.sh                                 # Rune and its patches pinned at one revision
@@ -125,6 +133,7 @@ The sample feed in `crates/feed-model/fixtures` is written by `apps/server/scrip
 | `packages/live`, `packages/coordination`, `packages/media-metadata` | Helpers the screens depend on |
 | `docs/plan` | The plan and its tickets |
 | `crates/feed-model` | The feed's data as a workspace server sends it, in Rust |
+| `crates/feed-client` | Talks to the app server: requests, replies, the native sign-in, and fetching on each platform |
 | `crates/feed-ui` | The Rune screens every native and canvas app runs |
 | `apps/mac`, `apps/ios`, `apps/canvas` | The Mac, iPhone and iPad, and browser shells around `feed-ui` |
 

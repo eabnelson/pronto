@@ -15,6 +15,7 @@ rune = { workspace = true, features = ["webgl"] }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The CLI that writes the page's glue must match: `cargo install wasm-bindgen-cli --version 0.2.129 --locked`.
 wasm-bindgen = "=0.2.129"
+web-sys = { version = "0.3", features = ["Location", "Window"] }
 
 [lints]
 workspace = true

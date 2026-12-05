@@ -31,6 +31,9 @@ pub struct FeedState {
     pub notifications: Vec<Notification>,
     #[serde(default)]
     pub posts: Vec<Post>,
+    /// The Posts that replies in `posts` answer, when they aren't in `posts` themselves.
+    #[serde(default)]
+    pub post_parents: Vec<Post>,
     #[serde(default)]
     pub next_cursor: Option<String>,
 }
@@ -71,6 +74,9 @@ pub struct Actor {
     pub parent_id: Option<String>,
     #[serde(default)]
     pub can_post: bool,
+    /// Zo vouches for who this is: a person's account, an agent their workspace runs.
+    #[serde(default)]
+    pub verified: bool,
 }
 
 impl Actor {
@@ -118,6 +124,9 @@ pub struct Post {
     /// Markdown.
     pub text: String,
     pub created_at: String,
+    /// When the text last changed, if it did.
+    #[serde(default)]
+    pub edited_at: Option<String>,
     pub root_id: String,
     #[serde(default)]
     pub parent_id: Option<String>,
@@ -269,22 +278,52 @@ impl FeedState {
     }
 
     pub fn actor(&self, id: &str) -> Option<&Actor> {
-        self.actors.iter().chain(&self.agents).find(|a| a.id == id)
+        self.actors
+            .iter()
+            .chain(&self.agents)
+            .chain(std::iter::once(&self.me))
+            .find(|a| a.id == id)
     }
 
     pub fn post(&self, id: &str) -> Option<&Post> {
-        self.posts.iter().find(|p| p.id == id)
+        self.posts
+            .iter()
+            .chain(&self.post_parents)
+            .find(|p| p.id == id)
     }
 
-    /// The Posts that start a thread, newest first, in one Space or everywhere.
+    /// What a feed lists, in the server's order: every Post, except a reply whose thread is
+    /// listed too (it shows in that thread). In one Space, or everywhere.
     pub fn threads(&self, space: Option<&str>) -> Vec<&Post> {
-        let mut posts: Vec<&Post> = self
-            .posts
+        self.listed(|p| space.is_none_or(|s| p.destination.id == s))
+    }
+
+    /// What a person or an agent posted, as a feed lists it.
+    pub fn posts_by(&self, actor: &str) -> Vec<&Post> {
+        self.listed(|p| p.author.id == actor)
+    }
+
+    fn listed(&self, keep: impl Fn(&Post) -> bool) -> Vec<&Post> {
+        let shown: Vec<&Post> = self.posts.iter().filter(|p| keep(p)).collect();
+        shown
             .iter()
-            .filter(|p| !p.is_reply() && space.is_none_or(|s| p.destination.id == s))
+            .copied()
+            .filter(|p| !p.is_reply() || !shown.iter().any(|root| root.id == p.root_id))
+            .collect()
+    }
+
+    /// The people in the workspace, then its agents, by name.
+    pub fn contacts(&self) -> Vec<&Actor> {
+        let mut people: Vec<&Actor> = self
+            .actors
+            .iter()
+            .filter(|a| a.kind == ActorKind::Person)
             .collect();
-        posts.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        posts
+        people.sort_by_key(|a| a.name.to_lowercase());
+        let mut agents: Vec<&Actor> = self.agents.iter().collect();
+        agents.sort_by_key(|a| a.name.to_lowercase());
+        people.extend(agents);
+        people
     }
 
     /// The replies to a Post that are loaded, oldest first.

@@ -1,8 +1,10 @@
 import "server-only";
-import { createHash } from "node:crypto";
-import { EncryptJWT, jwtDecrypt } from "jose";
 import { cookies } from "next/headers";
+import { bearer, nativeToken, readNativeToken, type NativeRequest } from "./native-sign-in";
+import { seal, unseal } from "./seal";
 import { claims, tokenRequest, ZoError, type TokenSet } from "./zo";
+
+export { seal, unseal };
 
 /**
  * The Zo sign-in, kept only in the browser as an encrypted httpOnly cookie.
@@ -29,31 +31,6 @@ const COOKIE = "zf_session";
 const PKCE_COOKIE = "zf_signin";
 const CHUNK = 3500;
 const secure = process.env.NODE_ENV === "production";
-
-function key(): Uint8Array {
-  const secret = process.env.ZO_FEED_SESSION_SECRET;
-  if (!secret || secret.length < 32)
-    throw new Error(
-      "Set ZO_FEED_SESSION_SECRET (32+ random characters) in apps/web/.env.local; `bun run env` writes one.",
-    );
-  return createHash("sha256").update(secret).digest();
-}
-
-/** Encrypts a value only this server can read back, until `expiresAt`. */
-export async function seal(value: unknown, expiresAt: number): Promise<string> {
-  return new EncryptJWT({ v: value as Record<string, unknown> })
-    .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
-    .setExpirationTime(Math.floor(expiresAt / 1000))
-    .encrypt(key());
-}
-export async function unseal<T>(sealed: string): Promise<T | null> {
-  try {
-    const { payload } = await jwtDecrypt(sealed, key());
-    return (payload.v ?? null) as T | null;
-  } catch {
-    return null;
-  }
-}
 
 const base = { httpOnly: true, secure, sameSite: "lax", path: "/" } as const;
 
@@ -86,7 +63,13 @@ export async function clearSession(): Promise<void> {
   for (let n = 0; n < 4; n++) jar.delete(`${COOKIE}.${n}`);
 }
 
-export type PendingSignIn = { state: string; verifier: string; redirect: string };
+export type PendingSignIn = {
+  state: string;
+  verifier: string;
+  redirect: string;
+  /** Set when the Mac or iPhone app asked for this sign-in; it goes to the app, not this browser's cookie. */
+  native?: NativeRequest;
+};
 export async function writePendingSignIn(pending: PendingSignIn): Promise<void> {
   const expiresAt = Date.now() + 10 * 60_000;
   (await cookies()).set(PKCE_COOKIE, await seal(pending, expiresAt), { ...base, expires: new Date(expiresAt) });
@@ -118,13 +101,10 @@ export function withTokens(session: Session, tokens: TokenSet): Session {
 const refreshing = new Map<string, Promise<TokenSet>>();
 
 /**
- * The signed-in session with tokens good for at least 30 more seconds, or null
- * when signed out. A refreshed session is written back to the cookie, so call
- * this from a route handler, never while rendering a page.
+ * The session with tokens good for at least 30 more seconds: the same one, a
+ * renewed one, or null when Zo ended the sign-in. Writes nothing.
  */
-export async function freshSession(): Promise<Session | null> {
-  const session = await readSession();
-  if (!session) return null;
+async function renew(session: Session): Promise<Session | null | "ended"> {
   if (session.tokensExpireAt - Date.now() > 30_000) return session;
   let pending = refreshing.get(session.refreshToken);
   if (!pending) {
@@ -136,12 +116,39 @@ export async function freshSession(): Promise<Session | null> {
       .finally(() => setTimeout(() => refreshing.delete(session.refreshToken), 30_000));
   }
   try {
-    const next = withTokens(session, await pending);
-    await writeSession(next);
-    return next;
+    return withTokens(session, await pending);
   } catch (error) {
     // Zo ended the sign-in (revoked, expired, or the token was reused): the person signs in again.
-    if (error instanceof ZoError && error.status >= 400 && error.status < 500) await clearSession();
-    return null;
+    return error instanceof ZoError && error.status >= 400 && error.status < 500 ? "ended" : null;
   }
+}
+
+/**
+ * The signed-in session with tokens good for at least 30 more seconds, or null
+ * when signed out. A refreshed session is written back to the cookie, so call
+ * this from a route handler, never while rendering a page.
+ */
+export async function freshSession(): Promise<Session | null> {
+  const session = await readSession();
+  if (!session) return null;
+  const next = await renew(session);
+  if (next === "ended") await clearSession();
+  if (next === null || next === "ended") return null;
+  if (next !== session) await writeSession(next);
+  return next;
+}
+
+/**
+ * The session a request carries: the Mac or iPhone app's token, or else this
+ * browser's cookie. `token` is set when the app's token was renewed; the route
+ * returns it in `NATIVE_TOKEN_HEADER` for the app to keep.
+ */
+export async function requestSession(request: Request): Promise<{ session: Session | null; token?: string }> {
+  const sent = bearer(request);
+  if (!sent) return { session: await freshSession() };
+  const session = await readNativeToken(sent);
+  if (!session) return { session: null };
+  const next = await renew(session);
+  if (next === null || next === "ended") return { session: null };
+  return next === session ? { session } : { session: next, token: await nativeToken(next) };
 }

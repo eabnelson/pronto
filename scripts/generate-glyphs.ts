@@ -8,6 +8,7 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { filledGlyphs, glyphs } from "../apps/web/src/components/studio/glyphs";
+import { PRONTO_CARD, PRONTO_FEED_LINES } from "../apps/web/src/shared/pronto-artwork";
 
 type Node = [string, Record<string, unknown>];
 
@@ -21,6 +22,8 @@ function svgBody(nodes: readonly Node[]) {
         .map(([k, v]) => `${attr(k)}="${String(v)}"`);
       const style = attrs.style as Record<string, string> | undefined;
       if (style) for (const [k, v] of Object.entries(style)) parts.push(`${attr(k)}="${v}"`);
+      // The web draws every glyph at stroke width 1.8 (icons.tsx), over the set's own 1.5.
+      for (let i = 0; i < parts.length; i++) if (parts[i] === 'stroke-width="1.5"') parts[i] = 'stroke-width="1.8"';
       // Hugeicons leave fill unset on strokes; SVG's default would fill them black.
       if (!("fill" in attrs) && tag !== "g") parts.push('fill="none"');
       return `<${tag} ${parts.join(" ")}/>`;
@@ -43,7 +46,7 @@ const emit = (name: string, nodes: readonly Node[], suffix = "") => {
 for (const [name, nodes] of Object.entries(glyphs)) emit(name, nodes as unknown as Node[]);
 for (const [name, nodes] of Object.entries(filledGlyphs)) if (nodes) emit(name, nodes as unknown as Node[], "_FILLED");
 // Solid forms of outline glyphs, for a selected tab and a liked Post: the outline filled in.
-for (const name of ["home", "heart", "bell", "spaces"] as const) {
+for (const name of ["home", "heart", "bell", "spaces", "square"] as const) {
   if (name in filledGlyphs) continue;
   const solid = (glyphs[name] as unknown as Node[]).map(([tag, attrs]): Node => [
     tag,
@@ -51,6 +54,31 @@ for (const name of ["home", "heart", "bell", "spaces"] as const) {
   ]);
   emit(name, solid, "_FILLED");
 }
+
+// The verified mark in two layers, as the web paints it (studio-app.module.css .verified): the
+// badge filled in blue, and the check stroked over it in the page colour at width 3.
+{
+  const nodes = glyphs.verified as unknown as Node[];
+  const check = (n: Node) => n[1].key === "verified-check";
+  emit(
+    "verifiedBadge",
+    nodes.filter((n) => !check(n)).map(([tag, a]): Node => [tag, { ...a, fill: "currentColor" }]),
+  );
+  emit(
+    "verifiedCheck",
+    nodes.filter(check).map(([tag, a]): Node => [tag, { ...a, strokeWidth: 3 }]),
+  );
+}
+
+// The app's mark: a card with two feed lines cut out of it (pronto-mark.tsx draws the lines as a mask).
+out += `\n/// The app's mark, from apps/web/src/shared/pronto-artwork.ts.\npub static LOGO: Icon = Icon { name: "zf-logo", view: 256.0, body: r##"<path fill-rule="evenodd" fill="currentColor" d="${[PRONTO_CARD, ...PRONTO_FEED_LINES].join(" ")}"/>"## };\n`;
+
+// A glyph by the web's name for it, for an avatar that names its icon ("icon:rocket:teal").
+out += `\n/// A glyph by the web's name for it ("rocket"), as an avatar names its icon.\npub fn by_name(name: &str) -> Option<&'static Icon> {\n    Some(match name {\n${Object.keys(
+  glyphs,
+)
+  .map((name) => `        "${name}" => &${constName(name)},`)
+  .join("\n")}\n        _ => return None,\n    })\n}\n`;
 
 const target = resolve(import.meta.dir, "../crates/feed-ui/src/glyphs.rs");
 writeFileSync(target, out);

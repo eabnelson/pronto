@@ -25,3 +25,6 @@ dist-template/
 
 # Rust builds.
 /target/
+
+# The canvas build the web app serves at /app (scripts/web-build.sh).
+/apps/web/public/app/

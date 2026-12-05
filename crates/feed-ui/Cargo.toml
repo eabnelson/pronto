@@ -6,10 +6,14 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+feed-client.workspace = true
 feed-model.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
 
 [lints]
 workspace = true
