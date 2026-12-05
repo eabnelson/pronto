@@ -19,19 +19,10 @@ import {
 } from "./ui/synced-draft-files";
 import { NativeWidgetCoordinator } from "./ui/native-widget-coordinator";
 import { PostPartsEditor, pendingFileId } from "./ui/post-parts-editor";
-import { defaultNative, nativeProblem, tidyNative } from "./ui/native-widget-editor";
+import { nativeProblem, tidyNative } from "./ui/native-widget-editor";
 import type { NativeWidgetDefinition } from "@zo-feed/contracts";
-import type { Glyph } from "./glyphs";
 
 /** What the composer's + menu offers to put in a Post besides files and tags. */
-const WIDGET_CHOICES: readonly (readonly [NativeWidgetDefinition["type"], string, Glyph])[] = [
-  ["poll", "Poll", "chart"],
-  ["checklist", "List", "check"],
-  ["event", "Event", "calendar"],
-  ["approval", "Approval", "verified"],
-  ["schedule", "Find a time", "clock"],
-  ["form", "Questions", "question"],
-];
 import {
   cloudTagStudioHint,
   editablePostParts,
@@ -358,17 +349,6 @@ export function StudioApp({
   const draftFileRecovery = composerMachine.kind === "recoveringFiles";
   /** Changes the open draft, as the person does. */
   const editDraft = (change: (draft: Draft) => Draft) => dispatchComposer({ type: "edit", change });
-  /** Puts a new poll, list, event or approval under the Post's text, ready to fill in. */
-  const addWidget = (type: NativeWidgetDefinition["type"]) => {
-    if (inlineReply) dispatchComposer({ type: "expand" });
-    editDraft((d) => ({
-      ...d,
-      parts: [
-        ...(d.parts ?? []),
-        { id: `widget:${crypto.randomUUID()}`, kind: "native_widget", widget: { definition: defaultNative(type) } },
-      ],
-    }));
-  };
   const [commandSearch, setCommandSearch] = useState(false);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -2227,12 +2207,6 @@ export function StudioApp({
               { label: "Files", icon: "file", disabled: !canUpload, onSelect: () => upload.current?.click() },
               { ...pickerEntries.people, onSelect: () => setPicker({ for: "post", tab: "people" }) },
               { ...pickerEntries.resources, onSelect: () => setPicker({ for: "post", tab: "resources" }) },
-              ...WIDGET_CHOICES.map(([type, label, icon], index) => ({
-                label,
-                icon,
-                ...(index === 0 ? { separator: true } : {}),
-                onSelect: () => addWidget(type),
-              })),
               ...(inlineReply
                 ? [
                     {
