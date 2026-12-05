@@ -383,7 +383,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
         ? d.choices.map((choice) => ({ id: choice.id, label: choice.label }))
         : d.slots.map((slot) => ({
             id: slot.id,
-            label: `${timeInWords(slot.startsAt, slot.endsAt, d.timeZone)} (UTC ${slot.startsAt})`,
+            label: `${timeInWords(slot.startsAt, slot.endsAt, d.timeZone)} (${new Date(slot.startsAt).toISOString()})`,
           }));
     const kind = d.type === "poll" ? "poll (several choices each)" : "find a time";
     if (d.type === "poll" && d.results === "after_voting" && mine.size === 0 && !nativeWidgetClosed(d))
@@ -467,7 +467,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
       return who.map((reply) => nameOf(reply.owner)).join(", ") || "no one";
     };
     return [
-      `  event "${d.title}"${d.canceled ? " (canceled)" : state}, widget id ${row.id}, ${timeInWords(d.startsAt, d.endsAt, d.timeZone)} (UTC ${d.startsAt}; quote the time as written)${d.location ? ` at ${d.location}` : ""}:`,
+      `  event "${d.title}"${d.canceled ? " (canceled)" : state}, widget id ${row.id}, ${timeInWords(d.startsAt, d.endsAt, d.timeZone)} (${new Date(d.startsAt).toISOString()}; quote the time as written)${d.location ? ` at ${d.location}` : ""}:`,
       `    going: ${group("going")}`,
       `    maybe: ${group("maybe")}`,
       `    not going: ${group("not_going")}`,
