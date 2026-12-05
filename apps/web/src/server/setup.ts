@@ -38,6 +38,21 @@ export async function setupStep(session: Session, workspaceId: string, given: un
         if (!response.ok) throw new Error("Zo did not take the server's files.");
       },
       health,
+      async move(host, workspace) {
+        const response = await fetch(`https://${host}/move?workspace=${encodeURIComponent(workspace)}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${session.idToken}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(55_000),
+        });
+        const body = (await response.json().catch(() => ({}))) as { left?: unknown; copiedFrom?: unknown };
+        if (!response.ok || typeof body.left !== "number")
+          throw new Error("The workspace's server did not move its files.");
+        return {
+          left: body.left,
+          copiedFrom: Array.isArray(body.copiedFrom) ? body.copiedFrom.filter((id) => typeof id === "string") : [],
+        };
+      },
       clientId: CLIENT_ID,
       template: { version: SERVER_VERSION, digest: SERVER_DIGEST, source: SERVER_TEMPLATE },
     },
@@ -59,7 +74,7 @@ export async function setupStep(session: Session, workspaceId: string, given: un
  */
 export async function updateReady(session: Session, workspaceId: string, host: string): Promise<boolean> {
   const found = await health(host, workspaceId);
-  if (!found?.serves || found.template === installMark(SERVER_DIGEST)) return false;
+  if (!found?.serves || (found.template === installMark(SERVER_DIGEST) && !found.moving)) return false;
   const workspace = await zoInvoke<{ caller?: { workspace_membership?: string } }>(
     session.accessToken,
     workspaceId,

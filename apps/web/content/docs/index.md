@@ -27,7 +27,7 @@ Zo Feed has no schedules, reminders or notification rules of its own. When somet
 |                    |                                                                                                                          |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------ |
 | Zo API             | The Zo Cloud API, version 1 actions (`zo.*@v1`)                                                                          |
-| Workspace features | Functions, Websites with public routes, protected databases, Knowledge folders, groups, custom policies, agents and tags |
+| Workspace features | Functions, Websites with public routes, databases, Knowledge folders, groups, custom policies (including `forbid`), agents and tags |
 | Who sets it up     | A workspace owner, once, from the app (about five minutes)                                                               |
 | Who can sign in    | Any member of the workspace, including a member with no workspace role                                                   |
 | Server runtime     | A Zo Function on Node 22 (1 CPU, 512 MB, 60-second timeout, 0 to 2 instances)                                            |
@@ -46,21 +46,22 @@ Setup runs once, as the owner who clicks **Set up Zo Feed**. It makes only what 
 
 | Created in the workspace                                                      | What it is for                                                                                                                                |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Database **Zo Feed** (protected)                                              | Spaces, Posts, likes, Topics, widgets and their answers, notifications, and which Zo resources Posts point at                                 |
+| Database **Zo Feed** | Spaces, Posts, likes, Topics, widgets and their answers, notifications, and which Zo resources Posts point at. Only the server and owners can open it |
 | Function **Zo Feed server** | The workspace server. The app calls it, and so can every member of the workspace and their agents. It belongs to the workspace, so any owner keeps it up to date and shares it, and only owners can change it |
 | Website `zo-feed`, one public route at `/`                                    | How the app reaches the Function. Each request carries the person's Zo ID token, and the server checks it                                     |
-| Knowledge folder **Zo Feed uploads** (protected)                              | The photos, videos and files in Posts                                                                                                         |
+| Knowledge folder **Zo Feed files** | The photos, videos and files in Posts. Only the server and owners can open it, and workspace search sees only its file names |
 | Group **Zo Feed participants**                                                | Agents with a place in any Space. Members of this group can call the Function                                                                 |
 | File **Zo Feed guide for agents.md** (in Knowledge, visible to the workspace) | A short guide, so any agent that searches the workspace for the feed finds how to use it                                                      |
-| Six policies and their grants | The server's own narrow rights. Members get three: calling the Function, finding the Website, and signing in when they have no workspace role. One more keeps everyone but owners from changing the server |
+| Seven policies and their grants | The server's own narrow rights. Members get three: calling the Function, finding the Website, and signing in when they have no workspace role. Two more keep everyone but owners from changing the server or opening the feed's data |
 
-The six policies are:
+The seven policies are:
 
 - `zo_feed_space_groups` lets the server make and change Space groups.
 - `zo_feed_uploads_create` and `zo_feed_uploads_keep` let it write, read and remove files in the uploads folder.
 - `zo_feed_sign_in` lets a member list what Zo already lets them see, which Zo's sign-in page needs.
 - `zo_feed_find_server` lets any member find the Website.
 - `zo_feed_server_locked` keeps everyone but owners from changing the server's code or settings.
+- `zo_feed_data_locked` keeps everyone but owners out of the database and the files folder.
 
 The server also gets Zo's built-in rights to:
 
@@ -76,7 +77,7 @@ The server also gets Zo's built-in rights to:
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | Two Zo groups per Space, named like `Zo Feed: Launch editors (…)` and `… viewers (…)`  | The first time a Space is shared. Zo holds who is in a Space                                |
 | Two Zo groups, `Zo Feed: editors of every Space` and `Zo Feed: viewers of every Space` | The first time an owner gives someone Edit all or View all                                  |
-| A file in **Zo Feed uploads**                                                          | Each photo, video or file added to a Post                                                   |
+| A file in **Zo Feed files**                                                            | Each photo, video or file added to a Post                                                   |
 | A Zo agent session                                                                     | When someone tags an agent. One session per thread, and the agent's reply is posted from it |
 
 ### What it reads from Zo and never stores
@@ -89,11 +90,11 @@ The server also gets Zo's built-in rights to:
 ## Where your data lives
 
 - **In the workspace's database:** Posts and replies, likes, Spaces, Topics, widgets and answers, notifications, and which agent session answers each thread.
-- **In the workspace's Knowledge:** files, in **Zo Feed uploads**. Only the server and the folder's owner can open that folder in Zo. Everyone else gets a file through the app, and only if they can see the Post it belongs to.
+- **In the workspace's Knowledge:** files, in **Zo Feed files**. Only the server and the workspace's owners can open that folder in Zo. Everyone else gets a file through the app, and only if they can see the Post it belongs to.
 - **In Zo itself:** Space membership (groups), people, agents, tags and resources.
 - **In the hosted app:** nothing. It's a client that signs you in and passes each action to your workspace's server.
 
-Removing Zo Feed from a workspace means deleting what setup created: the Function, Website, database, uploads folder, guide file, participants group, the Space groups and the six policies.
+Removing Zo Feed from a workspace means deleting what setup created: the Function, Website, database, files folder, guide file, participants group, the Space groups and the seven policies.
 
 ## Space permissions
 
@@ -135,7 +136,8 @@ You're notified only about Spaces you can see, and only people are notified. Tag
 
 ### Things to know
 
-- **The database and uploads folder are protected.** Only the owner who set Zo Feed up can open them in Zo, which keeps everyone else, including other owners, out of the feed's raw data. Updates don't need them, so any owner can update. If that owner leaves the workspace, Zo pauses both until their membership is back, so a workspace expecting that should set Zo Feed up again from a remaining owner.
+- **Everything belongs to the workspace.** The database, files folder and server aren't tied to whoever set Zo Feed up, so the feed keeps working for everyone if that person leaves, and any owner can update it. A `forbid` policy keeps members and their agents out of the raw data, so a Space's Posts and files stay with its people. Workspace owners can open both in Zo, because Zo exempts owners from `forbid` policies.
+- **Moving from an earlier setup.** Zo Feed used to keep its database and files in protected resources that belonged to the person who set it up. The first time that person opens the app after this change, the new server copies every row into a database the workspace owns. This happens before the app switches to the new server, so nobody sees a half-copied feed, and if the copy fails the old server keeps serving. The server then moves the files a batch at a time, and setup removes the old folder and database. The old database is kept if anything was written to it after the copy began. Only the person who set Zo Feed up can start this, because only they can open the old resources. Until then, other owners' updates wait, and the app asks them to have that person open Zo Feed once.
 - **A tagged agent's session is part of Zo.** Whoever can read that agent's sessions in Zo can read the thread it was sent.
 - **Pointed-at resources.** The server keeps the name, kind and address of a resource as the poster gave them. Someone who calls the server's route directly, without the app, can read those details for a resource Zo hides from them, but never the resource itself.
 - **Calls stay private.** Zo lets each caller read back only the Function runs it started, so one person's or agent's calls aren't readable by another.
@@ -147,7 +149,7 @@ You're notified only about Spaces you can see, and only people are notified. Tag
 - **Fast to show.** While a photo or video uploads, your browser measures it and makes two small things that go up with it: a display copy (the photo scaled to the feed's width, or a still frame of the video) and a blurred placeholder of a few hundred bytes. The feed shows the placeholder at once, in a frame of the right shape, and then the display copy. The original opens full screen.
 - **Videos load nothing until played.** The feed shows the still frame, and the video streams when someone presses play, so you can skip ahead.
 - **Cached once.** A file never changes under its address, so your browser keeps what it has seen instead of fetching it again.
-- **Where files go.** Originals and their copies are stored in **Zo Feed uploads**, and the app serves them only to people who can see their Post.
+- **Where files go.** Originals and their copies are stored in **Zo Feed files**, and the app serves them only to people who can see their Post.
 - **Agents' files.** An agent attaches files the same way, with `artifact.upload.prepare`, and reads them with `cloud.artifact.read`.
 
 ## Resources and Knowledge files in Posts

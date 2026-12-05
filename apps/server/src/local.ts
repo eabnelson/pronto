@@ -140,11 +140,14 @@ export type LocalFiles = FileStore & {
   /** One piece of a big upload, which must come in order, as the store takes them. */
   putPiece(uploadId: string, bytes: Uint8Array, range: { first: number; last: number; total: number }): boolean;
   bytes(fileId: string): Uint8Array | null;
+  /** Puts a file in the store as if an earlier install had kept it. */
+  keep(fileId: string, bytes: Uint8Array): void;
 };
 export function localFiles(): LocalFiles {
   const uploads = new Map<string, { size: number; bytes: Uint8Array | null; pieces?: Uint8Array[]; got?: number }>();
   const kept = new Map<string, Uint8Array>();
-  return {
+  const files: LocalFiles = {
+    place: "local_folder",
     async prepare(file) {
       const uploadId = `upl_${file.id}`;
       uploads.set(uploadId, { size: file.size, bytes: null });
@@ -185,7 +188,21 @@ export function localFiles(): LocalFiles {
       return true;
     },
     bytes: (fileId) => kept.get(fileId) ?? null,
+    async read(fileId) {
+      const bytes = kept.get(fileId);
+      if (!bytes) throw new Error("not_found");
+      return bytes;
+    },
+    async write(file, bytes) {
+      const reserved = await files.prepare(file);
+      files.put(reserved.uploadId, bytes);
+      return files.save(reserved.uploadId);
+    },
+    keep(fileId, bytes) {
+      kept.set(fileId, bytes);
+    },
   };
+  return files;
 }
 
 /** The sample workspace's tags, as Zo would list them: some one word, some not. */

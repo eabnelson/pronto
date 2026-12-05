@@ -45,7 +45,7 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
       { id: "res_members", display_name: "Workspace members" },
     ] as Row[],
     policies: [{ id: "policy_zo_functions_use", workspace_id: null, display_name: "Use functions" }] as Row[],
-    folders: [] as { id: string; name: string; visibility: string }[],
+    folders: [] as { id: string; name: string; visibility: string; search?: string }[],
     files: [] as { id: string; name: string; parent: string; content: string; revision: number }[],
     sites: [] as (Row & { slug: string; generated_hostname: string; custom_hostname: null; revision: number })[],
     routes: [] as { id: string; website_id: string; path: string; revision: number; state: string; target: any }[],
@@ -54,6 +54,15 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
     uploads: new Map<string, { functionId: string; sourceId: string }>(),
     failNext: new Map<string, number>(),
     deployConflicts: 1,
+    /** Files an earlier install kept, which the server moves two at a time. */
+    filesLeft: 0,
+    copiedFrom: new Set<string>(),
+    /** Protected things only their maker sees; the person setting up now is someone else. */
+    hidden: new Set<string>(),
+    /** Something wrote to the old database after the copy began. */
+    oldWritten: false,
+    healthDown: false,
+    invoked: [] as string[],
     buildFails: options.buildFails ?? 0,
   };
   const refuse = (status: number, code: string) => Object.assign(new Error(code), { status, code });
@@ -77,14 +86,47 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
       case "zo.workspace.get":
         return { display_name: "Test workspace", caller: { workspace_membership: options.membership ?? "owner" } };
       case "zo.database.list":
-        return page("databases", state.databases, query);
+        return page(
+          "databases",
+          state.databases.filter((row) => !state.hidden.has(row.id)),
+          query,
+        );
+      case "zo.database.get":
+        return { ...state.databases.find((row) => row.id === input.database_id)!, revision: 3 };
+      case "zo.database.delete": {
+        expect(input.expected_revision).toBe(3);
+        state.databases = state.databases.filter((row) => row.id !== input.database_id);
+        state.made.push(action);
+        return {};
+      }
+      case "zo.folder.update_search_policy": {
+        const folder = state.folders.find((row) => row.id === input.folder_id)!;
+        folder.search = String(input.mode);
+        return {};
+      }
+      case "zo.folder.delete": {
+        state.folders = state.folders.filter((row) => row.id !== input.folder_id);
+        state.made.push(action);
+        return {};
+      }
       case "zo.database.create": {
         const row = { id: id("db"), display_name: input.display_name, visibility: input.visibility };
         state.databases.push(row);
         return row;
       }
       case "zo.function.list":
-        return page("functions", state.functions, query);
+        return page(
+          "functions",
+          state.functions.filter((row) => !state.hidden.has(row.id)),
+          query,
+        );
+      case "zo.function.invoke": {
+        // Starting the server copies an earlier install's rows, as the real one does before it answers.
+        const config = configOf(String(input.function_id));
+        if (typeof config?.movingFrom === "string") state.copiedFrom.add(config.movingFrom);
+        state.invoked.push(String(input.function_id));
+        return { run_id: id("run"), status: "succeeded", state: "succeeded", result: { ok: true } };
+      }
       case "zo.function.create": {
         const row = {
           id: id("fn"),
@@ -298,12 +340,21 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
   };
   const zo = ask as SetupDeps["zo"];
 
-  /** The config of the deployment the Website's route points at, read out of its archive. */
+  /** The config of a Function's active deployment, read out of its archive. */
+  const configOf = (functionId: string) => {
+    const fn = state.functions.find((row) => row.id === functionId);
+    if (!fn?.active_deployment_id) return null;
+    return configIn(fn, fn.active_deployment_id);
+  };
+  /** The config of the deployment the Website's route points at. */
   const serving = () => {
     const route = state.routes.find((row) => row.path === "/" && row.state === "published");
     const fn = state.functions.find((row) => row.id === route?.target?.function_id);
     if (!route || !fn || fn.active_deployment_id !== route.target.deployment_id) return null;
-    const deployment = fn.deployments.find((row) => row.id === route.target.deployment_id);
+    return configIn(fn, route.target.deployment_id);
+  };
+  const configIn = (fn: (typeof state.functions)[number], deploymentId: string) => {
+    const deployment = fn.deployments.find((row) => row.id === deploymentId);
     const build = fn.builds.find((row) => row.id === deployment?.build_id);
     const archive = fn.sources.get(build?.source_id ?? "")?.archive;
     if (!archive) return null;
@@ -327,8 +378,20 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
     },
     async health(host, workspaceId) {
       const config = serving();
-      if (!config || host !== state.sites[0]?.generated_hostname) return null;
-      return { version: config.version, serves: config.workspaceId === workspaceId, clients: config.clientIds };
+      if (state.healthDown || !config || host !== state.sites[0]?.generated_hostname) return null;
+      const database = state.databases.find((row) => row.id === config.databaseId);
+      return {
+        version: config.version,
+        serves: config.workspaceId === workspaceId,
+        clients: config.clientIds,
+        shared: database?.visibility === "workspace",
+        moving: state.filesLeft > 0,
+      };
+    },
+    async move() {
+      state.filesLeft = Math.max(0, state.filesLeft - 2);
+      // The server names an earlier database only while nothing has been written to it since the copy.
+      return { left: state.filesLeft, copiedFrom: state.oldWritten ? [] : [...state.copiedFrom] };
     },
     clientId,
     template: { version: "9.9.9", digest: `digest of ${template}`, source: template },
@@ -396,6 +459,8 @@ describe("the archive", () => {
         template: config.template,
         serves: true,
         clients: [APP],
+        shared: true,
+        moving: false,
       });
       const other = await server.default(new Request("https://feed.example.test/health?workspace=wsp_other"), {});
       expect(((await other.json()) as { serves: boolean }).serves).toBe(false);
@@ -414,11 +479,14 @@ describe("setting up a workspace", () => {
 
     const { state } = zo;
     expect(state.databases).toHaveLength(1);
-    expect(state.databases[0]!.visibility).toBe("protected");
+    // Everything is the workspace's, so the feed outlasts whoever set it up.
+    expect(state.databases[0]!.visibility).toBe("workspace");
     expect(state.functions).toHaveLength(1);
     // Any owner keeps the server up to date and shares it, so it is the workspace's, not one person's.
     expect(state.functions[0]!.visibility).toBe("workspace");
-    expect(state.folders).toEqual([{ id: expect.any(String), name: "Zo Feed uploads", visibility: "protected" }]);
+    expect(state.folders).toEqual([
+      { id: expect.any(String), name: "Zo Feed files", visibility: "workspace", search: "excluded" },
+    ]);
     expect(state.sites.map((site) => site.slug)).toEqual(["zo-feed"]);
     expect(state.groups.map((group) => group.display_name)).toEqual([
       "Workspace owners",
@@ -450,6 +518,7 @@ describe("setting up a workspace", () => {
         .map((row) => [(row.template_ids as string[])[0], row.id]),
     );
     expect(Object.keys(custom).sort()).toEqual([
+      "zo_feed_data_locked",
       "zo_feed_find_server",
       "zo_feed_server_locked",
       "zo_feed_sign_in",
@@ -490,7 +559,10 @@ describe("setting up a workspace", () => {
     expect(policiesAt(state.grants, "res_members", state.functions[0]!.id)).toEqual(
       ["policy_zo_functions_use", "policy_zo_functions_view", custom.zo_feed_server_locked].sort(),
     );
-    expect(state.grants).toHaveLength(9);
+    // Only owners and the server open the feed's data and files.
+    expect(policiesAt(state.grants, "res_members", state.databases[0]!.id)).toEqual([custom.zo_feed_data_locked]);
+    expect(policiesAt(state.grants, "res_members", state.folders[0]!.id)).toEqual([custom.zo_feed_data_locked]);
+    expect(state.grants).toHaveLength(11);
     expect(state.files.map((file) => [file.parent, file.name])).toEqual([
       ["/workspace", "Zo Feed guide for agents.md"],
     ]);
@@ -511,11 +583,11 @@ describe("setting up a workspace", () => {
 
   test("a setup that stopped half way is finished by starting it again", async () => {
     const zo = fakeZo();
-    zo.state.failNext.set("zo.website.create", 1);
+    zo.state.failNext.set("zo.folder.create", 1);
     const first = await run(zo.deps());
     expect(first.progress.state).toBe("failed");
     expect(zo.state.databases).toHaveLength(1);
-    expect(zo.state.sites).toHaveLength(0);
+    expect(zo.state.folders).toHaveLength(0);
 
     const second = await run(zo.deps());
     expect(second.progress.state).toBe("ready");
@@ -523,8 +595,8 @@ describe("setting up a workspace", () => {
     expect(zo.state.functions).toHaveLength(1);
     expect(zo.state.folders).toHaveLength(1);
     expect(zo.state.groups).toHaveLength(3);
-    expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(6);
-    expect(zo.state.grants).toHaveLength(9);
+    expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(7);
+    expect(zo.state.grants).toHaveLength(11);
   });
 
   test("a grant that lost a policy gets only that policy back", async () => {
@@ -533,8 +605,8 @@ describe("setting up a workspace", () => {
     const grant = zo.state.grants.find((row) => row.policy_ids.includes("policy_zo_database_migrate"))!;
     grant.policy_ids = ["policy_zo_database_execute"];
     await run(zo.deps());
-    expect(zo.state.grants).toHaveLength(10);
-    expect(zo.state.grants[9]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
+    expect(zo.state.grants).toHaveLength(12);
+    expect(zo.state.grants[11]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
   });
 
   test("another app's first owner sign-in teaches the server to take both apps", async () => {
@@ -550,7 +622,7 @@ describe("setting up a workspace", () => {
     expect(zo.state.routes).toHaveLength(1);
     expect(zo.state.routes[0]!.target.deployment_id).toBe(zo.state.functions[0]!.active_deployment_id);
     expect(zo.state.databases).toHaveLength(1);
-    expect(zo.state.grants).toHaveLength(9);
+    expect(zo.state.grants).toHaveLength(11);
 
     // The first app still works, and asking from it again does not build anything.
     zo.state.made.length = 0;
@@ -607,11 +679,114 @@ describe("setting up a workspace", () => {
     expect(zo.state.databases).toHaveLength(1);
   });
 
-  test("a folder of the same name that everyone can open is not used", async () => {
+  test("someone's private folder of the same name is not used", async () => {
     const zo = fakeZo();
-    zo.state.folders.push({ id: "folder_open", name: "Zo Feed uploads", visibility: "workspace" });
+    zo.state.folders.push({ id: "folder_private", name: "Zo Feed files", visibility: "protected" });
     const { progress } = await run(zo.deps());
     expect(progress).toMatchObject({ state: "failed", step: "prepare" });
     expect(zo.state.functions[0]?.builds ?? []).toHaveLength(0);
+  });
+
+  test("an earlier setup's protected database and folder move into the workspace's own, then go", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    // As an earlier setup left them: everything belonged to the person who set it up.
+    const [oldDb] = zo.state.databases;
+    const [oldFolder] = zo.state.folders;
+    const [oldFn] = zo.state.functions;
+    oldDb!.visibility = "protected";
+    oldFolder!.visibility = "protected";
+    oldFolder!.name = "Zo Feed uploads";
+    oldFn!.visibility = "protected";
+    zo.state.filesLeft = 3;
+
+    const { progress, seen } = await run(zo.deps());
+    expect(progress.state).toBe("ready");
+    expect(seen.filter((step) => step.state === "working" && step.step === "move").length).toBeGreaterThan(1);
+    // The new server was started, and so copied the old database, before the Website moved to it.
+    expect(zo.state.invoked).toEqual([zo.state.functions[0]!.id]);
+    expect(zo.state.copiedFrom).toEqual(new Set([oldDb!.id]));
+    expect(zo.state.filesLeft).toBe(0);
+    expect(zo.state.databases.map((row) => row.visibility)).toEqual(["workspace"]);
+    expect(zo.state.folders.map((row) => [row.name, row.visibility])).toEqual([["Zo Feed files", "workspace"]]);
+    expect(zo.state.functions.map((row) => row.visibility)).toEqual(["workspace"]);
+    // The new server was let into the old database and folder, which only their maker could do.
+    const fn = zo.state.functions[0]!.id;
+    expect(policiesAt(zo.state.grants, fn, oldDb!.id)).toContain("policy_zo_database_execute");
+    expect(policiesAt(zo.state.grants, fn, oldFolder!.id)).toHaveLength(1);
+    expect(zo.serving()).toMatchObject({
+      databaseId: zo.state.databases[0]!.id,
+      uploadsFolderId: zo.state.folders[0]!.id,
+      movingFrom: oldDb!.id,
+    });
+  });
+
+  test("files left to move are finished the next time an owner opens the app", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    zo.state.filesLeft = 4;
+    const { progress, seen } = await run(zo.deps());
+    expect(progress.state).toBe("ready");
+    expect(seen.map((step) => (step.state === "working" ? step.step : step.state))).toEqual([
+      "upload",
+      "move",
+      "move",
+      "ready",
+    ]);
+    expect(zo.state.filesLeft).toBe(0);
+  });
+
+  test("another owner can't start moving data only its maker can see, and makes nothing", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const [oldDb] = zo.state.databases;
+    oldDb!.visibility = "protected";
+    zo.state.hidden.add(oldDb!.id);
+    zo.state.made.length = 0;
+    const { progress } = await run(zo.deps());
+    expect(progress).toMatchObject({ state: "failed", step: "prepare" });
+    if (progress.state === "failed") expect(progress.message).toContain("Ask them to open Zo Feed");
+    expect(zo.state.databases).toHaveLength(1);
+    expect(zo.state.made).toEqual([]);
+  });
+
+  test("an old database written to after the copy began is kept", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const [oldDb] = zo.state.databases;
+    oldDb!.visibility = "protected";
+    zo.state.oldWritten = true;
+    const { progress } = await run(zo.deps());
+    expect(progress.state).toBe("ready");
+    expect(zo.state.databases.map((row) => row.visibility).sort()).toEqual(["protected", "workspace"]);
+  });
+
+  test("another owner is stopped by the route's hidden server even when it doesn't answer", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const [oldDb] = zo.state.databases;
+    const [oldFn] = zo.state.functions;
+    oldDb!.visibility = "protected";
+    oldFn!.visibility = "protected";
+    zo.state.hidden.add(oldDb!.id);
+    zo.state.hidden.add(oldFn!.id);
+    zo.state.healthDown = true;
+    zo.state.made.length = 0;
+    const { progress } = await run(zo.deps());
+    expect(progress).toMatchObject({ state: "failed", step: "prepare" });
+    expect(zo.state.made).toEqual([]);
+  });
+
+  test("files that won't move leave the update finished and the old folder in place", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    zo.state.folders[0]!.visibility = "protected";
+    zo.state.folders[0]!.name = "Zo Feed uploads";
+    zo.state.filesLeft = 1;
+    const deps = zo.deps();
+    deps.move = async () => ({ left: 1, copiedFrom: [] });
+    const { progress } = await run(deps);
+    expect(progress.state).toBe("ready");
+    expect(zo.state.folders.map((row) => row.name).sort()).toEqual(["Zo Feed files", "Zo Feed uploads"]);
   });
 });

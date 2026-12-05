@@ -2498,8 +2498,9 @@ export function createServer(deps: {
       }
       await db.run([
         {
-          sql: `update file set store_file_id = $2, name = $3, upload_url = null where id = $1 and store_file_id is null`,
-          params: [file.id, saved.fileId, name],
+          sql: `update file set store_file_id = $2, name = $3, upload_url = null, store_folder_id = $4
+                where id = $1 and store_file_id is null`,
+          params: [file.id, saved.fileId, name, files.place],
         },
       ]);
     }
@@ -2536,8 +2537,9 @@ export function createServer(deps: {
         : await files.save(preview.store_upload_id);
       await db.run([
         {
-          sql: `update file set store_file_id = $2, name = 'preview', upload_url = null, preview_of = $3 where id = $1`,
-          params: [preview.id, saved.fileId, originalId],
+          sql: `update file set store_file_id = $2, name = 'preview', upload_url = null, preview_of = $3,
+                  store_folder_id = coalesce($4, store_folder_id) where id = $1`,
+          params: [preview.id, saved.fileId, originalId, preview.store_file_id ? null : files.place],
         },
       ]);
     } catch (error) {

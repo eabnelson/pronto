@@ -272,6 +272,30 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create index file_preview on file (preview_of) where preview_of is not null`,
     ],
   },
+  {
+    name: "0013-workspace-owned",
+    statements: [
+      // The Knowledge folder a file's bytes are in. Files from before have none, and are moved into the
+      // install's folder: an earlier setup kept them in a folder that belonged to one person.
+      `alter table file add column store_folder_id text`,
+      `create index file_to_move on file (created_at) where store_file_id is not null and store_folder_id is null`,
+      // How far a copy from an earlier database has got: its change count when the copy began
+      // (step 'mark'), and each table copied in full ('table:<name>'), so a copy cut short carries on.
+      `create table moving (
+        source_id text not null,
+        step text not null,
+        value text not null,
+        primary key (source_id, step)
+      )`,
+      // Each earlier database this feed was copied from, once every row had come over, with its
+      // change count then: if it has moved since, something was written there after the copy.
+      `create table moved_in (
+        source_id text primary key,
+        mark text not null,
+        moved_at timestamptz not null default now()
+      )`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

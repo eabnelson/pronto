@@ -22,6 +22,7 @@ const SETUP_STEPS = [
   ["build", "Building the server"],
   ["start", "Starting the server"],
   ["connect", "Connecting"],
+  ["move", "Finishing up"],
 ] as const;
 type SetupStep = (typeof SETUP_STEPS)[number][0];
 type SetupAnswer =

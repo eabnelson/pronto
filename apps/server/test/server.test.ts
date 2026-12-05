@@ -7,13 +7,19 @@ import { nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
 import {
   createLocalServer,
   localAgents,
+  localDb,
   localDirectory,
+  localFiles,
   localGroups,
   localTags,
   LOCAL_WORKSPACE_ID,
   SAMPLE_WORKSPACE,
   type LocalFiles,
 } from "../src/local";
+import { createServer } from "../src/core";
+import { migrate } from "../src/db";
+import { MIGRATION_TABLE, MIGRATIONS } from "../src/schema";
+import { catchUp, copyFeed, filesToMove, moveFiles, stillToMove, untouchedSinceCopy } from "../src/move";
 
 const alex: Caller = { kind: "person", id: "usr_alex" };
 const sam: Caller = { kind: "person", id: "usr_sam" };
@@ -1856,5 +1862,132 @@ describe("what an agent reads of a widget", () => {
     expect(totals).toContain("- Pho: 2");
     expect(totals).toContain("totals only");
     expect(totals).not.toContain("Sam Okafor");
+  });
+});
+
+describe("moving an earlier install into the workspace's own database and folder", () => {
+  test("every row comes over once, files keep their ids, and the old copies go", async () => {
+    const files = localFiles();
+    const old = await createLocalServer({ everywhere: EVERYONE, files });
+    const home = ((await old.server.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
+    const first = (await old.server.handle(alex, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "Kickoff notes",
+    })) as { id: string };
+    const reply = (await old.server.handle(sam, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "Thanks",
+      parentId: first.id,
+    })) as { id: string };
+    await old.server.handle(sam, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "And a reply to the reply",
+      parentId: reply.id,
+    });
+    await old.server.handle(sam, "cloud.post.react", { postId: first.id, kind: "like", active: true });
+    const data = new TextEncoder().encode("plan bytes");
+    const prepared = (await old.server.handle(alex, "artifact.upload.prepare", {
+      resourceId: home,
+      payload: { size: data.length, mimeType: "text/plain" },
+    })) as { uploadIntentId: string; uploadUrl: string };
+    files.put(prepared.uploadUrl.replace("local-upload:", ""), data);
+    const { artifactId } = (await old.server.handle(alex, "artifact.upload.complete", {
+      resourceId: home,
+      payload: { uploadIntentId: prepared.uploadIntentId, name: "Plan.txt", kind: "uploaded_file" },
+    })) as { artifactId: string };
+    await old.server.handle(alex, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "The plan",
+      artifactIds: [artifactId],
+    });
+    // An earlier install recorded no folder for its files.
+    await old.db.run([{ sql: `update file set store_folder_id = null` }]);
+    const [oldStoreId] = (await old.db.run([
+      { sql: `select to_json(store_file_id)::text as data from file where id = $1`, params: [artifactId] },
+    ])) as [string];
+
+    const fresh = localDb();
+    await migrate(fresh);
+    expect(await copyFeed(old.db, fresh, "db_old")).toBe(true);
+    expect(await copyFeed(old.db, fresh, "db_old")).toBe(false);
+    expect(await untouchedSinceCopy(old.db, fresh, "db_old")).toBe(true);
+    const moved = createServer({
+      db: fresh,
+      directory: localDirectory(SAMPLE_WORKSPACE, { grp_every_editors: EVERYONE.editors }),
+      config: { workspaceId: LOCAL_WORKSPACE_ID },
+      agents: localAgents(undefined, 4000),
+      groups: localGroups(),
+      files,
+      tags: localTags(),
+    });
+    const thread = (await moved.handle(sam, "cloud.post.thread.read", { postId: first.id })) as {
+      posts?: CloudPost[];
+    };
+    expect(JSON.stringify(thread)).toContain("And a reply to the reply");
+    const state = (await moved.handle(sam, "cloud.bootstrap")) as FeedState;
+    expect(state.homeId).toBe(home);
+    expect(state.posts.find((p) => p.id === first.id)).toMatchObject({ liked: true, likes: 1 });
+
+    expect(await filesToMove(fresh)).toBe(1);
+    expect(await moveFiles(fresh, files, { budgetMs: 10_000 })).toBe(0);
+    const [row] = (await fresh.run([
+      {
+        sql: `select json_build_object('store', store_file_id, 'folder', store_folder_id)::text as data from file where id = $1`,
+        params: [artifactId],
+      },
+    ])) as [{ store: string; folder: string }];
+    expect(row.folder).toBe(files.place);
+    expect(row.store).not.toBe(oldStoreId);
+    expect(files.bytes(oldStoreId)).toBeNull();
+    expect(new TextDecoder().decode(files.bytes(row.store)!)).toBe("plan bytes");
+
+    expect(await stillToMove(fresh, "db_old")).toBe(true);
+    // A Post the old server took while the Website was moving comes over in the catch-up; the old
+    // database is then kept, since a change to a row already copied would not come over.
+    await old.server.handle(alex, "cloud.post.create", { clientId: crypto.randomUUID(), text: "Too late" });
+    expect(await untouchedSinceCopy(old.db, fresh, "db_old")).toBe(false);
+    await catchUp(old.db, fresh, "db_old");
+    await catchUp(old.db, fresh, "db_old");
+    expect(await stillToMove(fresh, "db_old")).toBe(false);
+    const [late] = (await fresh.run([
+      { sql: `select to_json(count(*))::text as data from post where text = 'Too late'` },
+    ])) as [number];
+    expect(Number(late)).toBe(1);
+  });
+
+  test("a copy into a database that already holds a feed is refused", async () => {
+    const old = await createLocalServer({ everywhere: EVERYONE });
+    await old.server.handle(alex, "cloud.bootstrap");
+    const other = await createLocalServer({ everywhere: EVERYONE });
+    await other.server.handle(alex, "cloud.bootstrap");
+    await expect(copyFeed(old.db, other.db, "db_old")).rejects.toThrow("already holds a feed");
+  });
+
+  test("an earlier database on an older schema is brought up to date, then copied", async () => {
+    const old = localDb();
+    // As an install from before photo previews would have it.
+    await old.migrate([{ sql: MIGRATION_TABLE }]);
+    for (const migration of MIGRATIONS.slice(0, 11))
+      await old.migrate([
+        ...migration.statements.map((sql) => ({ sql })),
+        { sql: `insert into migration (name) values ($1)`, params: [migration.name] },
+      ]);
+    await old.run([
+      {
+        sql: `insert into space (id, name, handle, home, created_by) values ('spc_home', 'Home', 'home', true, 'usr_alex')`,
+      },
+      {
+        sql: `insert into topic (id, name, tags, created_by, tag_names) values ('top_1', 'Launch', '{tag_launch}', 'usr_alex', '{launch}')`,
+      },
+    ]);
+    const fresh = localDb();
+    await migrate(fresh);
+    expect(await copyFeed(old, fresh, "db_old")).toBe(true);
+    const [names] = (await fresh.run([
+      {
+        sql: `select json_agg(name order by name)::text as data from (select name from space union all select name from topic) n`,
+      },
+    ])) as [string[]];
+    expect(names).toEqual(["Home", "Launch"]);
   });
 });

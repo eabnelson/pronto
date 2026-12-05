@@ -18,7 +18,8 @@ import { createServer, type Caller, type Server } from "./core";
 import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
 import { zoDirectory, zoGroups } from "./directory";
 import { answer } from "./envelope";
-import { zoFiles } from "./files";
+import { zoFiles, type FileStore } from "./files";
+import { catchUp, copyFeed, filesToMove, moveFiles, stillToMove, untouchedSinceCopy } from "./move";
 import { zoTags } from "./tags";
 
 declare const __ZO_FEED_CONFIG__: {
@@ -26,8 +27,10 @@ declare const __ZO_FEED_CONFIG__: {
   workspaceName: string;
   databaseId: string;
   ownersGroupId: string;
-  /** The protected Knowledge folder that holds the files of Posts. Without it, Posts carry no files. */
+  /** The Knowledge folder that holds the files of Posts. Without it, Posts carry no files. */
   uploadsFolderId?: string;
+  /** An earlier setup's protected database, copied into `databaseId` before anyone is served. */
+  movingFrom?: string;
   /** The group that may use and view this Function. An agent given a place in a Space is added to it. */
   agentsGroupId?: string;
   /** The sign-in clients whose ID tokens this server accepts. */
@@ -44,26 +47,38 @@ type Context = { runId: string; zo: ZoClient };
 let ready: Promise<Server> | null = null;
 /** The newest `context.zo`; each run brings its own short-lived credential. */
 let currentZo: ZoClient | null = null;
+const zo: ZoClient = { request: (method, path, body) => currentZo!.request(method, path, body) };
+const db = zoDb(zo, CONFIG.databaseId);
+const files: FileStore | null = CONFIG.uploadsFolderId ? zoFiles(zo, CONFIG.uploadsFolderId) : null;
+/** Set once no file is left to move, so `/health` stops asking. */
+let settled = false;
+/** Set once the server has started, so `/health` never waits on a start or a copy. */
+let live = false;
 function serverFor(ctx: Context): Promise<Server> {
   currentZo = ctx.zo;
   if (!ready) {
-    const zo: ZoClient = { request: (method, path, body) => currentZo!.request(method, path, body) };
-    const db = zoDb(zo, CONFIG.databaseId);
-    const starting = migrate(db).then(() =>
-      createServer({
-        db,
-        directory: zoDirectory(zo, CONFIG),
-        config: {
-          workspaceId: CONFIG.workspaceId,
-          agentsGroupId: CONFIG.agentsGroupId,
-          functionId: process.env.ZO_RESOURCE_ID,
-        },
-        agents: zoAgents(zo),
-        groups: zoGroups(zo, CONFIG.workspaceId),
-        tags: zoTags(zo, CONFIG.workspaceId),
-        ...(CONFIG.uploadsFolderId ? { files: zoFiles(zo, CONFIG.uploadsFolderId) } : {}),
-      }),
-    );
+    const starting = migrate(db)
+      // An earlier install's rows come over before anyone is served, so nobody sees an empty feed.
+      .then(() => (CONFIG.movingFrom ? copyFeed(zoDb(zo, CONFIG.movingFrom), db, CONFIG.movingFrom) : false))
+      .then(() =>
+        createServer({
+          db,
+          directory: zoDirectory(zo, CONFIG),
+          config: {
+            workspaceId: CONFIG.workspaceId,
+            agentsGroupId: CONFIG.agentsGroupId,
+            functionId: process.env.ZO_RESOURCE_ID,
+          },
+          agents: zoAgents(zo),
+          groups: zoGroups(zo, CONFIG.workspaceId),
+          tags: zoTags(zo, CONFIG.workspaceId),
+          ...(files ? { files } : {}),
+        }),
+      )
+      .then((server) => {
+        live = true;
+        return server;
+      });
     ready = starting;
     starting.catch(() => {
       if (ready === starting) ready = null;
@@ -148,6 +163,25 @@ function reporter(ctx: Context) {
   };
 }
 
+/**
+ * Whether a move from an earlier install is unfinished. Only an install that
+ * moved has anything to ask, and the answer is given up on quickly, so
+ * `/health` stays quick even while the database wakes.
+ */
+async function stillMoving(): Promise<boolean> {
+  if (settled || !files || !CONFIG.movingFrom) return false;
+  try {
+    const pending = await Promise.race([
+      stillToMove(db, CONFIG.movingFrom),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3_000)),
+    ]);
+    if (!pending && live) settled = true;
+    return pending;
+  } catch {
+    return false;
+  }
+}
+
 const reply = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,
@@ -156,6 +190,7 @@ const reply = (status: number, body: unknown) =>
 
 /** HTTP: the apps' way in. */
 export default async function handler(request: Request, ctx: Context): Promise<Response> {
+  const started = Date.now();
   const path = new URL(request.url).pathname.replace(/\/+$/, "");
   try {
     // Anyone can read this, so it names no workspace: a caller asks whether this is the server for one it already knows.
@@ -167,8 +202,46 @@ export default async function handler(request: Request, ctx: Context): Promise<R
         // The sign-in clients this server takes tokens from. An app that is not among them asks an owner to add it.
         clients: CONFIG.clientIds,
         template: CONFIG.template ?? null,
+        // Its database and files belong to the workspace, not to whoever set it up.
+        shared: true,
+        // Files an earlier install kept are still to be moved; an owner's app finishes it.
+        moving: await stillMoving(),
       });
     const auth = request.headers.get("authorization") ?? "";
+    // An owner's app moves an earlier install's files into the workspace's folder, a few at a time.
+    if (request.method === "POST" && path.endsWith("/move")) {
+      const owner = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;
+      if (!owner) return reply(401, { ok: false, message: "Sign in with Zo again." });
+      await serverFor(ctx);
+      const directory = zoDirectory(zo, CONFIG);
+      if (!(await directory.groupMembers(CONFIG.ownersGroupId)).has(owner))
+        return reply(403, { ok: false, message: "Only a workspace owner can do this." });
+      const from = CONFIG.movingFrom;
+      // The old server is gone by now: rows it took while the Website was moving come over first.
+      const caughtUp = from
+        ? await catchUp(zoDb(zo, from), db, from).then(
+            () => true,
+            (error: unknown) => {
+              reporter(ctx)("move.catch_up", error);
+              return false;
+            },
+          )
+        : true;
+      const filesLeft =
+        caughtUp && files
+          ? await moveFiles(db, files, {
+              // Inside the Function's minute, after whatever starting the server and catching up took.
+              budgetMs: Math.max(5_000, 30_000 - (Date.now() - started)),
+            })
+          : files
+            ? await filesToMove(db)
+            : 0;
+      const left = filesLeft + (caughtUp ? 0 : 1);
+      if (!left) settled = true;
+      // Setup removes the earlier database only when the server says it is safe to.
+      const removable = from && (await untouchedSinceCopy(zoDb(zo, from), db, from).catch(() => false)) ? [from] : [];
+      return reply(200, { ok: true, left, copiedFrom: removable });
+    }
     // The apps watch this count, as someone signed in, and read again when it moves.
     if (request.method === "GET" && path.endsWith("/changes")) {
       const reader = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;

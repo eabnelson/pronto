@@ -9,6 +9,8 @@ export const MAX_FILE_BYTES = 50 * 1024 * 1024;
  * file is decided by its Post's Space, never by the store.
  */
 export interface FileStore {
+  /** The folder new files are kept in, recorded with each so files kept elsewhere can be moved here. */
+  readonly place: string;
   /** Reserves room for a file. Its bytes are then PUT to `uploadUrl`, which stops working after a while. */
   prepare(file: { id: string; size: number; mimeType: string }): Promise<{ uploadId: string; uploadUrl: string }>;
   /** Keeps a finished upload. Throws `UploadNotFinished` when the bytes have not all arrived. */
@@ -16,6 +18,10 @@ export interface FileStore {
   /** An address the bytes can be fetched from for a few minutes. */
   address(fileId: string): Promise<string>;
   remove(fileId: string): Promise<void>;
+  /** A kept file's bytes, wherever this store can read them from. */
+  read(fileId: string): Promise<Uint8Array>;
+  /** Keeps bytes this server already has as a new file here. */
+  write(file: { id: string; size: number; mimeType: string }, bytes: Uint8Array): Promise<{ fileId: string }>;
 }
 
 export class UploadNotFinished extends Error {
@@ -45,12 +51,14 @@ const EXTENSIONS: Record<string, string> = {
 };
 
 /**
- * Files in one Zo Knowledge folder. The folder is a protected one, so only
- * this server and the folder's owner can open it in Zo: a file from a Space
- * with its own people is not laid open to the rest of the workspace.
+ * Files in one Zo Knowledge folder. The folder belongs to the workspace, so it
+ * outlasts whoever set Zo Feed up, but setup forbids it to everyone except
+ * workspace owners and this server: a file from a Space with its own people is
+ * not laid open to the rest of the workspace.
  */
 export function zoFiles(zo: ZoClient, folderId: string): FileStore {
-  return {
+  const store: FileStore = {
+    place: folderId,
     async prepare(file) {
       const mime = file.mimeType.split(";")[0]!.trim().toLowerCase();
       const made = await zoInvoke<{ upload_id: string; upload_url: string }>(zo, "zo.file.prepare_create", {
@@ -84,5 +92,21 @@ export function zoFiles(zo: ZoClient, folderId: string): FileStore {
     async remove(fileId) {
       await zoInvoke(zo, "zo.file.delete", { file_id: fileId });
     },
+    async read(fileId) {
+      const response = await fetch(await store.address(fileId));
+      if (!response.ok) throw new Error(`Zo did not give the file's bytes (${response.status}).`);
+      return new Uint8Array(await response.arrayBuffer());
+    },
+    async write(file, bytes) {
+      const reserved = await store.prepare(file);
+      const response = await fetch(reserved.uploadUrl, {
+        method: "PUT",
+        headers: { "content-type": "application/octet-stream" },
+        body: new Uint8Array(bytes),
+      });
+      if (!response.ok) throw new Error(`Zo did not take the file's bytes (${response.status}).`);
+      return store.save(reserved.uploadId);
+    },
   };
+  return store;
 }

@@ -1,10 +1,12 @@
 /**
  * Setting up Zo Feed in a workspace, as the owner who signed in.
  *
- * Everything is made with the owner's own Zo access: one protected database,
- * one protected Function (the workspace server), the Website the app reaches
- * it through, a protected Knowledge folder for files, one group for agents,
- * and the grants that let the server do its work and let members find it.
+ * Everything is made with the owner's own Zo access: a database, a Function
+ * (the workspace server), the Website the app reaches it through, a Knowledge
+ * folder for files, one group for agents, and the grants that let the server
+ * do its work and let members find it. All of it belongs to the workspace, so
+ * the feed keeps working when whoever set it up leaves, and any owner can keep
+ * it up to date. Policies keep everyone else out of the raw data.
  *
  * Nothing is remembered here. Each step looks at what the workspace already
  * has and makes only what is missing, so a setup that stopped half way is
@@ -27,7 +29,15 @@ export type Zo = <T = unknown>(
 ) => Promise<T>;
 
 /** What a workspace server says about itself at `/health`. */
-export type Health = { version: string; serves: boolean; clients?: string[] };
+export type Health = {
+  version: string;
+  serves: boolean;
+  clients?: string[];
+  /** Its database and files are the workspace's own. Servers an earlier setup made say nothing. */
+  shared?: boolean;
+  /** Files an earlier install kept are still to be moved into the workspace's folder. */
+  moving?: boolean;
+};
 
 export type SetupDeps = {
   zo: Zo;
@@ -35,6 +45,8 @@ export type SetupDeps = {
   put(url: string, headers: Record<string, string>, body: Uint8Array): Promise<void>;
   /** A workspace server's own answer, or null when nothing answers there. */
   health(host: string, workspaceId: string): Promise<Health | null>;
+  /** Asks the workspace server, as this owner, to move some of an earlier install's files. */
+  move(host: string, workspaceId: string): Promise<{ left: number; copiedFrom: string[] }>;
   /** The sign-in client the installed server must accept: this app's. */
   clientId: string;
   /** The server this app carries, built once for every workspace. */
@@ -47,6 +59,10 @@ type Ids = {
   functionId: string;
   /** Earlier protected servers, removed once the Website points at the new one. */
   retiring?: string[];
+  /** An earlier setup's protected database, which the server copies into `databaseId`, then removed. */
+  movingFrom?: string;
+  /** An earlier setup's protected uploads folder, removed once its files are moved. */
+  retiringFolder?: string;
   websiteId: string;
   host: string;
   ownersGroupId: string;
@@ -67,9 +83,16 @@ export type SetupCursor = {
   deploymentId?: string;
   /** When the build was asked for, to give up on one that never finishes. */
   since?: number;
+  /** The run that starts the new server, and so copies an earlier install's rows, before the Website moves. */
+  copyRun?: string | undefined;
+  copyTries?: number;
+  copied?: boolean;
+  /** Files left at the last move, and how many moves since made no headway. */
+  moveLeft?: number;
+  moveStuck?: number;
 };
 
-export const SETUP_STEPS = ["prepare", "upload", "build", "start", "connect"] as const;
+export const SETUP_STEPS = ["prepare", "upload", "build", "start", "connect", "move"] as const;
 export type SetupStep = (typeof SETUP_STEPS)[number];
 
 export type SetupProgress =
@@ -83,12 +106,14 @@ const NAMES = {
   function: "Zo Feed server",
   website: "Zo Feed",
   slug: "zo-feed",
-  folder: "Zo Feed uploads",
+  folder: "Zo Feed files",
+  /** Where an earlier setup kept files, in a folder that belonged to one person. */
+  oldFolder: "Zo Feed uploads",
   agents: "Zo Feed participants",
 };
 const DESCRIPTIONS = {
   database:
-    "Zo Feed's own data for this workspace: Spaces, Posts, replies, likes, Topics and notifications. Only the Zo Feed server reads and writes it.",
+    "Zo Feed's own data for this workspace: Spaces, Posts, replies, likes, Topics and notifications. Only the Zo Feed server and workspace owners can open it.",
   function:
     'Zo Feed, this workspace\'s social feed of Posts in Spaces. Anyone in the workspace, and their agents, can read the feed and post to it by invoking this Function with {"action": "<name>", "input": {...}}; start with {"action": "guide"}, which lists your Spaces and every action. The Zo Feed app reaches it through the zo-feed Website.',
   website:
@@ -174,17 +199,50 @@ const POLICIES = {
   ]
     .map(action)
     .join(", ")}], resource in ?resource);`,
+  // The database and the files folder belong to the workspace, so the feed outlasts whoever set it up. Only
+  // owners (exempt from a forbid) and the server may open them: a Space's Posts stay with its people.
+  zo_feed_data_locked: `@id("zo_feed_data_locked") forbid(principal in ?principal, action in [${[
+    "zo.database.query",
+    "zo.database.execute",
+    "zo.database.migrate",
+    "zo.database.describe",
+    "zo.database.update",
+    "zo.database.delete",
+    "zo.kb.list",
+    "zo.file.read",
+    "zo.file.read_version",
+    "zo.file.list_versions",
+    "zo.file.get_metadata",
+    "zo.file.create",
+    "zo.file.prepare_create",
+    "zo.file.update",
+    "zo.file.prepare_update",
+    "zo.file.delete",
+    "zo.file.purge",
+    "zo.file.restore",
+    "zo.file.restore_version",
+    "zo.file.update_search_policy",
+    "zo.folder.create",
+    "zo.folder.update",
+    "zo.folder.delete",
+    "zo.folder.update_search_policy",
+  ]
+    .map(action)
+    .join(", ")}], resource in ?resource);`,
 };
 /**
  * Changes when setup's own steps do (what it makes and grants), so an owner's
  * app updates a workspace whose server code is unchanged. Raise it with them.
  */
-export const SETUP_REVISION = 2;
+export const SETUP_REVISION = 3;
 /** What a server reports as its template: the server's code and the setup that installed it. */
 export function installMark(serverDigest: string): string {
   return createHash("sha256").update(`${serverDigest}:${SETUP_REVISION}`).digest("hex").slice(0, 16);
 }
 type PolicyName = keyof typeof POLICIES;
+
+const SETUP_OWNER_NEEDED =
+  "Zo Feed is moving its data from the owner who set it up to the workspace. Ask them to open Zo Feed once to finish.";
 
 type Ref = { type: string; id: string };
 type Failure = { status?: number; code?: string; message?: string };
@@ -251,6 +309,7 @@ function sourceFor(deps: SetupDeps, ids: Ids, workspaceId: string, clientIds: st
     uploadsFolderId: ids.folderId,
     agentsGroupId: ids.agentsGroupId,
     clientIds,
+    ...(ids.movingFrom ? { movingFrom: ids.movingFrom } : {}),
   };
   // The Function is part of it, so a server moved to a new Function is deployed there.
   const mark = createHash("sha256")
@@ -296,13 +355,41 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
     ),
   ]);
 
+  const existingSite = sites.find((row) => row.slug === NAMES.slug);
+  const site =
+    existingSite ??
+    (await zo<(typeof sites)[number]>("zo.website.create", {
+      workspace_id: workspaceId,
+      slug: NAMES.slug,
+      display_name: NAMES.website,
+      description: DESCRIPTIONS.website,
+      access: "public",
+    }));
+  const host = site.custom_hostname ?? site.generated_hostname;
+  if (!host) throw new Error("Zo gave the Zo Feed Website no address.");
+
+  // The workspace's own database. An earlier setup's protected one is copied into it by the server and then
+  // removed. Only the person who made that one can see it, so only they can start the copy.
+  const ourDatabases = databases.filter((row) => row.display_name === NAMES.database);
+  const oldDatabase = ourDatabases.find((row) => row.visibility === "protected");
+  // An earlier setup by someone else: its server and database are theirs, and hidden from this owner. The
+  // Website's route names the server; one this owner can't see is someone else's. Its own answer says too.
+  const route = existingSite
+    ? (await all<Route>(zo, "zo.website_route.list", { website_id: existingSite.id }, "items")).find(
+        (row) => row.path === "/",
+      )
+    : undefined;
+  const target = route?.target?.function_id;
+  const running = await deps.health(host, workspaceId);
+  if ((target && !functions.some((row) => row.id === target)) || (running?.serves && !running.shared && !oldDatabase))
+    throw new Error(SETUP_OWNER_NEEDED);
   const database =
-    databases.find((row) => row.display_name === NAMES.database && row.visibility === "protected") ??
+    ourDatabases.find((row) => row.visibility === "workspace") ??
     (await zo<Named>("zo.database.create", {
       workspace_id: workspaceId,
       display_name: NAMES.database,
       description: DESCRIPTIONS.database,
-      visibility: "protected",
+      visibility: "workspace",
       postgres: { compute: { min_memory_mib: 1024, max_memory_mib: 1024, idle_timeout_seconds: 300 } },
     }));
 
@@ -374,18 +461,23 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
     file?: { id: string; name: string };
   };
   const entries = await all<Entry>(zo, "zo.kb.list", { path: "/workspace" }, "entries");
-  const existing = entries.find((entry) => entry.kind === "folder" && entry.folder?.name === NAMES.folder);
-  if (existing && existing.effective_visibility !== "protected")
+  const folderNamed = (name: string) => entries.find((entry) => entry.kind === "folder" && entry.folder?.name === name);
+  const existing = folderNamed(NAMES.folder);
+  if (existing && existing.effective_visibility === "protected")
     throw new Error(
-      `Knowledge already has a folder named “${NAMES.folder}” that everyone in the workspace can open. Rename or remove it, then try again.`,
+      `Knowledge already has a private folder named “${NAMES.folder}”. Rename or remove it, then try again.`,
     );
   const folder =
     existing?.folder ??
     (await zo<{ id: string }>("zo.folder.create", {
       name: NAMES.folder,
       parent_home: "workspace",
-      visibility: "protected",
+      visibility: "workspace",
     }));
+  // Its files are a feed's attachments, found through their Posts: workspace search lists names only.
+  await zo("zo.folder.update_search_policy", { folder_id: folder.id, mode: "excluded" });
+  const oldFolder = folderNamed(NAMES.oldFolder);
+  const retiringFolder = oldFolder?.effective_visibility === "protected" ? oldFolder.folder?.id : undefined;
 
   // A short guide in the workspace's Knowledge, so any agent that searches for the feed finds how to use it.
   const origin = /^https?:\/\//u.test(deps.clientId) ? new URL(deps.clientId).origin : null;
@@ -400,18 +492,6 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
     if (held.byte_length !== new TextEncoder().encode(guide).length)
       await zo("zo.file.update", { file_id: guideFile.id, expected_revision: held.revision, content: guide });
   }
-
-  const site =
-    sites.find((row) => row.slug === NAMES.slug) ??
-    (await zo<(typeof sites)[number]>("zo.website.create", {
-      workspace_id: workspaceId,
-      slug: NAMES.slug,
-      display_name: NAMES.website,
-      description: DESCRIPTIONS.website,
-      access: "public",
-    }));
-  const host = site.custom_hostname ?? site.generated_hostname;
-  if (!host) throw new Error("Zo gave the Zo Feed Website no address.");
 
   // Each grant names who, where and what. Only the policies still missing there are granted.
   const server: Ref = { type: "function", id: fn.id };
@@ -443,6 +523,24 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
       scope: { type: "folder", id: folder.id },
       policies: [policy.zo_feed_uploads_create, policy.zo_feed_uploads_keep],
     },
+    // An earlier setup's protected database and folder: the server reads them to copy everything across, and
+    // removes each old file it has moved. Only their maker sees them, and only they can grant this.
+    ...(oldDatabase
+      ? [
+          {
+            assignee: server,
+            scope: { type: "database", id: oldDatabase.id },
+            // It brings the old database up to its own schema first, as its own server would have.
+            policies: ["policy_zo_database_execute", "policy_zo_database_migrate"],
+          },
+        ]
+      : []),
+    ...(retiringFolder
+      ? [{ assignee: server, scope: { type: "folder", id: retiringFolder }, policies: [policy.zo_feed_uploads_keep] }]
+      : []),
+    // Nobody but owners and the server opens the feed's data: a Space's Posts and files stay with its people.
+    { assignee: everyone, scope: { type: "database", id: database.id }, policies: [policy.zo_feed_data_locked] },
+    { assignee: everyone, scope: { type: "folder", id: folder.id }, policies: [policy.zo_feed_data_locked] },
     // Agents given a place in a Space are added to this group, and so may call the server themselves.
     {
       assignee: { type: "group", id: agents.id },
@@ -469,22 +567,15 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
   for (const grant of wanted) {
     const missing = grant.policies.filter((id) => !held.get(key(grant.assignee, grant.scope))?.has(id));
     if (!missing.length) continue;
-    try {
-      await zo("zo.grant.create", { assignee: grant.assignee, scope: grant.scope, policy_ids: missing });
-    } catch (error) {
-      // The database and the uploads folder are protected: only the owner who set Zo Feed up can grant on them.
-      if (failure(error).code === "permission_denied" && ["database", "folder"].includes(grant.scope.type))
-        throw new Error(
-          "Zo Feed's database and uploads folder belong to the owner who set Zo Feed up. Ask them to open Zo Feed once to finish this update.",
-        );
-      throw error;
-    }
+    await zo("zo.grant.create", { assignee: grant.assignee, scope: grant.scope, policy_ids: missing });
   }
 
   return {
     databaseId: database.id,
     functionId: fn.id,
     ...(retiring.length ? { retiring } : {}),
+    ...(oldDatabase ? { movingFrom: oldDatabase.id } : {}),
+    ...(retiringFolder ? { retiringFolder } : {}),
     websiteId: site.id,
     host,
     ownersGroupId: owners.id,
@@ -500,7 +591,13 @@ type FunctionState = {
   builds?: { id: string; status: string; error_code?: string | null }[];
   deployments?: { id: string; status: string; build_id: string; error_code?: string | null }[];
 };
-type Route = { id: string; path: string; revision: number; state: string; target?: { deployment_id?: string } };
+type Route = {
+  id: string;
+  path: string;
+  revision: number;
+  state: string;
+  target?: { deployment_id?: string; function_id?: string };
+};
 
 /** Points the Website's one route at a deployment, making and publishing the route the first time. */
 async function connect(zo: Zo, ids: Ids, deploymentId: string) {
@@ -537,6 +634,40 @@ async function connect(zo: Zo, ids: Ids, deploymentId: string) {
     });
 }
 
+/**
+ * The new server serves the workspace's own database, with every row of an
+ * earlier install copied in before it answered anyone. What is left is moving
+ * that install's files, a batch per call, then removing what only its maker
+ * owned: the old server, database and folder. Only they can remove those; for
+ * anyone else they stay, unused, until that person opens the app.
+ */
+async function move(deps: SetupDeps, workspaceId: string, ids: Ids, cursor: SetupCursor): Promise<SetupProgress> {
+  const { zo } = deps;
+  const version = cursor.version!;
+  const moved = await deps.move(ids.host, workspaceId);
+  const gone = () => undefined;
+  if (moved.left > 0) {
+    const stuck = moved.left >= (cursor.moveLeft ?? Infinity) ? (cursor.moveStuck ?? 0) + 1 : 0;
+    // Files that won't move stay where they are, still served, and are tried again on the next visit.
+    if (stuck >= 3) return { state: "ready", host: ids.host, version };
+    return {
+      state: "working",
+      step: "move",
+      cursor: { ids, version, moveLeft: moved.left, moveStuck: stuck },
+      waitMs: stuck ? 2000 : 0,
+    };
+  }
+  for (const old of ids.retiring ?? []) await zo("zo.function.delete", { function_id: old }).catch(gone);
+  // A database is removed for good: only once the server says every row of it came over and nothing has
+  // been written to it since.
+  if (ids.movingFrom && moved.copiedFrom.includes(ids.movingFrom))
+    await zo<{ revision: number }>("zo.database.get", { database_id: ids.movingFrom })
+      .then((old) => zo("zo.database.delete", { database_id: ids.movingFrom, expected_revision: old.revision }))
+      .catch(gone);
+  if (ids.retiringFolder) await zo("zo.folder.delete", { folder_id: ids.retiringFolder }).catch(gone);
+  return { state: "ready", host: ids.host, version };
+}
+
 /** A build or deployment that takes longer than this is given up on. */
 const GIVE_UP_MS = 20 * 60_000;
 
@@ -571,12 +702,15 @@ export async function advanceSetup(
     }
     const ids = cursor.ids;
 
-    if (!cursor.buildId || !cursor.version) {
+    if (!cursor.version) {
       step = "upload";
       const health = await deps.health(ids.host, workspaceId);
       const { version, source } = sourceFor(deps, ids, workspaceId, clientsFor(deps, health));
-      // Already this server, for this workspace, accepting this app: nothing to do.
-      if (health?.serves && health.version === version) return { state: "ready", host: ids.host, version };
+      // Already this server, for this workspace, accepting this app: only an unfinished move is left, if that.
+      if (health?.serves && health.version === version)
+        return health.moving || ids.movingFrom || ids.retiringFolder || ids.retiring?.length
+          ? working({ ids, version }, "move")
+          : { state: "ready", host: ids.host, version };
       const archive = zipOne("main.mjs", Buffer.from(source, "utf8"));
       const upload = await zo<{ source_id: string; upload_url: string; upload_headers?: Record<string, string> }>(
         "zo.function.upload_source",
@@ -595,6 +729,11 @@ export async function advanceSetup(
         requirements: REQUIREMENTS,
       });
       return working({ ids, version, buildId: build.build_id, since: now() }, "build", 5000);
+    }
+
+    if (!cursor.buildId) {
+      step = "move";
+      return await move(deps, workspaceId, ids, cursor);
     }
 
     const late = now() - (cursor.since ?? now()) > GIVE_UP_MS;
@@ -659,14 +798,42 @@ export async function advanceSetup(
         throw error;
       }
     }
+    if (ids.movingFrom && !cursor.copied) {
+      // The new server copies an earlier install's rows when it first starts. Starting it here, before the
+      // Website points at it, means nobody is shown a half-copied feed, and a copy that fails leaves the
+      // old server serving.
+      type Run = { run_id?: string; status?: string; state?: string };
+      const run = cursor.copyRun
+        ? await zo<Run>("zo.function.get_run", { function_id: ids.functionId, run_id: cursor.copyRun })
+        : await zo<Run>("zo.function.invoke", {
+            function_id: ids.functionId,
+            contract_version: CONTRACT.contract_version,
+            input: { action: "guide" },
+          });
+      const state = run.state ?? run.status ?? "";
+      const pending = ["accepted", "queued", "starting", "running", "cancel_requested"].includes(state);
+      if (state !== "succeeded" && !pending) {
+        const tries = (cursor.copyTries ?? 0) + 1;
+        // A copy cut short by the Function's minute carries on from where it got to.
+        if (tries >= 5)
+          return {
+            state: "failed",
+            step,
+            message: "The new server could not copy the feed's data. The old one is still serving; try again later.",
+            cursor: { ids },
+          };
+        return working({ ...cursor, copyRun: undefined, copyTries: tries }, "connect", 3000);
+      }
+      if (pending) return working({ ...cursor, copyRun: run.run_id }, "connect", 3000);
+      cursor = { ...cursor, copied: true, copyRun: undefined };
+    }
     await connect(zo, ids, deployment.id);
     const health = await deps.health(ids.host, workspaceId);
     // The address takes a moment to follow the new deployment.
     if (!health?.serves || health.version !== cursor.version) return working(cursor, "connect", 3000);
-    // Nothing reaches an earlier protected server now. Only the owner who made it can remove it; for anyone
-    // else it stays, unused, until they open the app.
+    // Nothing reaches an earlier server now; removing it at once stops it writing to the old database.
     for (const old of ids.retiring ?? []) await zo("zo.function.delete", { function_id: old }).catch(() => undefined);
-    return { state: "ready", host: ids.host, version: cursor.version };
+    return working({ ids, version: cursor.version }, "move");
   } catch (error) {
     const { code, message } = failure(error);
     return {
