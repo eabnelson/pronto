@@ -1586,6 +1586,12 @@ describe("what an agent reads of a widget", () => {
   });
   const names = (id: string) => ({ usr_sam: "Sam Okafor", usr_jo: "Jo Lindqvist" })[id] ?? id;
 
+  test("an untitled poll is named by the question its Post asks", () => {
+    const row = { ...poll({ title: "" }, []), post_text: "Where should lunch be on Friday?\nVote by noon." };
+    expect(summaryOf(row, names, "agt_scout")).toContain('poll "Where should lunch be on Friday?"');
+    expect(summaryOf(poll({ title: "" }, []), names, "agt_scout")).toContain('poll "Poll"');
+  });
+
   test("a poll shows its results unless it hides them until you vote", () => {
     expect(poll({}, []).definition).toMatchObject({ results: "always" });
     const hidden = summaryOf(

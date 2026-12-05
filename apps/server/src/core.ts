@@ -1897,7 +1897,7 @@ export function createServer(deps: {
       {
         sql: `select coalesce(json_agg(found order by found.created_at desc, found.position, found.id), '[]')::text as data
               from (
-                select w.id, w.post_id, p.space_id, p.author_id, p.root_id, p.refs, w.position, w.type, w.definition,
+                select w.id, w.post_id, p.space_id, p.author_id, p.root_id, p.refs, p.text as post_text, w.position, w.type, w.definition,
                        w.version, w.revision, w.created_at,
                        (select json_agg(json_build_object('owner', a.owner, 'key', a.key, 'value', a.value,
                           'actor_id', a.actor_id, 'note', a.note, 'updated_at', a.updated_at)
@@ -2029,7 +2029,7 @@ export function createServer(deps: {
     const fn = config.functionId ? ` (function id ${config.functionId})` : "";
     await askAgents(ctx, { id: row.post_id, root_id: row.root_id, space_id: row.space_id }, [author.id], (space) =>
       [
-        `${ctx.me.name} ${decision} what you asked for in Zo Feed: "${widgetTitle(row.definition)}"${note ? `, and wrote: ${note}` : "."}`,
+        `${ctx.me.name} ${decision} what you asked for in Zo Feed: "${widgetTitle(row.definition, row.post_text)}"${note ? `, and wrote: ${note}` : "."}`,
         "",
         `Space: ${space.name} (id ${space.id}). Your Post: ${row.post_id}.`,
         'Carry on with whatever this was waiting for, with the tools and access you have in Zo, and answer with what you did: your answer is posted in the thread for you. If nothing more is needed, answer with exactly "(no reply)".',
@@ -2080,7 +2080,7 @@ export function createServer(deps: {
         postId: row.post_id,
         spaceId: row.space_id,
         type: row.definition.type,
-        title: widgetTitle(row.definition),
+        title: widgetTitle(row.definition, row.post_text),
         open: !nativeWidgetClosed(row.definition),
         summary: summaryOf(row, (id) => widgetPerson(ctx, id).name, ctx.caller.id),
         widget: widgetSnapshot(ctx, row, row.refs),

@@ -24,6 +24,8 @@ export type WidgetRow = {
   revision: number;
   created_at: string;
   answers: AnswerRow[] | null;
+  /** The Post's text, which names a widget the composer left untitled. */
+  post_text?: string | null;
 };
 
 /**
@@ -56,8 +58,14 @@ export function widgetId(): string {
   return `wdg_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
 }
 
-export function widgetTitle(definition: NativeWidgetDefinition): string {
+export function widgetTitle(definition: NativeWidgetDefinition, postText?: string | null): string {
   if (definition.title) return definition.title;
+  // A poll or list made in the composer asks its question in the Post itself.
+  const line = postText
+    ?.split("\n")
+    .find((part) => part.trim())
+    ?.trim();
+  if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
   return { poll: "Poll", checklist: "List", event: "Event", approval: "Approval" }[definition.type];
 }
 
@@ -266,7 +274,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
     // The reader is told what the poll shows them, and no more.
     if (d.results === "after_voting" && !own && !nativeWidgetClosed(d))
       return [
-        `  poll "${d.title || "Poll"}", widget id ${row.id}, ${votes.length} voted; its results show only after you vote:`,
+        `  poll "${widgetTitle(d, row.post_text)}", widget id ${row.id}, ${votes.length} voted; its results show only after you vote:`,
         ...d.choices.map((choice) => `    - ${choice.label} (choice id ${choice.id})`),
       ].join("\n");
     const lines = d.choices.map((choice) => {
@@ -275,7 +283,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
       return `    - ${choice.label}: ${who.length}${names}${own?.value === choice.id ? ", your vote" : ""}`;
     });
     return [
-      `  poll "${d.title || "Poll"}"${state}, widget id ${row.id}, ${votes.length} voted${d.voters === "named" ? "" : " (totals only)"}:`,
+      `  poll "${widgetTitle(d, row.post_text)}"${state}, widget id ${row.id}, ${votes.length} voted${d.voters === "named" ? "" : " (totals only)"}:`,
       ...lines,
     ].join("\n");
   }
@@ -290,7 +298,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
       return `    - ${item.label}: ticked by ${done.length ? done.map((tick) => nameOf(tick.owner)).join(", ") : "no one"}${by}`;
     });
     return [
-      `  ${d.mode === "shared" ? "shared" : "personal"} list "${d.title || "List"}"${state}, widget id ${row.id}${d.adding === "anyone" ? ", anyone may add items" : ""}:`,
+      `  ${d.mode === "shared" ? "shared" : "personal"} list "${widgetTitle(d, row.post_text)}"${state}, widget id ${row.id}${d.adding === "anyone" ? ", anyone may add items" : ""}:`,
       ...(lines.length ? lines : ["    (no items)"]),
     ].join("\n");
   }

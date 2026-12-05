@@ -2,7 +2,7 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { WIDGET_CONTROL_STYLE, WIDGET_RSVP_CHOICES } from "@zo-feed/live";
 import type { NativeMutation, NativeWidgetSnapshot } from "@zo-feed/contracts";
-import { nativeWidgetClosed, nativeTimeOffset, nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
+import { nativeWidgetClosed, nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
 import { NativeDefinitionEditor, nativeProblem } from "./native-widget-editor";
 import type { NativeWidgetDefinition } from "@zo-feed/contracts";
 import { useNativeWidgetCoordinator } from "./native-widget-coordinator";
@@ -403,16 +403,6 @@ export function NativeWidget({
       )}
       {d.type === "event" && (
         <>
-          {d.endsAt && (
-            <p>
-              Until{" "}
-              {new Intl.DateTimeFormat(undefined, {
-                dateStyle: "medium",
-                timeStyle: "short",
-                timeZone: d.timeZone,
-              }).format(new Date(d.endsAt))}
-            </p>
-          )}
           {d.location && <p>{d.location}</p>}
           {d.description && <p className={all ? undefined : s.nativeDescription}>{d.description}</p>}
           {d.link && (
@@ -559,13 +549,7 @@ export function NativeWidget({
               <div>
                 <strong>{d.title}</strong>
                 <time dateTime={d.startsAt}>
-                  {new Intl.DateTimeFormat(undefined, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                    timeZone: d.timeZone,
-                  }).format(eventDate)}
-                  {" · "}
-                  {d.timeZone} · {nativeTimeOffset(d.startsAt, d.timeZone)}
+                  {eventWhen(eventDate, d.endsAt ? new Date(d.endsAt) : null, d.timeZone)}
                 </time>
               </div>
             </div>
@@ -595,4 +579,20 @@ export function NativeWidget({
       </section>
     </>
   );
+}
+
+/** When an event runs, briefly: "Fri, Dec 11, 6:00 – 7:00 PM EST", with the year only when it isn't this one. */
+function eventWhen(start: Date, end: Date | null, timeZone: string): string {
+  const year = (date: Date) => new Intl.DateTimeFormat("en", { year: "numeric", timeZone }).format(date);
+  const format = new Intl.DateTimeFormat(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(year(start) === year(new Date()) ? {} : { year: "numeric" }),
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+    timeZoneName: "short",
+  });
+  return end && end > start ? format.formatRange(start, end) : format.format(start);
 }
