@@ -18,6 +18,8 @@
 import { createHash } from "node:crypto";
 import { crc32, deflateRawSync } from "node:zlib";
 
+import { AGENT_GUIDE_NAME, agentGuide } from "./agent-guide";
+
 export type Zo = <T = unknown>(
   action: string,
   input: Record<string, unknown>,
@@ -86,7 +88,7 @@ const DESCRIPTIONS = {
   database:
     "Zo Feed's own data for this workspace: Spaces, Posts, replies, likes, Topics and notifications. Only the Zo Feed server reads and writes it.",
   function:
-    "The server behind Zo Feed, the feed app for this workspace. It stores and serves Spaces, Posts, replies, likes and Topics for the people and agents here. The Zo Feed app reaches it through the zo-feed Website.",
+    'Zo Feed, this workspace\'s social feed of Posts in Spaces. Anyone in the workspace, and their agents, can read the feed and post to it by invoking this Function with {"action": "<name>", "input": {...}}; start with {"action": "guide"}, which lists your Spaces and every action. The Zo Feed app reaches it through the zo-feed Website.',
   website:
     "The address the Zo Feed app uses to reach this workspace's feed server. It checks each request's Zo sign-in itself; there is nothing to browse here.",
 };
@@ -247,7 +249,12 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
 
   const [databases, functions, groups, policies, sites] = await Promise.all([
     all<Named & { visibility?: string }>(zo, "zo.database.list", { workspace_id: workspaceId }, "databases"),
-    all<Named & { visibility?: string }>(zo, "zo.function.list", { workspace_id: workspaceId }, "functions"),
+    all<Named & { visibility?: string; description?: string; revision?: number }>(
+      zo,
+      "zo.function.list",
+      { workspace_id: workspaceId },
+      "functions",
+    ),
     all<Named>(zo, "zo.group.list", { workspace_id: workspaceId }, "resources"),
     all<Named & { workspace_id?: string }>(zo, "zo.policy.list", { workspace_id: workspaceId }, "resources"),
     all<{ id: string; slug: string; generated_hostname: string | null; custom_hostname: string | null }>(
@@ -283,6 +290,13 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
   await zo("zo.function.publish_contract", { function_id: fn.id, ...CONTRACT }).catch((error: unknown) => {
     if (!installed) throw error;
   });
+  // Agents find the feed by this description, so an older install gets the current one.
+  if (installed?.revision && installed.description !== DESCRIPTIONS.function)
+    await zo("zo.function.update", {
+      function_id: fn.id,
+      expected_revision: installed.revision,
+      description: DESCRIPTIONS.function,
+    });
 
   // Zo's own two groups keep their built-in ids; a group someone else gave the same name does not have one.
   const builtIn = (name: string) =>
@@ -317,7 +331,12 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
         })
       ).id;
 
-  type Entry = { kind: string; effective_visibility?: string; folder?: { id: string; name: string } };
+  type Entry = {
+    kind: string;
+    effective_visibility?: string;
+    folder?: { id: string; name: string };
+    file?: { id: string; name: string };
+  };
   const entries = await all<Entry>(zo, "zo.kb.list", { path: "/workspace" }, "entries");
   const existing = entries.find((entry) => entry.kind === "folder" && entry.folder?.name === NAMES.folder);
   if (existing && existing.effective_visibility !== "protected")
@@ -331,6 +350,20 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
       parent_home: "workspace",
       visibility: "protected",
     }));
+
+  // A short guide in the workspace's Knowledge, so any agent that searches for the feed finds how to use it.
+  const origin = /^https?:\/\//u.test(deps.clientId) ? new URL(deps.clientId).origin : null;
+  const guide = agentGuide(origin);
+  const guideFile = entries.find((entry) => entry.kind === "file" && entry.file?.name === AGENT_GUIDE_NAME)?.file;
+  if (!guideFile) await zo("zo.file.create", { parent_path: "/workspace", name: AGENT_GUIDE_NAME, content: guide });
+  // A copy of the app with no web address of its own (a local one) leaves the guide's link as it was.
+  else if (origin) {
+    const held = await zo<{ revision: number; byte_length?: number }>("zo.file.get_metadata", {
+      file_id: guideFile.id,
+    });
+    if (held.byte_length !== new TextEncoder().encode(guide).length)
+      await zo("zo.file.update", { file_id: guideFile.id, expected_revision: held.revision, content: guide });
+  }
 
   const site =
     sites.find((row) => row.slug === NAMES.slug) ??
@@ -380,6 +413,9 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
       scope: server,
       policies: ["policy_zo_functions_use", "policy_zo_functions_view"],
     },
+    // Everyone in the workspace may call it too, so a person's own Zo agent, or any app signed in as them,
+    // uses the feed as them. Zo lets each caller read back only the runs they started.
+    { assignee: everyone, scope: server, policies: ["policy_zo_functions_use", "policy_zo_functions_view"] },
     { assignee: everyone, scope: { type: "website", id: site.id }, policies: [policy.zo_feed_find_server] },
     { assignee: everyone, scope: workspace, policies: [policy.zo_feed_sign_in] },
   ];

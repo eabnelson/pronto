@@ -46,6 +46,7 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
     ] as Row[],
     policies: [{ id: "policy_zo_functions_use", workspace_id: null, display_name: "Use functions" }] as Row[],
     folders: [] as { id: string; name: string; visibility: string }[],
+    files: [] as { id: string; name: string; parent: string; content: string; revision: number }[],
     sites: [] as (Row & { slug: string; generated_hostname: string; custom_hostname: null; revision: number })[],
     routes: [] as { id: string; website_id: string; path: string; revision: number; state: string; target: any }[],
     grants: [] as Grant[],
@@ -88,6 +89,7 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
         const row = {
           id: id("fn"),
           display_name: input.display_name,
+          description: input.description,
           visibility: input.visibility,
           revision: 1,
           active_deployment_id: null,
@@ -177,13 +179,44 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
       case "zo.kb.list":
         return page(
           "entries",
-          state.folders.map((folder) => ({
-            kind: "folder",
-            effective_visibility: folder.visibility,
-            folder: { id: folder.id, name: folder.name },
-          })),
+          [
+            ...state.folders.map((folder) => ({
+              kind: "folder",
+              effective_visibility: folder.visibility,
+              folder: { id: folder.id, name: folder.name },
+            })),
+            ...state.files.map((file) => ({ kind: "file", file: { id: file.id, name: file.name } })),
+          ],
           query,
         );
+      case "zo.file.create": {
+        const file = {
+          id: id("file"),
+          name: String(input.name),
+          parent: String(input.parent_path),
+          content: String(input.content),
+          revision: 1,
+        };
+        state.files.push(file);
+        return { id: file.id };
+      }
+      case "zo.file.get_metadata": {
+        const file = state.files.find((row) => row.id === input.file_id)!;
+        return { revision: file.revision, byte_length: new TextEncoder().encode(file.content).length };
+      }
+      case "zo.file.update": {
+        const file = state.files.find((row) => row.id === input.file_id)!;
+        if (input.expected_revision !== file.revision) throw refuse(409, "conflict");
+        file.content = String(input.content);
+        file.revision += 1;
+        return { id: file.id };
+      }
+      case "zo.function.update": {
+        const row = fn();
+        if (input.expected_revision !== row.revision) throw refuse(409, "conflict");
+        Object.assign(row, { description: input.description, revision: row.revision + 1 });
+        return row;
+      }
       case "zo.folder.create": {
         const folder = { id: id("folder"), name: String(input.name), visibility: String(input.visibility) };
         state.folders.push(folder);
@@ -442,7 +475,14 @@ describe("setting up a workspace", () => {
     ]);
     expect(policiesAt(state.grants, "res_members", state.sites[0]!.id)).toEqual([custom.zo_feed_find_server]);
     expect(policiesAt(state.grants, "res_members", WORKSPACE)).toEqual([custom.zo_feed_sign_in]);
-    expect(state.grants).toHaveLength(7);
+    expect(policiesAt(state.grants, "res_members", state.functions[0]!.id)).toEqual([
+      "policy_zo_functions_use",
+      "policy_zo_functions_view",
+    ]);
+    expect(state.grants).toHaveLength(8);
+    expect(state.files.map((file) => [file.parent, file.name])).toEqual([
+      ["/workspace", "Zo Feed guide for agents.md"],
+    ]);
   });
 
   test("setting up again changes nothing", async () => {
@@ -473,7 +513,7 @@ describe("setting up a workspace", () => {
     expect(zo.state.folders).toHaveLength(1);
     expect(zo.state.groups).toHaveLength(3);
     expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(5);
-    expect(zo.state.grants).toHaveLength(7);
+    expect(zo.state.grants).toHaveLength(8);
   });
 
   test("a grant that lost a policy gets only that policy back", async () => {
@@ -482,8 +522,8 @@ describe("setting up a workspace", () => {
     const grant = zo.state.grants.find((row) => row.policy_ids.includes("policy_zo_database_migrate"))!;
     grant.policy_ids = ["policy_zo_database_execute"];
     await run(zo.deps());
-    expect(zo.state.grants).toHaveLength(8);
-    expect(zo.state.grants[7]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
+    expect(zo.state.grants).toHaveLength(9);
+    expect(zo.state.grants[8]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
   });
 
   test("another app's first owner sign-in teaches the server to take both apps", async () => {
@@ -499,7 +539,7 @@ describe("setting up a workspace", () => {
     expect(zo.state.routes).toHaveLength(1);
     expect(zo.state.routes[0]!.target.deployment_id).toBe(zo.state.functions[0]!.active_deployment_id);
     expect(zo.state.databases).toHaveLength(1);
-    expect(zo.state.grants).toHaveLength(7);
+    expect(zo.state.grants).toHaveLength(8);
 
     // The first app still works, and asking from it again does not build anything.
     zo.state.made.length = 0;

@@ -175,6 +175,14 @@ describe("the feed", () => {
     await call(alex, "cloud.post.delete", { postId: made.id });
   });
 
+  test("a person's own Zo agent acts as them", async () => {
+    const made = await post({ kind: "agent", id: "agt_jo_own" }, "Posted from my agent");
+    const read = await call<CloudPost>(alex, "cloud.post.read", { postId: made.id });
+    expect(read.author.id).toBe("usr_jo");
+    expect(read.via?.label).toBe("Jo Lindqvist's Zo agent");
+    await call(jo, "cloud.post.delete", { postId: made.id });
+  });
+
   test("someone outside the workspace is refused", async () => {
     expect((await refusal(call({ kind: "person", id: "usr_stranger" }, "cloud.bootstrap"))).code).toBe("not_found");
   });

@@ -47,7 +47,14 @@ export const SAMPLE_WORKSPACE: DirectoryState = {
       defaultAgentId: null,
     },
     { id: "usr_sam", name: "Sam Okafor", email: "sam@example.test", picture: null, owner: false, defaultAgentId: null },
-    { id: "usr_jo", name: "Jo Lindqvist", email: "jo@example.test", picture: null, owner: false, defaultAgentId: null },
+    {
+      id: "usr_jo",
+      name: "Jo Lindqvist",
+      email: "jo@example.test",
+      picture: null,
+      owner: false,
+      defaultAgentId: "agt_jo_own",
+    },
   ],
   agents: [
     { id: "agt_scout", name: "Scout", description: "Finds things out and reports back.", model: null },

@@ -431,8 +431,13 @@ export function createServer(deps: {
     tags: Vocabulary;
   };
 
-  async function context(caller: Caller): Promise<Context> {
+  async function context(given: Caller): Promise<Context> {
     const dir = await directory.load();
+    // A person's default agent acts with that person's own Zo permissions, so in the feed it acts as them.
+    const behind = given.kind === "agent" ? dir.people.find((p) => p.defaultAgentId === given.id) : undefined;
+    const caller: Caller = behind
+      ? { kind: "person", id: behind.id, via: { kind: "zo", label: `${behind.name}'s Zo agent` } }
+      : given;
     const person = caller.kind === "person" ? dir.people.find((p) => p.id === caller.id) : undefined;
     const agent = caller.kind === "agent" ? dir.agents.find((a) => a.id === caller.id) : undefined;
     if (!person && !agent)
