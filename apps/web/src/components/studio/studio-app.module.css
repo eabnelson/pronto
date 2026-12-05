@@ -1475,8 +1475,9 @@
   min-height: 32px;
   padding: 4px;
 }
+/* Every sidebar item sits the same distance apart; the group only holds them together. */
 .navGroup {
-  margin-top: 26px;
+  display: contents;
 }
 /* Unread count rides the corner of the Activity bell, in the rail and the open sidebar alike. */
 .navIcon {
@@ -2622,9 +2623,6 @@
   .sidebar .navButton svg {
     width: 18px;
     height: 18px;
-  }
-  .sidebar .navGroup {
-    margin-top: 16px;
   }
   .sidebarBottom {
     width: 100%;

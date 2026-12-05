@@ -2518,11 +2518,6 @@ export function StudioApp({
                             icon: "heart",
                             onSelect: () => navigate("liked"),
                           },
-                          {
-                            label: "Connections",
-                            icon: "link",
-                            onSelect: () => navigate("connections"),
-                          },
                         ]}
                       />
                       {view === "home" ? (

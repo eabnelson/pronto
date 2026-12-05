@@ -1,9 +1,7 @@
 "use client";
-import { ProntoLogo } from "../../pronto/pronto-logo";
 import { Icon } from "../icons";
 import { Menu, type MenuItem } from "./menu";
 import type { ThemePreference } from "../theme";
-import { testFlightUrl } from "@/src/shared/testflight";
 import s from "../studio-app.module.css";
 export function SettingsMenu({
   theme,
@@ -57,16 +55,6 @@ export function SettingsMenu({
           ...item,
           separator: index === 0,
         })),
-        ...(mobile
-          ? [
-              {
-                label: "Get the app",
-                leading: <ProntoLogo size={24} />,
-                separator: true,
-                onSelect: () => window.open(testFlightUrl, "_blank", "noopener,noreferrer"),
-              },
-            ]
-          : []),
       ]}
     >
       <Icon name="menu" size={24} />
