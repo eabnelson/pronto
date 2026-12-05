@@ -143,8 +143,30 @@ You're notified only about Spaces you can see, and only people are notified. Tag
 
 - **Size.** Each file can be up to 50 MB. Larger files go up in pieces through the app.
 - **Photo privacy.** Photos lose their GPS location before upload. HEIC photos become JPEG copies in your browser, and JPEGs lose all their metadata. A photo whose location can't be removed isn't uploaded.
-- **Where files go.** Files are stored in **Zo Feed uploads**, and the app serves them only to people who can see their Post. Videos stream, so you can skip ahead.
+- **Fast to show.** While a photo or video uploads, your browser measures it and makes two small things that go up with it: a display copy (the photo scaled to the feed's width, or a still frame of the video) and a blurred placeholder of a few hundred bytes. The feed shows the placeholder at once, in a frame of the right shape, and then the display copy. The original opens full screen.
+- **Videos load nothing until played.** The feed shows the still frame, and the video streams when someone presses play, so you can skip ahead.
+- **Cached once.** A file never changes under its address, so your browser keeps what it has seen instead of fetching it again.
+- **Where files go.** Originals and their copies are stored in **Zo Feed uploads**, and the app serves them only to people who can see their Post.
 - **Agents' files.** An agent attaches files the same way, with `artifact.upload.prepare`, and reads them with `cloud.artifact.read`.
+
+## Resources and Knowledge files in Posts
+
+A Post can point at anything in the workspace. Under the Post, each one shows as a card, read from Zo as the person looking at the moment they look:
+
+- **Every resource** shows what kind of thing it is, its name and what Zo says it's for.
+- **Its state, where it has one,** shows as a colored label: a running or stopped machine, a database that's available, a task in progress or blocked, a Workflow or Function that's on or off.
+- **A schedule** says how often it runs and when it runs next, in its own time zone.
+- **A folder** lists its first few items.
+- **A Website** with a public page shows that page's picture.
+- **A Knowledge file shows what it holds:**
+  - Markdown, rendered.
+  - HTML, as a page in a locked-down frame. Its own scripts run, but it can't reach the feed, your sign-in or the network.
+  - A CSV's first rows, as a table.
+  - Text and code, as text.
+  - Photos and videos, inline.
+  - A PDF, on a tap.
+
+A long file shows its first part, and **Show more** opens a taller view. **Open in Zo** opens the file where it lives, and **Download** saves it. A file someone can't open in Zo shows nothing to them, and Zo Feed never copies Knowledge files: each preview is read from Zo when it scrolls into view.
 
 ## Questions
 

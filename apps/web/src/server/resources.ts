@@ -313,6 +313,7 @@ export function sampleResources(query: string): CloudResolvedReference[] {
       { id: "res_weekly_digest", label: "Weekly digest", resourceType: "workflow", href: null },
       { id: "kb_fil_brand", label: "Brand guide.pdf", resourceType: "file", href: "https://files.example.test/brand" },
       { id: "kb_folder_launch", label: "Launch assets", resourceType: "folder", href: null },
+      { id: "kb_fil_notes", label: "Launch notes.md", resourceType: "file", href: null },
       { id: "tsk_launch_copy", label: "#12 Write the launch copy", resourceType: "task", href: null },
       { id: "res_monday_report", label: "Monday report", resourceType: "schedule", href: null },
       { id: "res_mail", label: "Team mailbox", resourceType: "connection", href: null },
@@ -348,8 +349,75 @@ const isResourceType = (type: string): type is ZoResourceType => Object.hasOwn(R
  * Zo's own no: the person may not read it, or it is gone. `unknown` is a Zo
  * that did not answer, which says nothing about what they may read.
  */
+type Status = { label: string; tone: "good" | "busy" | "warn" | "off" };
 type Seen =
-  { state: "seen"; description?: string; detail?: string; href?: string } | { state: "hidden" } | { state: "unknown" };
+  | {
+      state: "seen";
+      description?: string;
+      detail?: string;
+      href?: string;
+      status?: Status;
+      items?: string[];
+      mimeType?: string;
+      size?: number;
+    }
+  | { state: "hidden" }
+  | { state: "unknown" };
+
+/** A state as Zo says it, as a label and a tone: running is good, starting is busy, failed is a warning. */
+function statusOf(value: unknown): Status | undefined {
+  const label = spoken(value);
+  if (!label) return undefined;
+  const state = text(value).toLowerCase();
+  const tone =
+    /^(running|ready|active|available|done|completed|complete|succeeded|healthy|published|on|enabled)$/u.test(state)
+      ? "good"
+      : /(ing$|^pending$|^queued$|^in_progress$|^in progress$|^open$|^todo$)/u.test(state)
+        ? "busy"
+        : /(fail|error|blocked|degraded|broken|expired|revoked)/u.test(state)
+          ? "warn"
+          : "off";
+  return { label, tone };
+}
+
+/** When something next happens, in its own time zone, as people say it. */
+function nextTime(at: unknown, timeZone: unknown): string {
+  const when = typeof at === "string" ? new Date(at) : null;
+  if (!when || Number.isNaN(when.getTime())) return "";
+  try {
+    return `Next ${when.toLocaleString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: typeof timeZone === "string" && timeZone ? timeZone : "UTC",
+      timeZoneName: "short",
+    })}`;
+  } catch {
+    return "";
+  }
+}
+
+/** A simple repeat rule in words, such as FREQ=WEEKLY;BYDAY=MO. Anything fancier is left unsaid. */
+function repeatOf(rule: unknown): string {
+  const parts = new Map(
+    text(rule)
+      .split(";")
+      .map((part) => part.split("=") as [string, string]),
+  );
+  const every = Number(parts.get("INTERVAL") ?? "1");
+  const unit = { MINUTELY: "minute", HOURLY: "hour", DAILY: "day", WEEKLY: "week", MONTHLY: "month", YEARLY: "year" }[
+    parts.get("FREQ") ?? ""
+  ];
+  if (!unit) return "";
+  const days = (parts.get("BYDAY") ?? "")
+    .split(",")
+    .map((day) => ({ MO: "Mon", TU: "Tue", WE: "Wed", TH: "Thu", FR: "Fri", SA: "Sat", SU: "Sun" })[day])
+    .filter(Boolean);
+  const base = every > 1 ? `Every ${every} ${unit}s` : `Every ${unit}`;
+  return days.length && unit === "week" ? `${base} on ${days.join(", ")}` : base;
+}
 
 const text = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "");
 /** A state as Zo stores it, such as `in_progress`, said as words. */
@@ -376,31 +444,32 @@ function seenFrom(type: ZoResourceType, result: unknown): Seen {
   let facts: string[] = [];
   let description = text(zo.description);
   let href: string | undefined;
+  let status: Status | undefined;
+  let items: string[] | undefined;
+  let mimeType: string | undefined;
+  let fileSize: number | undefined;
   if (type === "website") {
     const host = text(zo.custom_hostname) || text(zo.generated_hostname);
     if (host) href = `https://${host}/`;
     facts = [zo.access === "public" ? "Open to anyone with the link" : zo.access ? "Sign-in required" : ""];
   } else if (type === "database") {
     const postgres = record(zo.postgres).major_version;
+    status = statusOf(zo.state);
     facts = [
-      spoken(zo.state),
       typeof postgres === "number" ? `Postgres ${postgres}` : spoken(zo.engine),
       size(record(zo.storage).used_bytes),
     ];
   } else if (type === "machine") {
     const shape = record(zo.properties);
+    status = statusOf(zo.state);
     facts = [
-      spoken(zo.state),
       typeof shape.vcpus === "number" ? `${shape.vcpus} vCPU` : "",
       typeof shape.memory_mib === "number" ? `${Math.round((shape.memory_mib / 1024) * 10) / 10} GB memory` : "",
     ];
   } else if (type === "task") {
     const assignee = text(record(zo.assignee).display_name);
-    facts = [
-      spoken(zo.status),
-      zo.is_blocked === true ? "Blocked" : "",
-      assignee ? `Assigned to ${assignee}` : "Unassigned",
-    ];
+    status = zo.is_blocked === true ? { label: "Blocked", tone: "warn" } : statusOf(zo.status);
+    facts = [assignee ? `Assigned to ${assignee}` : "Unassigned"];
     description = text(zo.body);
   } else if (type === "file") {
     const version = record(zo.current_version);
@@ -409,8 +478,19 @@ function seenFrom(type: ZoResourceType, result: unknown): Seen {
         .split("/")
         .pop() ?? "";
     facts = [kind && kind.length <= 10 ? kind.toUpperCase() : "", size(zo.byte_length ?? version.byte_length)];
+    mimeType = text(zo.media_type ?? version.media_type) || undefined;
+    const bytes = zo.byte_length ?? version.byte_length;
+    if (typeof bytes === "number") fileSize = bytes;
   } else if (type === "folder") {
     const entries = Array.isArray(zo.entries) ? zo.entries.length : null;
+    if (Array.isArray(zo.entries))
+      items = zo.entries
+        .map((entry) => {
+          const one = record(entry);
+          return text(record(one.folder).name || record(one.file).name || one.name);
+        })
+        .filter(Boolean)
+        .slice(0, 5);
     const more = typeof zo.next_cursor === "string";
     facts = [
       entries === null
@@ -419,8 +499,11 @@ function seenFrom(type: ZoResourceType, result: unknown): Seen {
           ? "Empty"
           : `${entries}${more ? "+" : ""} ${entries === 1 ? "item" : "items"}`,
     ];
+  } else if (type === "schedule") {
+    status = zo.lifecycle === "active" ? undefined : statusOf(zo.lifecycle);
+    facts = [repeatOf(zo.rrule), zo.lifecycle === "active" ? nextTime(zo.next_due_at, zo.timezone) : ""];
   } else {
-    facts = [spoken(zo.state ?? zo.status), zo.enabled === false ? "Off" : ""];
+    status = zo.enabled === false ? { label: "Off", tone: "off" } : statusOf(zo.state ?? zo.status ?? zo.lifecycle);
   }
   const detail = facts.filter(Boolean).join(" · ");
   return {
@@ -428,6 +511,10 @@ function seenFrom(type: ZoResourceType, result: unknown): Seen {
     ...(description ? { description: description.slice(0, 300) } : {}),
     ...(detail ? { detail: detail.slice(0, 120) } : {}),
     ...(href ? { href } : {}),
+    ...(status ? { status } : {}),
+    ...(items?.length ? { items } : {}),
+    ...(mimeType ? { mimeType } : {}),
+    ...(fileSize !== undefined ? { size: fileSize } : {}),
   };
 }
 
@@ -494,17 +581,37 @@ const SAMPLE_SEEN: Record<string, Seen> = {
     description: "The public page for the spring launch, with the countdown and the sign-up form.",
     detail: "Open to anyone with the link",
   },
-  res_orders: { state: "seen", description: "Every order since January.", detail: "Available · Postgres 18 · 31.3 MB" },
-  res_build_box: { state: "seen", description: "Builds and tests the site.", detail: "Stopped · 2 vCPU · 4 GB memory" },
+  res_orders: {
+    state: "seen",
+    description: "Every order since January.",
+    detail: "Postgres 18 · 31.3 MB",
+    status: { label: "Available", tone: "good" },
+  },
+  res_build_box: {
+    state: "seen",
+    description: "Builds and tests the site.",
+    detail: "2 vCPU · 4 GB memory",
+    status: { label: "Stopped", tone: "off" },
+  },
   res_weekly_digest: { state: "seen", description: "Sends the week's numbers every Monday." },
-  kb_fil_brand: { state: "seen", detail: "PDF · 2.4 MB" },
-  kb_folder_launch: { state: "seen", detail: "12 items" },
+  kb_fil_brand: { state: "seen", detail: "PDF · 2.4 MB", mimeType: "application/pdf", size: 2_516_582 },
+  kb_fil_notes: { state: "seen", detail: "MD · 1 KB", mimeType: "text/markdown", size: 812 },
+  kb_folder_launch: {
+    state: "seen",
+    detail: "12 items",
+    items: ["Hero photo.jpg", "Countdown.html", "Press kit", "Launch notes.md", "Logo.svg"],
+  },
   tsk_launch_copy: {
     state: "seen",
     description: "Headline, three short paragraphs and the sign-up line. Keep it under 120 words.",
-    detail: "In progress · Assigned to Sam Okafor",
+    detail: "Assigned to Sam Okafor",
+    status: { label: "In progress", tone: "busy" },
   },
-  res_monday_report: { state: "seen", description: "Runs the weekly digest at 9:00 on Mondays." },
+  res_monday_report: {
+    state: "seen",
+    description: "Runs the weekly digest at 9:00 on Mondays.",
+    detail: "Every week on Mon · Next Mon, Dec 8, 9:00 AM PST",
+  },
   res_mail: { state: "seen", detail: "Ready" },
 };
 
@@ -570,12 +677,15 @@ export async function seeResources(
     );
   for (const { item, among } of found) {
     const answer = answers.get(`${item.resourceType}:${item.id}`) ?? { state: "unknown" };
-    delete item.description;
-    delete item.detail;
+    for (const key of ["description", "detail", "status", "items", "mimeType", "size"]) delete item[key];
     if (answer.state === "seen") {
       if (answer.description) item.description = answer.description;
       if (answer.detail) item.detail = answer.detail;
       if (answer.href) item.href = answer.href;
+      if (answer.status) item.status = answer.status;
+      if (answer.items) item.items = answer.items;
+      if (answer.mimeType) item.mimeType = answer.mimeType;
+      if (answer.size !== undefined) item.size = answer.size;
       continue;
     }
     item.href = null;

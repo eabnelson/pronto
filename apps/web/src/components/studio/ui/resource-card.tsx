@@ -6,6 +6,7 @@ import { Icon } from "../icons";
 import { useStudioClient } from "../studio-client";
 import s from "../studio-app.module.css";
 import { zoResourceKind } from "./zo-resources";
+import { KnowledgePreview } from "./knowledge-preview";
 
 const hostOf = (href: string | null | undefined) => {
   try {
@@ -18,8 +19,9 @@ const hostOf = (href: string | null | undefined) => {
 /**
  * A Zo resource a Post points at, shown under the Post the way a link is:
  * what kind of thing it is, its name, what Zo says it is for, and a line
- * about it as it is now. A Website with a public page also shows that page's
- * picture. Opens the resource where it lives.
+ * about it as it is now, with its state where it has one. A Website with a
+ * public page shows that page's picture, a folder its first few items, and a
+ * Knowledge file what it holds. Opens the resource where it lives.
  */
 function ResourceCard({
   resource,
@@ -94,14 +96,29 @@ function ResourceCard({
           <small className={s.linkPreviewSource}>
             <Icon name={kind.icon} size={12} />
             <span>{kind.label}</span>
+            {resource.status && (
+              <span className={s.resourceStatus} data-tone={resource.status.tone}>
+                {resource.status.label}
+              </span>
+            )}
           </small>
           <strong>{resource.label}</strong>
           {description && <p>{description}</p>}
+          {resource.items?.length ? (
+            <ul className={s.resourceItems}>
+              {resource.items.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          ) : null}
           <span className={s.linkPreviewAction}>
             {[resource.detail, host ?? (resource.detail ? null : "In Zo")].filter(Boolean).join(" · ")}
           </span>
         </div>
       </button>
+      {resource.resourceType === "file" && (
+        <KnowledgePreview fileId={resource.id} name={resource.label} mimeType={resource.mimeType} />
+      )}
     </div>
   );
 }

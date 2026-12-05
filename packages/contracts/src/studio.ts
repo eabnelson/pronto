@@ -1476,6 +1476,12 @@ export interface CloudResolvedReference extends Omit<CloudReference, "kind"> {
   available: boolean;
   /** On a Zo resource: a line about it as it is now, such as a task's status or a file's size. */
   detail?: string;
+  /** On a Zo resource: its state in a word or two, and how it reads, such as a running machine. */
+  status?: { label: string; tone: "good" | "busy" | "warn" | "off" } | null;
+  /** On a Zo folder: the names of its first few items. */
+  items?: string[];
+  /** On a Knowledge file: its size in bytes. Its type is `mimeType`. */
+  size?: number | null;
   /** Badge details so a result looks like the thing it points at. */
   avatarUrl?: string | null;
   emoji?: string | null;

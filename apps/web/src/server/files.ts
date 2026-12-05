@@ -12,7 +12,7 @@ export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
  * an address is fetched only when it is one of these hosts.
  */
 const STORE_HOSTS = new Set(["storage.googleapis.com"]);
-function storeAddress(value: unknown): string | null {
+export function storeAddress(value: unknown): string | null {
   if (typeof value !== "string") return null;
   try {
     const url = new URL(value);
