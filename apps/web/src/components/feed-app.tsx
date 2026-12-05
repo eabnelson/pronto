@@ -101,6 +101,9 @@ export function FeedApp() {
         setStage({ kind: "ready", ...(await bootstrap(chosen.id)) });
       } catch (error) {
         if ((error as { code?: string }).code === "signed_out") return setStage({ kind: "signed-out" });
+        // The server this sign-in remembers may be gone or moved: look for it again once, which
+        // offers to set Zo Feed up when the workspace no longer has it.
+        if (!look) return void start(true);
         throw error;
       }
     } catch (error) {
