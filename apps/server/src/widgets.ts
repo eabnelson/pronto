@@ -383,7 +383,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
         ? d.choices.map((choice) => ({ id: choice.id, label: choice.label }))
         : d.slots.map((slot) => ({
             id: slot.id,
-            label: `${timeInWords(slot.startsAt, slot.endsAt, d.timeZone)} (${slot.startsAt})`,
+            label: `${timeInWords(slot.startsAt, slot.endsAt, d.timeZone)} (UTC ${slot.startsAt})`,
           }));
     const kind = d.type === "poll" ? "poll (several choices each)" : "find a time";
     if (d.type === "poll" && d.results === "after_voting" && mine.size === 0 && !nativeWidgetClosed(d))
@@ -398,7 +398,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
       return `    - ${option.label}, choice id ${option.id}: ${who.length}${names}${mine.has(option.id) ? ", you picked it" : ""}${chosen}`;
     });
     return [
-      `  ${kind} "${widgetTitle(d, row.post_text)}"${state}, widget id ${row.id}, ${voters.size} answered${d.voters === "named" ? "" : " (totals only)"}:`,
+      `  ${kind} "${widgetTitle(d, row.post_text)}"${state}, widget id ${row.id}, ${voters.size} answered${d.voters === "named" ? "" : " (totals only)"}${d.type === "schedule" ? `; times are in ${d.timeZone}, so quote them as written rather than converting` : ""}:`,
       ...lines,
     ].join("\n");
   }
@@ -467,7 +467,7 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
       return who.map((reply) => nameOf(reply.owner)).join(", ") || "no one";
     };
     return [
-      `  event "${d.title}"${d.canceled ? " (canceled)" : state}, widget id ${row.id}, starts ${d.startsAt} (${d.timeZone})${d.location ? ` at ${d.location}` : ""}:`,
+      `  event "${d.title}"${d.canceled ? " (canceled)" : state}, widget id ${row.id}, ${timeInWords(d.startsAt, d.endsAt, d.timeZone)} (UTC ${d.startsAt}; quote the time as written)${d.location ? ` at ${d.location}` : ""}:`,
       `    going: ${group("going")}`,
       `    maybe: ${group("maybe")}`,
       `    not going: ${group("not_going")}`,
