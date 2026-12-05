@@ -227,7 +227,8 @@ function sourceFor(deps: SetupDeps, ids: Ids, workspaceId: string, clientIds: st
     .digest("hex")
     .slice(0, 12);
   const version = `${deps.template.version}+${mark}`;
-  const source = `const __ZO_FEED_INSTALL__ = ${JSON.stringify({ ...config, version })};\n${deps.template.source}`;
+  const template = deps.template.digest.slice(0, 16);
+  const source = `const __ZO_FEED_INSTALL__ = ${JSON.stringify({ ...config, version, template })};\n${deps.template.source}`;
   return { version, source };
 }
 

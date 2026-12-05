@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import type { CloudPost } from "@zo-feed/contracts";
 import { answer, type Caller, type FeedState, type Server } from "../src/index";
 import { outcomeFrom } from "../src/agents";
+import { summaryOf, type AnswerRow, type WidgetRow } from "../src/widgets";
+import { nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
 import {
   createLocalServer,
   localAgents,
@@ -1194,7 +1196,7 @@ describe("notifications", () => {
       {
         kind: "post.mention",
         title: "Alex Rivera tagged you in Home",
-        body: "Can @Sam Okafor look at the budget? cc @Alex Rivera",
+        body: "Can Sam Okafor look at the budget? cc Alex Rivera",
         read: false,
       },
     ]);
@@ -1323,7 +1325,7 @@ describe("notifications", () => {
       ["space.added", "Sam Okafor added you to Lab"],
     ]);
     expect((await told(s, sam)).map((n) => [n.kind, n.title, n.body])).toEqual([
-      ["post.reply", "Scout replied to your post", "Done. @Jo Lindqvist has the file."],
+      ["post.reply", "Scout replied to your post", "Done. Jo Lindqvist has the file."],
     ]);
   });
 });
@@ -1549,5 +1551,67 @@ describe("widgets in Posts", () => {
         )
       ).message,
     ).toContain("only its own widgets");
+  });
+});
+
+describe("what an agent reads of a widget", () => {
+  const vote = (owner: string, value: string): AnswerRow => ({
+    owner,
+    key: "vote",
+    value,
+    actor_id: owner,
+    note: "",
+    updated_at: "2026-01-01T00:00:00Z",
+  });
+  const poll = (definition: Record<string, unknown>, answers: AnswerRow[]): WidgetRow => ({
+    id: "wdg_poll",
+    post_id: "pst_1",
+    space_id: "home",
+    author_id: "usr_alex",
+    position: 0,
+    type: "poll",
+    definition: nativeWidgetDefinitionSchema.parse({
+      type: "poll",
+      title: "Lunch",
+      choices: [
+        { id: "pho", label: "Pho" },
+        { id: "tacos", label: "Tacos" },
+      ],
+      ...definition,
+    }),
+    version: 1,
+    revision: 0,
+    created_at: "2026-01-01T00:00:00Z",
+    answers,
+  });
+  const names = (id: string) => ({ usr_sam: "Sam Okafor", usr_jo: "Jo Lindqvist" })[id] ?? id;
+
+  test("a poll shows its results unless it hides them until you vote", () => {
+    expect(poll({}, []).definition).toMatchObject({ results: "always" });
+    const hidden = summaryOf(
+      poll({ results: "after_voting", voters: "named" }, [vote("usr_sam", "pho")]),
+      names,
+      "agt_scout",
+    );
+    expect(hidden).toContain("results show only after you vote");
+    expect(hidden).not.toContain("Sam Okafor");
+    const voted = summaryOf(
+      poll({ results: "after_voting", voters: "named" }, [vote("usr_sam", "pho"), vote("agt_scout", "tacos")]),
+      names,
+      "agt_scout",
+    );
+    expect(voted).toContain("- Pho: 1 (Sam Okafor)");
+    expect(voted).toContain("- Tacos: 1 (agt_scout), your vote");
+  });
+
+  test("a totals-only poll names no one", () => {
+    const totals = summaryOf(
+      poll({ voters: "totals" }, [vote("usr_sam", "pho"), vote("usr_jo", "pho")]),
+      names,
+      "agt_scout",
+    );
+    expect(totals).toContain("- Pho: 2");
+    expect(totals).toContain("totals only");
+    expect(totals).not.toContain("Sam Okafor");
   });
 });

@@ -256,17 +256,28 @@ export function refusal(
 }
 
 /** A widget as an agent reads it: what it asks and every answer, by name, in plain words. */
-export function summaryOf(row: WidgetRow, nameOf: (id: string) => string): string {
+export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, readerId: string): string {
   const d = row.definition;
   const answers = row.answers ?? [];
   const state = nativeWidgetClosed(d) ? " (closed)" : "";
   if (d.type === "poll") {
     const votes = answers.filter((answer) => answer.key === "vote");
+    const own = votes.find((vote) => vote.owner === readerId);
+    // The reader is told what the poll shows them, and no more.
+    if (d.results === "after_voting" && !own && !nativeWidgetClosed(d))
+      return [
+        `  poll "${d.title || "Poll"}", widget id ${row.id}, ${votes.length} voted; its results show only after you vote:`,
+        ...d.choices.map((choice) => `    - ${choice.label} (choice id ${choice.id})`),
+      ].join("\n");
     const lines = d.choices.map((choice) => {
       const who = votes.filter((vote) => vote.value === choice.id).map((vote) => nameOf(vote.owner));
-      return `    - ${choice.label}: ${who.length}${who.length ? ` (${who.join(", ")})` : ""}`;
+      const names = d.voters === "named" && who.length ? ` (${who.join(", ")})` : "";
+      return `    - ${choice.label}: ${who.length}${names}${own?.value === choice.id ? ", your vote" : ""}`;
     });
-    return [`  poll "${d.title || "Poll"}"${state}, widget id ${row.id}, ${votes.length} voted:`, ...lines].join("\n");
+    return [
+      `  poll "${d.title || "Poll"}"${state}, widget id ${row.id}, ${votes.length} voted${d.voters === "named" ? "" : " (totals only)"}:`,
+      ...lines,
+    ].join("\n");
   }
   if (d.type === "checklist") {
     const ticks = answers.filter((answer) => answer.key.startsWith("check:"));
@@ -285,11 +296,12 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string): strin
   }
   if (d.type === "event") {
     const replies = answers.filter((answer) => answer.key === "rsvp");
-    const group = (value: string) =>
-      replies
-        .filter((reply) => reply.value === value)
-        .map((reply) => nameOf(reply.owner))
-        .join(", ") || "no one";
+    const group = (value: string) => {
+      const who = replies.filter((reply) => reply.value === value);
+      if (d.guestList !== "named")
+        return `${who.length}${who.some((reply) => reply.owner === readerId) ? ", you among them" : ""}`;
+      return who.map((reply) => nameOf(reply.owner)).join(", ") || "no one";
+    };
     return [
       `  event "${d.title}"${d.canceled ? " (canceled)" : state}, widget id ${row.id}, starts ${d.startsAt} (${d.timeZone})${d.location ? ` at ${d.location}` : ""}:`,
       `    going: ${group("going")}`,

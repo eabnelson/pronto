@@ -51,3 +51,20 @@ export async function setupStep(session: Session, workspaceId: string, given: un
   if (progress.state === "ready") return { state: "ready", host: progress.host };
   return progress;
 }
+
+/**
+ * Whether this person could update the workspace's server to the one this app
+ * carries: it answers, it was made from another template, and they own the
+ * workspace. Anything that does not answer says no; nothing is offered then.
+ */
+export async function updateReady(session: Session, workspaceId: string, host: string): Promise<boolean> {
+  const found = await health(host, workspaceId);
+  if (!found?.serves || found.template === SERVER_DIGEST.slice(0, 16)) return false;
+  const workspace = await zoInvoke<{ caller?: { workspace_membership?: string } }>(
+    session.accessToken,
+    workspaceId,
+    "zo.workspace.get",
+    { workspace_id: workspaceId },
+  ).catch(() => null);
+  return workspace?.caller?.workspace_membership === "owner";
+}

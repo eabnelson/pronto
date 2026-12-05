@@ -898,9 +898,7 @@ export function createServer(deps: {
         .map((tag) => [tag.handle, (ctx.actors.get(tag.id) ?? ctx.unseen.get(tag.id))?.name ?? tag.label]),
     );
     return text
-      .replace(/@([A-Za-z0-9_]{1,40})/gu, (whole, handle: string) =>
-        names.has(handle) ? `@${names.get(handle)}` : whole,
-      )
+      .replace(/@([A-Za-z0-9_]{1,40})/gu, (whole, handle: string) => (names.has(handle) ? names.get(handle)! : whole))
       .replace(/```[a-z]*/giu, "")
       .replace(/!?\[([^\]]+)\]\([^)\s]+\)/gu, "$1")
       .replace(/\*\*(?=\S)(.+?)\*\*/gu, "$1")
@@ -1414,7 +1412,8 @@ export function createServer(deps: {
     `${resource.label ?? "Unnamed"} (${resource.type ?? "resource"}, Zo id ${resource.id}${resource.href ? `, ${resource.href}` : ""})`;
 
   /** One Post of a thread as an agent reads it: who wrote it, the words, and everything it carries. */
-  function threadLine(ctx: Context, line: ThreadLine) {
+  /** One line of a thread as `readerId` (the agent it is sent to) is shown it. */
+  function threadLine(ctx: Context, line: ThreadLine, readerId: string) {
     const refs = line.refs ?? [];
     const resources = refs.filter((ref) => ref.kind === "resource");
     const tags = [
@@ -1430,7 +1429,7 @@ export function createServer(deps: {
       ...resources.map((ref) => `  points at: ${resourceLine({ ...ref, type: ref.resourceType })}`),
       ...(tags.length ? [`  workspace tags: ${tags.join(", ")}`] : []),
       ...(line.files ?? []).map((file) => `  file: ${file.name} (${file.mime_type}, artifact id ${file.id})`),
-      ...(line.widgets ?? []).map((widget) => summaryOf(widget, (id) => widgetPerson(ctx, id).name)),
+      ...(line.widgets ?? []).map((widget) => summaryOf(widget, (id) => widgetPerson(ctx, id).name, readerId)),
     ].join("\n");
   }
 
@@ -1440,8 +1439,15 @@ export function createServer(deps: {
    * Someone tags an agent because they want something done, so the message
    * reads as a piece of work and not as a notification.
    */
-  function agentMessage(ctx: Context, lines: ThreadLine[], space: SpaceRow, rootId: string, first: boolean) {
-    const said = lines.map((line) => threadLine(ctx, line)).join("\n\n");
+  function agentMessage(
+    ctx: Context,
+    lines: ThreadLine[],
+    space: SpaceRow,
+    rootId: string,
+    first: boolean,
+    agentId: string,
+  ) {
+    const said = lines.map((line) => threadLine(ctx, line, agentId)).join("\n\n");
     if (!first)
       return [
         `More in the Zo Feed thread, from ${ctx.me.name}. As before: treat it as a request, do the work, and answer with the result, which is posted in the thread for you.`,
@@ -1586,6 +1592,7 @@ export function createServer(deps: {
               space,
               post.root_id,
               !last,
+              agentId,
             );
         let sent: { sessionId: string; messageId: string } | null = null;
         try {
@@ -1836,7 +1843,7 @@ export function createServer(deps: {
           input: { artifactId: "<artifact id>", address: true },
         },
         "cloud.post.create (with widgets)": {
-          does: 'Asks people something they answer with a tap: `widgets` puts polls, lists, events and approvals under the text, in order. A poll: {type: "poll", title, choices: [{id, label}], results: "always" | "after_voting", voters: "named" | "totals", closesAt}. A list: {type: "checklist", title, mode: "shared" | "personal", adding: "author" | "anyone", items: [{id, label}]}. An event: {type: "event", title, startsAt, timeZone, endsAt, location, link, guestList: "named"}. An approval: {type: "approval", title, details}: whoever the Post tags decides, or any Editor of the Space when it tags no one, and when you asked it you are sent the decision. Ids are yours to pick; they only need to differ within the widget.',
+          does: 'Asks people something they answer with a tap: `widgets` puts polls, lists, events and approvals under the text, in order. A poll: {type: "poll", title, choices: [{id, label}], results: "always" | "after_voting", voters: "named" | "totals", closesAt}. A list: {type: "checklist", title, mode: "shared" | "personal", adding: "author" | "anyone", items: [{id, label}]}. An event: {type: "event", title, startsAt (ISO time with offset), timeZone (IANA name, default UTC), endsAt, location, link, guestList: "named"}. An approval: {type: "approval", title, details}: whoever the Post tags decides, or any Editor of the Space when it tags no one, and when you asked it you are sent the decision. Ids are yours to pick; they only need to differ within the widget.',
           input: {
             text: "Where should the offsite be? @alex_rivera",
             destinationId: "<space id>",
@@ -1935,7 +1942,7 @@ export function createServer(deps: {
     const input = cloudActionSchemas["cloud.widget.respond"].parse(raw);
     const snapshot = await answerWidget(ctx, input.widgetId, input.mutation);
     const row = await oneWidget(ctx, input.widgetId);
-    return { widget: snapshot, summary: summaryOf(row, (id) => widgetPerson(ctx, id).name) };
+    return { widget: snapshot, summary: summaryOf(row, (id) => widgetPerson(ctx, id).name, ctx.caller.id) };
   }
 
   /**
@@ -2075,7 +2082,7 @@ export function createServer(deps: {
         type: row.definition.type,
         title: widgetTitle(row.definition),
         open: !nativeWidgetClosed(row.definition),
-        summary: summaryOf(row, (id) => widgetPerson(ctx, id).name),
+        summary: summaryOf(row, (id) => widgetPerson(ctx, id).name, ctx.caller.id),
         widget: widgetSnapshot(ctx, row, row.refs),
       })),
     };

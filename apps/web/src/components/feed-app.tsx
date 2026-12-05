@@ -12,7 +12,7 @@ type Stage =
   | { kind: "signed-out" }
   | { kind: "no-workspace"; person: string; workspaces: Workspace[] }
   | { kind: "setup"; workspace: Workspace; step: SetupStep; problem?: string }
-  | { kind: "ready"; initial: CloudFeedState; digest: string | undefined }
+  | { kind: "ready"; workspace: Workspace; initial: CloudFeedState; digest: string | undefined }
   | { kind: "failed"; message: string };
 
 /** The pieces of a setup, in order, as the setup screen names them. */
@@ -98,7 +98,7 @@ export function FeedApp() {
       if (!chosen)
         return setStage({ kind: "no-workspace", person: session.person.name, workspaces: session.workspaces });
       try {
-        setStage({ kind: "ready", ...(await bootstrap(chosen.id)) });
+        setStage({ kind: "ready", workspace: chosen, ...(await bootstrap(chosen.id)) });
       } catch (error) {
         if ((error as { code?: string }).code === "signed_out") return setStage({ kind: "signed-out" });
         // The server this sign-in remembers may be gone or moved: look for it again once, which
@@ -171,6 +171,21 @@ export function FeedApp() {
     [start],
   );
 
+  // An owner whose workspace runs an older server than this app carries is offered the update.
+  const [update, setUpdate] = useState<Workspace | null>(null);
+  const readyWorkspace = stage.kind === "ready" ? stage.workspace : null;
+  useEffect(() => {
+    if (!readyWorkspace) return;
+    let live = true;
+    fetch(`/api/setup?workspace=${encodeURIComponent(readyWorkspace.id)}`, { cache: "no-store" })
+      .then((response) => response.json() as Promise<{ update?: boolean }>)
+      .then((answer) => live && answer.update === true && setUpdate(readyWorkspace))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [readyWorkspace]);
+
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const signin = params.get("signin");
@@ -184,11 +199,30 @@ export function FeedApp() {
 
   if (stage.kind === "ready")
     return (
-      <StudioApp
-        initial={stage.initial}
-        initialDigest={stage.digest}
-        initialInput={{ mode: "latest", postFilter: "all" }}
-      />
+      <>
+        <StudioApp
+          initial={stage.initial}
+          initialDigest={stage.digest}
+          initialInput={{ mode: "latest", postFilter: "all" }}
+        />
+        {update && (
+          <div className={s.update} role="status">
+            <span>An update to Zo Feed is ready for {update.name}. It keeps everything in it.</span>
+            <button
+              className={s.updateButton}
+              onClick={() => {
+                setUpdate(null);
+                void setUp({ ...update, installed: true });
+              }}
+            >
+              Update
+            </button>
+            <button className={s.updateClose} aria-label="Not now" onClick={() => setUpdate(null)}>
+              ×
+            </button>
+          </div>
+        )}
+      </>
     );
 
   return (

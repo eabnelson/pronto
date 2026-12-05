@@ -341,6 +341,7 @@ describe("the archive", () => {
         ownersGroupId: "res_owners",
         clientIds: [APP],
         version: `${SERVER_VERSION}+test`,
+        template: SERVER_DIGEST.slice(0, 16),
       };
       expect(SERVER_DIGEST).toMatch(/^[0-9a-f]{64}$/u);
       const path = join(dir, "main.mjs");
@@ -351,7 +352,13 @@ describe("the archive", () => {
       };
       expect(typeof server.invoke).toBe("function");
       const mine = await server.default(new Request(`https://feed.example.test/health?workspace=${WORKSPACE}`), {});
-      expect(await mine.json()).toEqual({ service: "zo-feed", version: config.version, serves: true, clients: [APP] });
+      expect(await mine.json()).toEqual({
+        service: "zo-feed",
+        version: config.version,
+        template: config.template,
+        serves: true,
+        clients: [APP],
+      });
       const other = await server.default(new Request("https://feed.example.test/health?workspace=wsp_other"), {});
       expect(((await other.json()) as { serves: boolean }).serves).toBe(false);
     } finally {

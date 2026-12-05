@@ -30,7 +30,7 @@ export const nativeWidgetDefinitionSchema = z
           .refine(unique, "Choice IDs must be unique"),
         closesAt: instant.nullable().default(null),
         closed: z.boolean().default(false),
-        results: z.enum(["after_voting", "always"]).default("after_voting"),
+        results: z.enum(["after_voting", "always"]).default("always"),
         // Absence preserves the privacy of polls created before named voting.
         voters: z.enum(["totals", "named"]).optional(),
       })
@@ -66,7 +66,9 @@ export const nativeWidgetDefinitionSchema = z
             } catch {
               return false;
             }
-          }, "Choose a valid time zone"),
+          }, "Choose a valid time zone")
+          // An agent may leave it out: the start's own offset fixes the moment, and UTC names it.
+          .default("UTC"),
         endsAt: instant.nullable().default(null),
         location: z.string().max(500).default(""),
         link: z

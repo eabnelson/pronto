@@ -33,6 +33,8 @@ declare const __ZO_FEED_CONFIG__: {
   /** The sign-in clients whose ID tokens this server accepts. */
   clientIds: string[];
   version: string;
+  /** The app's server template this was made from, so an app with a newer one can offer an update. */
+  template?: string;
 };
 const CONFIG = __ZO_FEED_CONFIG__;
 const ISSUER = "https://auth.zo.computer";
@@ -164,6 +166,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
         serves: new URL(request.url).searchParams.get("workspace") === CONFIG.workspaceId,
         // The sign-in clients this server takes tokens from. An app that is not among them asks an owner to add it.
         clients: CONFIG.clientIds,
+        template: CONFIG.template ?? null,
       });
     if (request.method !== "POST" || !path.endsWith("/actions"))
       return reply(404, { ok: false, message: "Not found." });

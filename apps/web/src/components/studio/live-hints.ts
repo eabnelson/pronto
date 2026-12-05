@@ -150,6 +150,20 @@ function hold() {
   };
 }
 
+/**
+ * Hears every hint, outside React, while the returned stop is not called. It
+ * holds the stream like a screen does.
+ */
+export function listenForHints(listener: (hint: LiveHint) => void): () => void {
+  if (typeof EventSource === "undefined") return () => {};
+  hintListeners.add(listener);
+  const release = hold();
+  return () => {
+    hintListeners.delete(listener);
+    release();
+  };
+}
+
 const subscribeStatus = (listener: () => void) => {
   statusListeners.add(listener);
   return () => void statusListeners.delete(listener);

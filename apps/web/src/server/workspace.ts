@@ -13,7 +13,7 @@ const WEBSITE_SLUG = "zo-feed";
 
 type ZoWebsite = { slug: string; generated_hostname: string | null; custom_hostname: string | null };
 
-export type ServerHealth = { version: string; serves: boolean; clients?: string[] };
+export type ServerHealth = { version: string; serves: boolean; clients?: string[]; template?: string | null };
 
 /** A workspace server's own answer at an address, or null when no Zo Feed server answers there. */
 export async function health(host: string, workspaceId: string): Promise<ServerHealth | null> {
@@ -27,11 +27,13 @@ export async function health(host: string, workspaceId: string): Promise<ServerH
       version?: unknown;
       serves?: unknown;
       clients?: unknown;
+      template?: unknown;
     };
     if (!response.ok || body.service !== "zo-feed") return null;
     return {
       version: typeof body.version === "string" ? body.version : "",
       serves: body.serves === true,
+      template: typeof body.template === "string" ? body.template : null,
       ...(Array.isArray(body.clients)
         ? { clients: body.clients.filter((id): id is string => typeof id === "string") }
         : {}),

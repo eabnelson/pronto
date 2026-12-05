@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { freshSession, writeSession } from "@/src/server/session";
-import { setupStep } from "@/src/server/setup";
+import { setupStep, updateReady } from "@/src/server/setup";
 import { LOCAL } from "@/src/server/workspace";
 
 export const dynamic = "force-dynamic";
@@ -35,4 +35,14 @@ export async function POST(request: Request) {
       ),
     });
   return NextResponse.json(answer.state === "ready" ? { state: "ready" } : answer);
+}
+
+/** `?workspace=`: whether the signed-in owner can update that workspace's server to this app's newer one. */
+export async function GET(request: Request) {
+  if (LOCAL) return NextResponse.json({ update: false });
+  const session = await freshSession();
+  const id = new URL(request.url).searchParams.get("workspace");
+  const workspace = session?.workspaces.find((candidate) => candidate.id === id);
+  if (!session || !workspace?.host) return NextResponse.json({ update: false });
+  return NextResponse.json({ update: await updateReady(session, workspace.id, workspace.host) });
 }

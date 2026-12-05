@@ -345,7 +345,9 @@ export function NativeWidget({
               <span>
                 Waiting for{" "}
                 {approvers.length
-                  ? approvers.map((person) => person.name).join(approvers.length === 2 ? " or " : ", ")
+                  ? approvers
+                      .map((person) => (person.principalId === current.viewerPrincipalId ? "you" : person.name))
+                      .join(approvers.length === 2 ? " or " : ", ")
                   : "an Editor of this Space"}
               </span>
             )}
