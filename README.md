@@ -67,11 +67,11 @@ Sign in as an owner of the workspace. When the workspace has no Zo Feed server, 
 
 Setup runs in the app's own server, as the owner who signed in, and makes only what is missing:
 
-- a protected database and a protected Function (the workspace server), with the Function's contract (`{ action, input }` in, `{ ok, result }` out);
+- a protected database and a workspace Function (the workspace server), with the Function's contract (`{ action, input }` in, `{ ok, result }` out);
 - a protected Knowledge folder, "Zo Feed uploads", for the files of Posts;
 - a group, "Zo Feed participants", that may use and view the Function: the server adds an agent to it when the agent is given a place in a Space;
 - a public Website with the slug `zo-feed` and one route at `/` to the Function, which is how the app reaches the server;
-- five narrow policies and the grants that use them. The server may execute and migrate its database, read its own runs, view the workspace's members, agents and groups, read its tags, send to its agents, make and change the groups behind Spaces, and put files in its folder. Workspace members may find the Website, and may list what Zo already lets them see, which a member with no workspace role needs to sign in at all (Zo's approval page lists the service accounts a person may act as, and keeps Allow off when that list is refused).
+- six narrow policies and the grants that use them. The server may execute and migrate its database, read its own runs, view the workspace's members, agents and groups, read its tags, send to its agents, make and change the groups behind Spaces, and put files in its folder. Workspace members may find the Website, and may list what Zo already lets them see, which a member with no workspace role needs to sign in at all (Zo's approval page lists the service accounts a person may act as, and keeps Allow off when that list is refused). Members may also call the server, and nobody but an owner may change it.
 
 Then it sends the server the app carries, with the workspace's ids put in front, builds it, starts it, points the Website at it and waits for it to answer. The server makes its own tables the first time it starts.
 
@@ -79,7 +79,7 @@ Setup remembers nothing, so it is safe to run twice. Each step looks at what the
 
 A server takes sign-ins only from the apps it was told about. When an owner signs in to another copy of the app (the hosted one after a local one, say), the app offers **Update Zo Feed in _workspace_**: the same steps, which add this app to the ones the server takes and keep everything in it. Someone who is not an owner is told to ask one.
 
-When the app carries a newer server than a workspace runs, its owners see an update icon in the sidebar, which runs the same steps and keeps everything in it.
+When an owner opens the app and it carries a newer server than the workspace runs, it runs the same steps in the background with nothing shown, and keeps everything in the workspace. A `SETUP_REVISION` in `setup-core.ts` makes setup-only changes count as newer too. If the update can't finish, the owner gets an update icon in the sidebar. The server is a workspace Function, so any owner can update it and share it. A policy keeps everyone else from changing it.
 
 `GET /health` on the Website answers with the server's version and the sign-in clients it takes. It names no workspace: add `?workspace=<id>` and `serves` says whether this is that workspace's server.
 

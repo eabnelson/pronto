@@ -36,7 +36,7 @@ Zo Feed has no schedules, reminders or notification rules of its own. When somet
 
 Zo doesn't version workspaces. Zo Feed depends on the version 1 actions listed above, and it has been tested against Zo as it behaves in December 2026. It expects every person using it to already be a member of the workspace. Zo Feed never invites anyone.
 
-**Updates.** The hosted app carries the workspace server inside it. When the app carries a newer server than the one a workspace runs, the workspace's owners see an update icon in the sidebar. Clicking it installs the new server in about five minutes and keeps all data. Changes to the app alone need no update in the workspace.
+**Updates.** The hosted app carries the workspace server inside it. When an owner opens the app and it carries a newer server than the one the workspace runs, it updates the workspace in the background, with nothing to click, while the feed stays open. An update takes about five minutes and keeps all data, and any owner's visit does it. Changes to the app alone need no update in the workspace. If an update can't finish, the owner sees an update icon in the sidebar to try again.
 
 ## What it creates and what it reads
 
@@ -47,19 +47,20 @@ Setup runs once, as the owner who clicks **Set up Zo Feed**. It makes only what 
 | Created in the workspace                                                      | What it is for                                                                                                                                |
 | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | Database **Zo Feed** (protected)                                              | Spaces, Posts, likes, Topics, widgets and their answers, notifications, and which Zo resources Posts point at                                 |
-| Function **Zo Feed server** (protected)                                       | The workspace server. The app calls it, and so can every member of the workspace and their agents                                             |
+| Function **Zo Feed server** | The workspace server. The app calls it, and so can every member of the workspace and their agents. It belongs to the workspace, so any owner keeps it up to date and shares it, and only owners can change it |
 | Website `zo-feed`, one public route at `/`                                    | How the app reaches the Function. Each request carries the person's Zo ID token, and the server checks it                                     |
 | Knowledge folder **Zo Feed uploads** (protected)                              | The photos, videos and files in Posts                                                                                                         |
 | Group **Zo Feed participants**                                                | Agents with a place in any Space. Members of this group can call the Function                                                                 |
 | File **Zo Feed guide for agents.md** (in Knowledge, visible to the workspace) | A short guide, so any agent that searches the workspace for the feed finds how to use it                                                      |
-| Five policies and their grants                                                | The server's own narrow rights. Members get three: calling the Function, finding the Website, and signing in when they have no workspace role |
+| Six policies and their grants | The server's own narrow rights. Members get three: calling the Function, finding the Website, and signing in when they have no workspace role. One more keeps everyone but owners from changing the server |
 
-The five policies are:
+The six policies are:
 
 - `zo_feed_space_groups` lets the server make and change Space groups.
 - `zo_feed_uploads_create` and `zo_feed_uploads_keep` let it write, read and remove files in the uploads folder.
 - `zo_feed_sign_in` lets a member list what Zo already lets them see, which Zo's sign-in page needs.
 - `zo_feed_find_server` lets any member find the Website.
+- `zo_feed_server_locked` keeps everyone but owners from changing the server's code or settings.
 
 The server also gets Zo's built-in rights to:
 
@@ -92,7 +93,7 @@ The server also gets Zo's built-in rights to:
 - **In Zo itself:** Space membership (groups), people, agents, tags and resources.
 - **In the hosted app:** nothing. It's a client that signs you in and passes each action to your workspace's server.
 
-Removing Zo Feed from a workspace means deleting what setup created: the Function, Website, database, uploads folder, guide file, participants group, the Space groups and the five policies.
+Removing Zo Feed from a workspace means deleting what setup created: the Function, Website, database, uploads folder, guide file, participants group, the Space groups and the six policies.
 
 ## Space permissions
 
@@ -134,7 +135,7 @@ You're notified only about Spaces you can see, and only people are notified. Tag
 
 ### Things to know
 
-- **Workspace owners can open everything in Zo,** including the Zo Feed database and uploads folder.
+- **The database and uploads folder are protected.** Only the owner who set Zo Feed up can open them in Zo, which keeps everyone else, including other owners, out of the feed's raw data. Updates don't need them, so any owner can update. If that owner leaves the workspace, Zo pauses both until their membership is back, so a workspace expecting that should set Zo Feed up again from a remaining owner.
 - **A tagged agent's session is part of Zo.** Whoever can read that agent's sessions in Zo can read the thread it was sent.
 - **Pointed-at resources.** The server keeps the name, kind and address of a resource as the poster gave them. Someone who calls the server's route directly, without the app, can read those details for a resource Zo hides from them, but never the resource itself.
 - **Calls stay private.** Zo lets each caller read back only the Function runs it started, so one person's or agent's calls aren't readable by another.

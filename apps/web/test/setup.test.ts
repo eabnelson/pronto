@@ -211,6 +211,11 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
         file.revision += 1;
         return { id: file.id };
       }
+      case "zo.function.delete": {
+        state.functions = state.functions.filter((row) => row.id !== input.function_id);
+        state.made.push(action);
+        return {};
+      }
       case "zo.function.update": {
         const row = fn();
         if (input.expected_revision !== row.revision) throw refuse(409, "conflict");
@@ -411,7 +416,8 @@ describe("setting up a workspace", () => {
     expect(state.databases).toHaveLength(1);
     expect(state.databases[0]!.visibility).toBe("protected");
     expect(state.functions).toHaveLength(1);
-    expect(state.functions[0]!.visibility).toBe("protected");
+    // Any owner keeps the server up to date and shares it, so it is the workspace's, not one person's.
+    expect(state.functions[0]!.visibility).toBe("workspace");
     expect(state.folders).toEqual([{ id: expect.any(String), name: "Zo Feed uploads", visibility: "protected" }]);
     expect(state.sites.map((site) => site.slug)).toEqual(["zo-feed"]);
     expect(state.groups.map((group) => group.display_name)).toEqual([
@@ -445,11 +451,17 @@ describe("setting up a workspace", () => {
     );
     expect(Object.keys(custom).sort()).toEqual([
       "zo_feed_find_server",
+      "zo_feed_server_locked",
       "zo_feed_sign_in",
       "zo_feed_space_groups",
       "zo_feed_uploads_create",
       "zo_feed_uploads_keep",
     ]);
+    // Only owners change the server.
+    const locked = state.policies.find((row) => row.id === custom.zo_feed_server_locked)!;
+    expect(String(locked.cedar_text)).toContain(
+      'forbid(principal in ?principal, action in [Zo::Action::"zo.function.update@v1"',
+    );
     expect(policiesAt(state.grants, fn, state.databases[0]!.id)).toEqual([
       "policy_zo_database_execute",
       "policy_zo_database_migrate",
@@ -475,11 +487,10 @@ describe("setting up a workspace", () => {
     ]);
     expect(policiesAt(state.grants, "res_members", state.sites[0]!.id)).toEqual([custom.zo_feed_find_server]);
     expect(policiesAt(state.grants, "res_members", WORKSPACE)).toEqual([custom.zo_feed_sign_in]);
-    expect(policiesAt(state.grants, "res_members", state.functions[0]!.id)).toEqual([
-      "policy_zo_functions_use",
-      "policy_zo_functions_view",
-    ]);
-    expect(state.grants).toHaveLength(8);
+    expect(policiesAt(state.grants, "res_members", state.functions[0]!.id)).toEqual(
+      ["policy_zo_functions_use", "policy_zo_functions_view", custom.zo_feed_server_locked].sort(),
+    );
+    expect(state.grants).toHaveLength(9);
     expect(state.files.map((file) => [file.parent, file.name])).toEqual([
       ["/workspace", "Zo Feed guide for agents.md"],
     ]);
@@ -512,8 +523,8 @@ describe("setting up a workspace", () => {
     expect(zo.state.functions).toHaveLength(1);
     expect(zo.state.folders).toHaveLength(1);
     expect(zo.state.groups).toHaveLength(3);
-    expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(5);
-    expect(zo.state.grants).toHaveLength(8);
+    expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(6);
+    expect(zo.state.grants).toHaveLength(9);
   });
 
   test("a grant that lost a policy gets only that policy back", async () => {
@@ -522,8 +533,8 @@ describe("setting up a workspace", () => {
     const grant = zo.state.grants.find((row) => row.policy_ids.includes("policy_zo_database_migrate"))!;
     grant.policy_ids = ["policy_zo_database_execute"];
     await run(zo.deps());
-    expect(zo.state.grants).toHaveLength(9);
-    expect(zo.state.grants[8]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
+    expect(zo.state.grants).toHaveLength(10);
+    expect(zo.state.grants[9]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
   });
 
   test("another app's first owner sign-in teaches the server to take both apps", async () => {
@@ -539,7 +550,7 @@ describe("setting up a workspace", () => {
     expect(zo.state.routes).toHaveLength(1);
     expect(zo.state.routes[0]!.target.deployment_id).toBe(zo.state.functions[0]!.active_deployment_id);
     expect(zo.state.databases).toHaveLength(1);
-    expect(zo.state.grants).toHaveLength(8);
+    expect(zo.state.grants).toHaveLength(9);
 
     // The first app still works, and asking from it again does not build anything.
     zo.state.made.length = 0;
@@ -555,6 +566,25 @@ describe("setting up a workspace", () => {
     expect(zo.serving()!.version).not.toBe(before);
     expect(zo.state.databases).toHaveLength(1);
     expect(zo.state.functions[0]!.deployments).toHaveLength(2);
+  });
+
+  test("a server an earlier setup made protected moves to a workspace Function, and the old one goes", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const old = zo.state.functions[0]!;
+    old.visibility = "protected";
+    const { progress } = await run(zo.deps());
+    expect(progress.state).toBe("ready");
+    expect(zo.state.functions.map((row) => row.visibility)).toEqual(["workspace"]);
+    const moved = zo.state.functions[0]!;
+    expect(moved.id).not.toBe(old.id);
+    expect(zo.state.routes[0]!.target.function_id).toBe(moved.id);
+    expect(zo.state.routes[0]!.target.deployment_id).toBe(moved.active_deployment_id);
+    expect(zo.state.made).toContain("zo.function.delete");
+    expect(policiesAt(zo.state.grants, moved.id, zo.state.databases[0]!.id)).toEqual([
+      "policy_zo_database_execute",
+      "policy_zo_database_migrate",
+    ]);
   });
 
   test("someone who is not an owner makes nothing", async () => {

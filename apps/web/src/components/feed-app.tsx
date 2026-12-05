@@ -59,6 +59,58 @@ const SIGN_IN_PROBLEMS: Record<string, string> = {
 
 const remembered = () => kept.read(CHOICE);
 
+/** One update at a time per workspace across this browser's tabs; a stale claim is taken over. */
+const updatingKey = (workspaceId: string) => `zo-feed:updating:${workspaceId}`;
+const UPDATE_CLAIM_MS = 15 * 60_000;
+
+/**
+ * Brings a workspace's server up to the one this app carries, the same steps
+ * as setup, with nothing shown. Answers how it ended; "busy" means another
+ * tab is already doing it.
+ */
+async function updateQuietly(workspaceId: string, wanted: () => boolean): Promise<"ready" | "failed" | "busy"> {
+  const claim = updatingKey(workspaceId);
+  const held = Number(kept.read(claim) ?? 0);
+  if (Date.now() - held < UPDATE_CLAIM_MS) return "busy";
+  kept.write(claim, String(Date.now()));
+  const key = setupKey(workspaceId);
+  let cursor = kept.read(key);
+  let misses = 0;
+  try {
+    while (wanted()) {
+      let answer: SetupAnswer;
+      try {
+        const response = await fetch("/api/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-studio-four-content": "1" },
+          body: JSON.stringify({ workspaceId, cursor }),
+        });
+        answer = (await response.json()) as SetupAnswer;
+        misses = 0;
+      } catch {
+        if (++misses < 6) {
+          await new Promise((resolve) => setTimeout(resolve, 5000));
+          continue;
+        }
+        return "failed";
+      }
+      if (answer.state === "working") {
+        cursor = answer.cursor;
+        kept.write(key, cursor);
+        kept.write(claim, String(Date.now()));
+        await new Promise((resolve) => setTimeout(resolve, answer.waitMs));
+        continue;
+      }
+      kept.write(key, answer.state === "failed" ? answer.cursor : null);
+      return answer.state === "ready" ? "ready" : "failed";
+    }
+    // The page closed part way: the next owner visit carries on from the kept cursor.
+    return "failed";
+  } finally {
+    kept.write(claim, null);
+  }
+}
+
 async function bootstrap(workspaceId: string) {
   const response = await fetch("/api/studio/actions", {
     method: "POST",
@@ -171,7 +223,8 @@ export function FeedApp() {
     [start],
   );
 
-  // An owner whose workspace runs an older server than this app carries is offered the update.
+  // An owner whose workspace runs an older server than this app carries updates it without being asked,
+  // in the background, while the feed stays open. Only if that fails is the update offered by hand.
   const [update, setUpdate] = useState<Workspace | null>(null);
   const readyWorkspace = stage.kind === "ready" ? stage.workspace : null;
   useEffect(() => {
@@ -181,7 +234,11 @@ export function FeedApp() {
     let live = true;
     fetch(`/api/setup?workspace=${encodeURIComponent(readyWorkspace.id)}`, { cache: "no-store" })
       .then((response) => response.json() as Promise<{ update?: boolean }>)
-      .then((answer) => live && setUpdate(answer.update === true ? readyWorkspace : null))
+      .then(async (answer) => {
+        if (!live || answer.update !== true) return;
+        const done = await updateQuietly(readyWorkspace.id, () => live && mounted.current);
+        if (live && done === "failed") setUpdate(readyWorkspace);
+      })
       .catch(() => undefined);
     return () => {
       live = false;

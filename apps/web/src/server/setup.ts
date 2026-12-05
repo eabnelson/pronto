@@ -1,7 +1,7 @@
 import "server-only";
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "./server-template.generated";
 import { seal, unseal, type Session } from "./session";
-import { advanceSetup, type SetupCursor, type SetupStep } from "./setup-core";
+import { advanceSetup, installMark, type SetupCursor, type SetupStep } from "./setup-core";
 import { health } from "./workspace";
 import { CLIENT_ID, zoInvoke } from "./zo";
 
@@ -59,7 +59,7 @@ export async function setupStep(session: Session, workspaceId: string, given: un
  */
 export async function updateReady(session: Session, workspaceId: string, host: string): Promise<boolean> {
   const found = await health(host, workspaceId);
-  if (!found?.serves || found.template === SERVER_DIGEST.slice(0, 16)) return false;
+  if (!found?.serves || found.template === installMark(SERVER_DIGEST)) return false;
   const workspace = await zoInvoke<{ caller?: { workspace_membership?: string } }>(
     session.accessToken,
     workspaceId,

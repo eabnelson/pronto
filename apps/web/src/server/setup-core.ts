@@ -45,6 +45,8 @@ export type SetupDeps = {
 type Ids = {
   databaseId: string;
   functionId: string;
+  /** Earlier protected servers, removed once the Website points at the new one. */
+  retiring?: string[];
   websiteId: string;
   host: string;
   ownersGroupId: string;
@@ -154,7 +156,34 @@ const POLICIES = {
   ),
   // Any member's app can find the server's address.
   zo_feed_find_server: permit("zo_feed_find_server", ["zo.website.get", "zo.website.list"]),
+  // The server is a workspace resource, so any owner can keep it up to date and share it. Owners are
+  // exempt from a forbid; nobody else may change it. (Zo's own "use" already lets each caller read back only
+  // the runs they started.)
+  zo_feed_server_locked: `@id("zo_feed_server_locked") forbid(principal in ?principal, action in [${[
+    "zo.function.update",
+    "zo.function.delete",
+    "zo.function.upload_source",
+    "zo.function.complete_source",
+    "zo.function.build",
+    "zo.function.deploy",
+    "zo.function.activate",
+    "zo.function.publish_contract",
+    "zo.function.get_source",
+    "zo.function.read_source",
+    "zo.function.cancel_run",
+  ]
+    .map(action)
+    .join(", ")}], resource in ?resource);`,
 };
+/**
+ * Changes when setup's own steps do (what it makes and grants), so an owner's
+ * app updates a workspace whose server code is unchanged. Raise it with them.
+ */
+export const SETUP_REVISION = 2;
+/** What a server reports as its template: the server's code and the setup that installed it. */
+export function installMark(serverDigest: string): string {
+  return createHash("sha256").update(`${serverDigest}:${SETUP_REVISION}`).digest("hex").slice(0, 16);
+}
 type PolicyName = keyof typeof POLICIES;
 
 type Ref = { type: string; id: string };
@@ -223,13 +252,15 @@ function sourceFor(deps: SetupDeps, ids: Ids, workspaceId: string, clientIds: st
     agentsGroupId: ids.agentsGroupId,
     clientIds,
   };
+  // The Function is part of it, so a server moved to a new Function is deployed there.
   const mark = createHash("sha256")
-    .update(deps.template.digest)
+    .update(installMark(deps.template.digest))
     .update(JSON.stringify(config))
+    .update(ids.functionId)
     .digest("hex")
     .slice(0, 12);
   const version = `${deps.template.version}+${mark}`;
-  const template = deps.template.digest.slice(0, 16);
+  const template = installMark(deps.template.digest);
   const source = `const __ZO_FEED_INSTALL__ = ${JSON.stringify({ ...config, version, template })};\n${deps.template.source}`;
   return { version, source };
 }
@@ -275,14 +306,19 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
       postgres: { compute: { min_memory_mib: 1024, max_memory_mib: 1024, idle_timeout_seconds: 300 } },
     }));
 
-  const installed = functions.find((row) => row.display_name === NAMES.function && row.visibility === "protected");
+  // A workspace resource, so any owner can update it and share it (a protected one answers only to the
+  // person who made it). One made protected by an earlier setup is replaced, and retired once the Website
+  // points at the new one.
+  const ours = functions.filter((row) => row.display_name === NAMES.function);
+  const installed = ours.find((row) => row.visibility === "workspace");
+  const retiring = ours.filter((row) => row.visibility === "protected").map((row) => row.id);
   const fn =
     installed ??
     (await zo<Named>("zo.function.create", {
       workspace_id: workspaceId,
       display_name: NAMES.function,
       description: DESCRIPTIONS.function,
-      visibility: "protected",
+      visibility: "workspace",
     }));
   // The contract is published once. A Function that was already there is offered it again in case an
   // earlier setup stopped before this; Zo refuses a version it already has, and that refusal is passed
@@ -416,6 +452,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
     // Everyone in the workspace may call it too, so a person's own Zo agent, or any app signed in as them,
     // uses the feed as them. Zo lets each caller read back only the runs they started.
     { assignee: everyone, scope: server, policies: ["policy_zo_functions_use", "policy_zo_functions_view"] },
+    { assignee: everyone, scope: server, policies: [policy.zo_feed_server_locked] },
     { assignee: everyone, scope: { type: "website", id: site.id }, policies: [policy.zo_feed_find_server] },
     { assignee: everyone, scope: workspace, policies: [policy.zo_feed_sign_in] },
   ];
@@ -431,13 +468,23 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
     }
   for (const grant of wanted) {
     const missing = grant.policies.filter((id) => !held.get(key(grant.assignee, grant.scope))?.has(id));
-    if (missing.length)
+    if (!missing.length) continue;
+    try {
       await zo("zo.grant.create", { assignee: grant.assignee, scope: grant.scope, policy_ids: missing });
+    } catch (error) {
+      // The database and the uploads folder are protected: only the owner who set Zo Feed up can grant on them.
+      if (failure(error).code === "permission_denied" && ["database", "folder"].includes(grant.scope.type))
+        throw new Error(
+          "Zo Feed's database and uploads folder belong to the owner who set Zo Feed up. Ask them to open Zo Feed once to finish this update.",
+        );
+      throw error;
+    }
   }
 
   return {
     databaseId: database.id,
     functionId: fn.id,
+    ...(retiring.length ? { retiring } : {}),
     websiteId: site.id,
     host,
     ownersGroupId: owners.id,
@@ -616,6 +663,9 @@ export async function advanceSetup(
     const health = await deps.health(ids.host, workspaceId);
     // The address takes a moment to follow the new deployment.
     if (!health?.serves || health.version !== cursor.version) return working(cursor, "connect", 3000);
+    // Nothing reaches an earlier protected server now. Only the owner who made it can remove it; for anyone
+    // else it stays, unused, until they open the app.
+    for (const old of ids.retiring ?? []) await zo("zo.function.delete", { function_id: old }).catch(() => undefined);
     return { state: "ready", host: ids.host, version: cursor.version };
   } catch (error) {
     const { code, message } = failure(error);
