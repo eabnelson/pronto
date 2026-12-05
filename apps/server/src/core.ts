@@ -4,6 +4,8 @@ import {
   actionNotFound,
   actionRefused,
   cloudActionSchemas,
+  nativeDefinitionChangeAllowed,
+  nativeWidgetClosed,
   postBodyProjection,
   postRevisionConflict,
   spaceLevelAllows,
@@ -17,6 +19,9 @@ import {
   type CloudResolvedReference,
   type CloudState,
   type CloudTopic,
+  type NativeMutation,
+  type NativeWidgetDefinition,
+  type NativeWidgetPerson,
   type PostBody,
   type SpaceNotificationLevel,
   type ZoResource,
@@ -27,6 +32,16 @@ import { SqlError, type Db, type Statement } from "./db";
 import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
 import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
 import { findTag, vocabularyOf, type TagSource, type Vocabulary } from "./tags";
+import {
+  placeWidgets,
+  refusal,
+  snapshotOf,
+  summaryOf,
+  versionIdOf,
+  widgetsJson,
+  widgetTitle,
+  type WidgetRow,
+} from "./widgets";
 
 /** Who is acting. Zo proves it: an ID token for a person, the run record for an agent. */
 export type Caller = {
@@ -111,6 +126,7 @@ type PostRow = {
   replies: number;
   turns: { agent_id: string; status: string; reason?: string | null }[] | null;
   files: FileRow[] | null;
+  widgets: WidgetRow[] | null;
 };
 /**
  * What a Post keeps beside its text: the people, Spaces and Zo resources added
@@ -212,6 +228,7 @@ const postJson = (row: string, viewer: string) => `json_build_object(
   'replies', (select count(*) from post r where r.parent_id = ${row}.id),
   'files', (select json_agg(json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size)
             order by f.position, f.id) from file f where f.post_id = ${row}.id),
+  'widgets', ${widgetsJson(row)},
   'turns', (select json_agg(json_build_object('agent_id', t.agent_id, 'status', t.status, 'reason', t.reason) order by t.created_at)
             from agent_turn t where t.post_id = ${row}.id
               and (t.status = 'running' or (t.status = 'failed' and t.settled_at > now() - interval '1 day'))))`;
@@ -279,7 +296,7 @@ const withReferenced = (space: Omit<SpaceRow, "resources"> & { referenced?: Refe
  * being added to a Space, and every new Post in a Space they asked to hear
  * all of. Agents are never notified: tagging one asks it to do something.
  */
-const FEED_NOTIFICATIONS = ["post.mention", "post.reply", "space.added", "post.created"] as const;
+const FEED_NOTIFICATIONS = ["post.mention", "post.reply", "space.added", "post.created", "post.decided"] as const;
 type FeedNotificationKind = (typeof FEED_NOTIFICATIONS)[number];
 const isFeedNotification = (kind: string): kind is FeedNotificationKind =>
   (FEED_NOTIFICATIONS as readonly string[]).includes(kind);
@@ -294,6 +311,9 @@ type NotificationRow = {
   created_at: string;
   text: string | null;
   refs: StoredRef[] | null;
+  /** For a decision: what was decided, and what was asked. */
+  decision: string | null;
+  asked: string | null;
 };
 
 const EVERY_GROUPS_SQL = `select coalesce(json_object_agg(role, group_id), '{}')::text as data from workspace_role`;
@@ -711,7 +731,10 @@ export function createServer(deps: {
       parentId: row.parent_id,
       revision: row.revision,
       references,
-      artifacts: (row.files ?? []).map(attachment),
+      artifacts: [
+        ...(row.files ?? []).map(attachment),
+        ...(row.widgets ?? []).map((widget) => widgetAttachment(ctx, widget, row.refs)),
+      ],
       liked: row.liked,
       likes: Number(row.likes),
       replies: Number(row.replies),
@@ -728,6 +751,48 @@ export function createServer(deps: {
         delete: writable && (mine || ctx.isOwner),
         move: writable && (mine || ctx.isOwner) && row.parent_id === null,
       },
+    };
+  }
+
+  /** Someone as a widget names them: who voted, ticked, added or decided. */
+  function widgetPerson(ctx: Context, id: string): NativeWidgetPerson {
+    const actor = ctx.actors.get(id) ?? ctx.unseen.get(id);
+    return { principalId: id, name: actor?.name ?? "Former member", avatarUrl: actor?.avatarUrl ?? null };
+  }
+
+  /** The reader of a widget in a Space, with their place there. */
+  function widgetReader(ctx: Context, spaceId: string) {
+    return {
+      id: ctx.caller.id,
+      name: ctx.me.name,
+      avatarUrl: ctx.me.avatarUrl ?? null,
+      role: ctx.roles.get(spaceId) ?? null,
+      isOwner: ctx.isOwner,
+    };
+  }
+
+  /** Who a Post asks, by tagging them: an approval in it is theirs to decide. */
+  const askedIn = (refs: readonly StoredRef[] | null, authorId: string) => [
+    ...new Set((refs ?? []).filter(isTag).flatMap((tag) => (tag.id === authorId ? [] : [tag.id]))),
+  ];
+
+  function widgetSnapshot(ctx: Context, widget: WidgetRow, refs: readonly StoredRef[] | null) {
+    return snapshotOf(widget, widgetReader(ctx, widget.space_id), {
+      workspaceId: config.workspaceId,
+      person: (id) => widgetPerson(ctx, id),
+      tagged: askedIn(refs, widget.author_id),
+    });
+  }
+
+  /** A Post's widget as the screens show it: what it asks, with the reader's own answer and what they may see of others'. */
+  function widgetAttachment(ctx: Context, widget: WidgetRow, refs: readonly StoredRef[] | null): CloudAttachment {
+    return {
+      id: widget.id,
+      name: widgetTitle(widget.definition),
+      kind: "native_widget",
+      url: "",
+      versionId: versionIdOf(widget),
+      nativeWidget: widgetSnapshot(ctx, widget, refs),
     };
   }
 
@@ -858,7 +923,13 @@ export function createServer(deps: {
         sql: `select json_build_object(
                 'rows', (select coalesce(json_agg(row_to_json(latest) order by latest.created_at desc, latest.id desc), '[]')
                   from (select n.id, n.kind, n.actor_id, coalesce(p.space_id, n.space_id) as space_id, n.post_id,
-                               n.read_at is not null as read, n.created_at, p.text, p.refs
+                               n.read_at is not null as read, n.created_at, p.text, p.refs,
+                               (select a.value from widget w join widget_answer a on a.widget_id = w.id
+                                where n.kind = 'post.decided' and w.post_id = n.post_id and a.owner = '*'
+                                  and a.key = 'decision' order by a.updated_at desc limit 1) as decision,
+                               (select coalesce(nullif(w.definition->>'title', ''), 'your request') from widget w
+                                where n.kind = 'post.decided' and w.post_id = n.post_id and w.type = 'approval'
+                                order by w.position limit 1) as asked
                         from notification n left join post p on p.id = n.post_id
                         where n.recipient_id = $1 and coalesce(p.space_id, n.space_id) = any($2::text[])
                         order by n.created_at desc, n.id desc limit 50) latest),
@@ -877,6 +948,9 @@ export function createServer(deps: {
         actorName: actor?.name ?? null,
         spaceName: space.name,
         excerpt: row.text === null ? null : excerptOf(ctx, row.text, row.refs ?? []),
+        ...(row.kind === "post.decided" && row.decision
+          ? { title: `${actor?.name ?? "Someone"} ${row.decision} “${row.asked ?? "your request"}”` }
+          : {}),
       });
       return [
         {
@@ -974,7 +1048,9 @@ export function createServer(deps: {
     const input = cloudActionSchemas["cloud.state.read"].parse(raw);
     const scope = input.scopeId ? ctx.actors.get(input.scopeId) : undefined;
     if (input.scopeId && !scope) throw actionNotFound("That profile is unavailable.");
-    const filter = ["all", "posts", "replies", "liked", "media", "files", "artifacts"].includes(input.postFilter)
+    const filter = ["all", "posts", "replies", "liked", "media", "files", "artifacts", "widgets"].includes(
+      input.postFilter,
+    )
       ? input.postFilter
       : "none";
     const before = decodeCursor(input.before);
@@ -997,6 +1073,7 @@ export function createServer(deps: {
                 when 'files' then exists (select 1 from file f where f.post_id = p.id
                   and f.mime_type not like 'image/%' and f.mime_type not like 'video/%')
                 when 'artifacts' then exists (select 1 from file f where f.post_id = p.id)
+                when 'widgets' then exists (select 1 from widget w where w.post_id = p.id)
                 when 'none' then false
                 else true end)
               and ($7::timestamptz is null or (p.created_at, p.id) < ($7::timestamptz, $8::text))
@@ -1041,18 +1118,55 @@ export function createServer(deps: {
     };
   }
 
-  /** What a Post may hold today: text, links and uploaded files. Widgets come with later tickets. */
-  function content(input: { text: string; body?: PostBody | undefined; artifactIds?: string[] | undefined }) {
-    const body = input.body ?? null;
-    if (body?.parts.some((part) => !["text", "link", "image", "video", "file"].includes(part.kind)))
-      throw unavailable("Widgets in a Post");
+  /**
+   * What a Post may hold: text, links, uploaded files, and widgets (polls,
+   * lists, events and approvals). A new widget in the body gets its id here;
+   * one the body names by id is kept. Apps are not offered yet.
+   */
+  function content(input: {
+    text: string;
+    body?: PostBody | undefined;
+    artifactIds?: string[] | undefined;
+    widgets?: NativeWidgetDefinition[] | undefined;
+  }) {
+    let given = input.body ?? null;
+    if (given?.parts.some((part) => part.kind === "custom_widget")) throw unavailable("Apps in a Post");
+    const extra = input.widgets ?? [];
+    // The short form: the text, then the widgets under it.
+    if (!given && extra.length && input.text.trim())
+      given = { version: 1, parts: [{ id: "text", kind: "text", text: input.text }] };
+    const placed = placeWidgets(given, extra);
+    const body = placed.body;
+    const widgetIds = new Set([...placed.kept, ...placed.made.map((widget) => widget.id)]);
     const projection = body ? postBodyProjection(body) : null;
-    const fileIds = [...new Set(projection ? projection.artifactIds : (input.artifactIds ?? []))];
+    const fileIds = [
+      ...new Set((projection ? projection.artifactIds : (input.artifactIds ?? [])).filter((id) => !widgetIds.has(id))),
+    ];
     if (fileIds.length && !files) throw unavailable("Attaching files");
     const text = projection ? projection.text : input.text;
-    if (!text.trim() && !fileIds.length) throw actionRefused("Write something to post.");
-    return { text, body, fileIds };
+    if (!text.trim() && !fileIds.length && !widgetIds.size) throw actionRefused("Write something to post.");
+    return { text, body, fileIds, made: placed.made, kept: placed.kept };
   }
+
+  /** Makes a Post's new widgets, in the order its body places them, once the Post itself is there. */
+  const makeWidgets = (
+    postIdValue: string,
+    made: readonly { id: string; definition: NativeWidgetDefinition }[],
+    by: string,
+    condition: string,
+    conditionParams: readonly unknown[],
+  ): Statement[] =>
+    made.length
+      ? [
+          {
+            sql: `insert into widget (id, post_id, position, type, definition, created_by)
+                  select w->>'id', $1, (n - 1)::int, w->'definition'->>'type', w->'definition', $2
+                  from jsonb_array_elements($3::jsonb) with ordinality as t(w, n)
+                  where ${condition}`,
+            params: [postIdValue, by, JSON.stringify(made), ...conditionParams],
+          },
+        ]
+      : [];
 
   /**
    * The workspace tags a text writes: each `#word` that is one of Zo's tags,
@@ -1095,7 +1209,8 @@ export function createServer(deps: {
     // The apps send a clientId so a retry never posts twice; an agent calling directly need not.
     const input = cloudActionSchemas["cloud.post.create"].parse({ clientId: crypto.randomUUID(), ...raw });
     if (input.quotedPostId) throw unavailable("Reposting");
-    const { text, body, fileIds } = content(input);
+    const { text, body, fileIds, made, kept } = content(input);
+    if (kept.length) throw actionRefused("A new Post makes its own widgets. Describe each one instead of naming one.");
     const destination = input.parentId ? null : (input.destinationId ?? ctx.defaultSpaceId);
     if (!input.parentId && !destination) throw actionRefused(NO_SPACE);
     if (destination && !ctx.writable.includes(destination)) throw actionRefused("Choose a Space you can post to.");
@@ -1114,7 +1229,7 @@ export function createServer(deps: {
     const tagged = taggedIn(ctx, text);
     const refs = [...(await keptReferences(input.references)), ...tagged, ...(await hashtagsIn(text))];
     const tags = carriedTags(refs);
-    const [created, existing] = (await db.run([
+    const [created, , existing] = (await db.run([
       {
         sql: `with made as (
                 insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, body, refs, tags, client_key, via)
@@ -1153,6 +1268,10 @@ export function createServer(deps: {
           fileIds,
         ],
       },
+      // Nothing is made when this was a retry of a Post that was made already: its id is not this one.
+      ...(made.length
+        ? makeWidgets(id, made, ctx.caller.id, "exists (select 1 from post where id = $1)", [])
+        : [{ sql: "select null::text as data" }]),
       {
         sql: `select json_build_object('id', id)::text as data from post where author_id = $1 and client_key = $2`,
         params: [ctx.caller.id, input.clientId],
@@ -1165,6 +1284,7 @@ export function createServer(deps: {
         parent_author: string | null;
         root_author: string | null;
       } | null,
+      unknown,
       { id: string } | null,
     ];
     const post = created ?? existing;
@@ -1281,6 +1401,7 @@ export function createServer(deps: {
     created_at: string;
     refs: StoredRef[] | null;
     files: FileRow[] | null;
+    widgets?: WidgetRow[] | null;
   };
 
   /** A Zo resource as an agent is told of it: by the id its own Zo tools open it with. */
@@ -1309,6 +1430,7 @@ export function createServer(deps: {
       ...resources.map((ref) => `  points at: ${resourceLine({ ...ref, type: ref.resourceType })}`),
       ...(tags.length ? [`  workspace tags: ${tags.join(", ")}`] : []),
       ...(line.files ?? []).map((file) => `  file: ${file.name} (${file.mime_type}, artifact id ${file.id})`),
+      ...(line.widgets ?? []).map((widget) => summaryOf(widget, (id) => widgetPerson(ctx, id).name)),
     ].join("\n");
   }
 
@@ -1414,7 +1536,13 @@ export function createServer(deps: {
    * Sends the thread to each agent the Post asks, one Zo session per thread
    * and agent, and records the turn so a later read can collect the answer.
    */
-  async function askAgents(ctx: Context, post: { id: string; root_id: string; space_id: string }, agentIds: string[]) {
+  async function askAgents(
+    ctx: Context,
+    post: { id: string; root_id: string; space_id: string },
+    agentIds: string[],
+    /** What to send instead of the thread, when the agent is asked about something else than being tagged. */
+    instead?: (space: SpaceRow) => string,
+  ) {
     if (!agents || !agentIds.length) return;
     const space = ctx.spaces.find((row) => row.id === post.space_id);
     if (!space) return;
@@ -1425,7 +1553,8 @@ export function createServer(deps: {
                            'created_at', created_at, 'refs', refs,
                            'files', (select json_agg(json_build_object('id', f.id, 'name', f.name,
                              'mime_type', f.mime_type, 'size', f.size) order by f.position, f.id)
-                             from file f where f.post_id = recent.id)) order by created_at, id), '[]')
+                             from file f where f.post_id = recent.id),
+                           'widgets', ${widgetsJson("recent")}) order by created_at, id), '[]')
                           from (select * from post where root_id = $1 order by created_at desc, id desc limit 40) recent)
               )::text as data`,
         params: [post.root_id],
@@ -1449,13 +1578,15 @@ export function createServer(deps: {
               (line) => line.author_id !== agentId && Date.parse(line.created_at) > Date.parse(last.created_at),
             )
           : thread.lines;
-        const message = agentMessage(
-          ctx,
-          lines.length ? lines : thread.lines.filter((line) => line.id === post.id),
-          space,
-          post.root_id,
-          !last,
-        );
+        const message = instead
+          ? instead(space)
+          : agentMessage(
+              ctx,
+              lines.length ? lines : thread.lines.filter((line) => line.id === post.id),
+              space,
+              post.root_id,
+              !last,
+            );
         let sent: { sessionId: string; messageId: string } | null = null;
         try {
           sent = await agents.send(agentId, message, last?.session_id ?? null);
@@ -1704,12 +1835,249 @@ export function createServer(deps: {
           does: "One file a Post carries (a Post lists them under `artifacts`): its name and type, and with `address` a link its bytes can be downloaded from for five minutes.",
           input: { artifactId: "<artifact id>", address: true },
         },
+        "cloud.post.create (with widgets)": {
+          does: 'Asks people something they answer with a tap: `widgets` puts polls, lists, events and approvals under the text, in order. A poll: {type: "poll", title, choices: [{id, label}], results: "always" | "after_voting", voters: "named" | "totals", closesAt}. A list: {type: "checklist", title, mode: "shared" | "personal", adding: "author" | "anyone", items: [{id, label}]}. An event: {type: "event", title, startsAt, timeZone, endsAt, location, link, guestList: "named"}. An approval: {type: "approval", title, details}: whoever the Post tags decides, or any Editor of the Space when it tags no one, and when you asked it you are sent the decision. Ids are yours to pick; they only need to differ within the widget.',
+          input: {
+            text: "Where should the offsite be? @alex_rivera",
+            destinationId: "<space id>",
+            widgets: [
+              {
+                type: "poll",
+                title: "Offsite city",
+                choices: [
+                  { id: "lisbon", label: "Lisbon" },
+                  { id: "denver", label: "Denver" },
+                ],
+                results: "always",
+                voters: "named",
+              },
+            ],
+          },
+        },
+        "cloud.widget.list": {
+          does: "The widgets in a Space (`spaceId`) or on one Post (`postId`), newest first, each with a plain `summary` of every answer by name. `open: true` keeps only those still taking answers.",
+          input: { spaceId: "<space id>", open: true },
+        },
+        "cloud.widget.respond": {
+          does: 'Answers a widget as you: {operation: "vote", choiceId} (null takes a vote back), {operation: "rsvp", response: "going" | "maybe" | "not_going"}, {operation: "check", itemId, completed}, {operation: "add", itemId, label} on a list anyone may add to, or {operation: "decide", decision: "approved" | "declined", note} on an approval that is yours to decide.',
+          input: { widgetId: "<widget id>", mutation: { operation: "vote", choiceId: "lisbon" } },
+        },
+        "cloud.widget.update": {
+          does: "Changes what your widget asks, or closes it (`closed: true` on a poll, event or approval). Once someone has answered, a poll's question and choices and an approval's request stay as they were.",
+          input: {
+            artifactId: "<widget id>",
+            definition: { type: "poll", title: "Offsite city", choices: [], closed: true },
+          },
+        },
       },
       notes: [
         "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
+        'To ask the people in a thread something they can answer with a tap, post a reply with `widgets` yourself (cloud.post.create with `parentId`), then answer the message with exactly "(no reply)". Read the answers later with cloud.widget.list. An approval you asked for is sent back to you once someone decides it.',
         "Someone posting in a Space where you are an Editor can tag you there. Being tagged is a request to do something: the message you get carries the thread, the Space and what they hold, and your answer is posted as a reply. Where you are a Viewer, or have no place, a tag does not reach you. A Post you make yourself asks no other agent to answer.",
         "A refusal comes back as {ok: false, result: {code, message}}; the message says what to change.",
       ],
+    };
+  }
+
+  type FoundWidget = WidgetRow & { refs: StoredRef[] | null; root_id: string };
+
+  /** The widgets the reader can see: by id, on one Post, or in one Space, newest first. */
+  async function widgetRows(
+    ctx: Context,
+    filter: { ids?: string[]; postId?: string | undefined; spaceId?: string | undefined; limit?: number },
+  ): Promise<FoundWidget[]> {
+    const [rows] = (await db.run([
+      {
+        sql: `select coalesce(json_agg(found order by found.created_at desc, found.position, found.id), '[]')::text as data
+              from (
+                select w.id, w.post_id, p.space_id, p.author_id, p.root_id, p.refs, w.position, w.type, w.definition,
+                       w.version, w.revision, w.created_at,
+                       (select json_agg(json_build_object('owner', a.owner, 'key', a.key, 'value', a.value,
+                          'actor_id', a.actor_id, 'note', a.note, 'updated_at', a.updated_at)
+                          order by a.updated_at, a.owner)
+                        from widget_answer a where a.widget_id = w.id) as answers
+                from widget w join post p on p.id = w.post_id
+                where p.space_id = any($1::text[])
+                  and ($2::text[] is null or w.id = any($2::text[]))
+                  and ($3::text is null or w.post_id = $3)
+                  and ($4::text is null or p.space_id = $4)
+                order by w.created_at desc, w.position, w.id
+                limit $5::int
+              ) found`,
+        params: [ctx.visible, filter.ids ?? null, filter.postId ?? null, filter.spaceId ?? null, filter.limit ?? 50],
+      },
+    ])) as [FoundWidget[]];
+    return rows;
+  }
+
+  async function oneWidget(ctx: Context, id: string): Promise<FoundWidget> {
+    const [row] = await widgetRows(ctx, { ids: [id], limit: 1 });
+    if (!row) throw actionNotFound("That widget is unavailable.");
+    return row;
+  }
+
+  /** What the reader sees of each widget asked for. One they cannot see is left out. */
+  async function readWidgets(ctx: Context, raw: Record<string, unknown>) {
+    const input = cloudActionSchemas["cloud.widget.read"].parse(raw);
+    const rows = await widgetRows(ctx, { ids: input.artifactIds, limit: 20 });
+    return rows.map((row) => widgetSnapshot(ctx, row, row.refs));
+  }
+
+  /** The apps' answer: checked against who is signed in, then the same as `cloud.widget.respond`. */
+  async function mutateWidget(ctx: Context, raw: Record<string, unknown>) {
+    const input = cloudActionSchemas["cloud.widget.mutate"].parse(raw);
+    if (input.expectedViewerId && input.expectedViewerId !== ctx.caller.id)
+      throw actionRefused("You signed in as someone else. Reload, then answer again.");
+    return answerWidget(ctx, input.artifactId, input.mutation);
+  }
+
+  async function respondToWidget(ctx: Context, raw: Record<string, unknown>) {
+    const input = cloudActionSchemas["cloud.widget.respond"].parse(raw);
+    const snapshot = await answerWidget(ctx, input.widgetId, input.mutation);
+    const row = await oneWidget(ctx, input.widgetId);
+    return { widget: snapshot, summary: summaryOf(row, (id) => widgetPerson(ctx, id).name) };
+  }
+
+  /**
+   * Records one answer: a vote, a reply to an event, a tick, an item added to a
+   * list, or an approval's decision. Each person's answer is a row of its own,
+   * so answers given at the same moment never undo each other.
+   */
+  async function answerWidget(ctx: Context, widgetIdValue: string, mutation: NativeMutation) {
+    const row = await oneWidget(ctx, widgetIdValue);
+    const tagged = askedIn(row.refs, row.author_id);
+    const reader = widgetReader(ctx, row.space_id);
+    const why = refusal(row, mutation, reader, tagged);
+    if (why) throw actionRefused(why);
+    const me = ctx.caller.id;
+    const set = (owner: string, key: string, value: string | null, note = ""): Statement =>
+      value === null
+        ? {
+            sql: `delete from widget_answer where widget_id = $1 and owner = $2 and key = $3`,
+            params: [row.id, owner, key],
+          }
+        : {
+            sql: `insert into widget_answer (widget_id, owner, key, value, actor_id, note) values ($1, $2, $3, $4, $5, $6)
+                  on conflict (widget_id, owner, key) do update
+                  set value = excluded.value, actor_id = excluded.actor_id, note = excluded.note, updated_at = now()`,
+            params: [row.id, owner, key, value, me, note],
+          };
+    const d = row.definition;
+    const before = (row.answers ?? []).find((answer) => answer.owner === "*" && answer.key === "decision");
+    const statements: Statement[] = [];
+    if (mutation.operation === "vote") statements.push(set(me, "vote", mutation.choiceId));
+    else if (mutation.operation === "rsvp") statements.push(set(me, "rsvp", mutation.response));
+    else if (mutation.operation === "check")
+      statements.push(
+        set(
+          d.type === "checklist" && d.mode === "personal" ? me : "*",
+          `check:${mutation.itemId}`,
+          mutation.completed ? "1" : null,
+        ),
+      );
+    else if (mutation.operation === "add")
+      statements.push({
+        sql: `update widget set definition = jsonb_set(definition, '{items}', coalesce(definition->'items', '[]'::jsonb) || jsonb_build_array($2::jsonb)),
+                     updated_at = now()
+              where id = $1 and not exists (select 1 from jsonb_array_elements(definition->'items') item where item->>'id' = $3)`,
+        params: [
+          row.id,
+          JSON.stringify({
+            id: mutation.itemId,
+            label: mutation.label,
+            archived: false,
+            ...(me === row.author_id ? {} : { addedBy: me }),
+          }),
+          mutation.itemId,
+        ],
+      });
+    else statements.push(set("*", "decision", mutation.decision, mutation.decision ? mutation.note : ""));
+    statements.push({ sql: `update widget set revision = revision + 1 where id = $1`, params: [row.id] });
+    await db.run(statements);
+    const after = await oneWidget(ctx, row.id);
+    if (mutation.operation === "decide" && mutation.decision && mutation.decision !== before?.value)
+      await decided(ctx, after, mutation.decision, mutation.note);
+    return widgetSnapshot(ctx, after, after.refs);
+  }
+
+  /**
+   * Tells whoever asked for an approval what was decided. A person is
+   * notified. An agent is sent the decision to carry on with, once, if it
+   * still can post in the Space and a person decided, so agents never keep
+   * each other going.
+   */
+  async function decided(ctx: Context, row: FoundWidget, decision: "approved" | "declined", note: string) {
+    const author = ctx.actors.get(row.author_id) ?? ctx.unseen.get(row.author_id);
+    if (!author || author.id === ctx.caller.id) return;
+    if (author.kind === "person") {
+      await notify(
+        ctx,
+        { actorId: ctx.caller.id, spaceId: row.space_id, postId: row.post_id },
+        { "post.decided": [author.id] },
+      );
+      return;
+    }
+    if (author.kind !== "agent" || ctx.caller.kind !== "person") return;
+    if (ctx.roleOf(row.space_id, author.id) !== "editor") return;
+    const fn = config.functionId ? ` (function id ${config.functionId})` : "";
+    await askAgents(ctx, { id: row.post_id, root_id: row.root_id, space_id: row.space_id }, [author.id], (space) =>
+      [
+        `${ctx.me.name} ${decision} what you asked for in Zo Feed: "${widgetTitle(row.definition)}"${note ? `, and wrote: ${note}` : "."}`,
+        "",
+        `Space: ${space.name} (id ${space.id}). Your Post: ${row.post_id}.`,
+        'Carry on with whatever this was waiting for, with the tools and access you have in Zo, and answer with what you did: your answer is posted in the thread for you. If nothing more is needed, answer with exactly "(no reply)".',
+        `The thread is the Zo Function "Zo Feed server"${fn}: {"action": "cloud.post.thread.read", "input": {"postId": "${row.root_id}"}}.`,
+      ].join("\n"),
+    );
+  }
+
+  /** Changes what a widget asks, or closes it. Only its Post's writer, while an Editor there, or an owner. */
+  async function updateWidget(ctx: Context, raw: Record<string, unknown>) {
+    const input = cloudActionSchemas["cloud.widget.update"].parse(raw);
+    const row = await oneWidget(ctx, input.artifactId);
+    const snapshot = widgetSnapshot(ctx, row, row.refs);
+    if (!snapshot.canEdit) throw actionRefused("Only whoever posted this widget can change it.");
+    if (input.baseVersionId && input.baseVersionId !== versionIdOf(row))
+      throw actionRefused("Someone changed this widget meanwhile. Look at it again, then make your change.");
+    const answered = (row.answers ?? []).length > 0;
+    if (input.definition.type !== row.definition.type) throw actionRefused("A widget keeps its kind.");
+    if (!nativeDefinitionChangeAllowed(row.definition, input.definition, answered))
+      throw actionRefused(
+        nativeWidgetClosed(row.definition) && !nativeWidgetClosed(input.definition)
+          ? "A closed widget stays closed."
+          : "People have answered already, so what it asks stays as it was. You can still close it.",
+      );
+    await db.run([
+      {
+        sql: `update widget set definition = $2::jsonb, version = version + 1, revision = revision + 1, updated_at = now()
+              where id = $1 and version = $3`,
+        params: [row.id, JSON.stringify(input.definition), row.version],
+      },
+    ]);
+    const after = await oneWidget(ctx, row.id);
+    return widgetSnapshot(ctx, after, after.refs);
+  }
+
+  /** A Space's widgets, or one Post's, as an agent or a Space's page reads them: what each asks and who answered what. */
+  async function listWidgets(ctx: Context, raw: Record<string, unknown>) {
+    const input = cloudActionSchemas["cloud.widget.list"].parse(raw);
+    if (input.spaceId && !ctx.roles.has(input.spaceId)) throw actionNotFound("That Space is unavailable.");
+    const rows = (
+      await widgetRows(ctx, { spaceId: input.spaceId, postId: input.postId, limit: input.open ? 200 : input.limit })
+    )
+      .filter((row) => input.open === undefined || nativeWidgetClosed(row.definition) !== input.open)
+      .slice(0, input.limit);
+    return {
+      widgets: rows.map((row) => ({
+        id: row.id,
+        postId: row.post_id,
+        spaceId: row.space_id,
+        type: row.definition.type,
+        title: widgetTitle(row.definition),
+        open: !nativeWidgetClosed(row.definition),
+        summary: summaryOf(row, (id) => widgetPerson(ctx, id).name),
+        widget: widgetSnapshot(ctx, row, row.refs),
+      })),
     };
   }
 
@@ -1717,10 +2085,31 @@ export function createServer(deps: {
     const input = cloudActionSchemas["cloud.post.update"].parse(raw);
     if (input.body === undefined && input.text === undefined)
       throw actionRefused("Supply the Post's text or ordered content.");
-    const { text, body, fileIds } = content({ text: input.text ?? "", body: input.body });
+    const { text, body, fileIds, made, kept } = content({ text: input.text ?? "", body: input.body });
     // Ordered content names every file the Post keeps; an edit of the text alone leaves its files as they are.
     const replaceFiles = input.body !== undefined;
     if (replaceFiles) await requireFiles(ctx, fileIds, input.postId);
+    if (kept.length) {
+      const [own] = (await db.run([
+        {
+          sql: `select coalesce(json_agg(id), '[]')::text as data from widget where post_id = $1 and id = any($2::text[])`,
+          params: [input.postId, kept],
+        },
+      ])) as [string[]];
+      if (own.length !== new Set(kept).size) throw actionRefused("A Post can keep only its own widgets.");
+    }
+    // A widget the new body leaves out goes, with its answers; one it describes anew is made.
+    const edited = "exists (select 1 from post where id = $1 and author_id = $4 and revision = $5)";
+    const widgetChanges: Statement[] = replaceFiles
+      ? [
+          ...makeWidgets(input.postId, made, ctx.caller.id, edited, [ctx.caller.id, input.revision + 1]),
+          {
+            sql: `delete from widget where post_id = $1 and not (id = any($2::text[]))
+                    and exists (select 1 from post where id = $1 and author_id = $3 and revision = $4)`,
+            params: [input.postId, [...kept, ...made.map((widget) => widget.id)], ctx.caller.id, input.revision + 1],
+          },
+        ]
+      : [];
     // The Post's tags are settled again from the new text, keeping who each one already named.
     const [before] = (await db.run([
       {
@@ -1737,7 +2126,7 @@ export function createServer(deps: {
         ]
       : [];
     const tags = carriedTags(refs);
-    const [updated, current] = (await db.run([
+    const results = (await db.run([
       {
         sql: `with updated as (
                 update post set text = $2, body = $3::jsonb, tags = $4::text[], refs = $10::jsonb,
@@ -1772,12 +2161,15 @@ export function createServer(deps: {
           JSON.stringify(refs),
         ],
       },
+      ...widgetChanges,
       {
         sql: `select json_build_object('revision', revision, 'author_id', author_id)::text as data
               from post where id = $1 and space_id = any($2::text[])`,
         params: [input.postId, ctx.visible],
       },
-    ])) as [{ id: string } | null, { revision: number; author_id: string } | null];
+    ])) as unknown[];
+    const updated = results[0] as { id: string } | null;
+    const current = results.at(-1) as { revision: number; author_id: string } | null;
     if (updated) {
       if (replaceFiles) await sweepFiles();
       return updated;
@@ -2644,7 +3036,6 @@ export function createServer(deps: {
       reason: null,
     }),
     "cloud.notification.custom.list": () => ({ notifications: [], conversations: [] }),
-    "cloud.widget.read": () => ({ widgets: [] }),
     "cloud.image.list": () => ({ images: [] }),
     "cloud.space.people": (ctx) => ({
       people: [...ctx.actors.values()].filter((actor) => actor.kind === "person" && actor.id !== ctx.caller.id),
@@ -2739,6 +3130,16 @@ export function createServer(deps: {
         return readNotifications(ctx, input);
       case "cloud.notification.settings.update":
         return updateNotificationSettings(ctx, input);
+      case "cloud.widget.read":
+        return readWidgets(ctx, input);
+      case "cloud.widget.mutate":
+        return mutateWidget(ctx, input);
+      case "cloud.widget.respond":
+        return respondToWidget(ctx, input);
+      case "cloud.widget.update":
+        return updateWidget(ctx, input);
+      case "cloud.widget.list":
+        return listWidgets(ctx, input);
       default: {
         const empty = EMPTY[action];
         if (empty) return empty(ctx);

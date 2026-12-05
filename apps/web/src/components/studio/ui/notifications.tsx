@@ -31,6 +31,7 @@ const GLYPHS: Record<ActivityNotificationKind, Glyph> = {
   custom: "bell",
   "approval.requested": "shield",
   "agent.added": "agent",
+  "post.decided": "check",
 };
 
 /** Allows or declines an agent's request; resolves once the decision is saved or has failed and said why. */

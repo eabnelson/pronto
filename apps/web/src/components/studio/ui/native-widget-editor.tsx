@@ -1,6 +1,6 @@
 "use client";
 import { Select } from "./select";
-import type { NativeWidgetDefinition } from "@zo-feed/contracts";
+import { nativeWidgetDefinitionSchema, type NativeWidgetDefinition } from "@zo-feed/contracts";
 import { Icon } from "../icons";
 import { NativeEventTime } from "./native-event-time";
 import e from "./native-widget-editor.module.css";
@@ -26,7 +26,9 @@ export function defaultNative(type: NativeWidgetDefinition["type"]): NativeWidge
       title,
       items: [{ id: crypto.randomUUID(), label: "", archived: false }],
       mode: "shared",
+      adding: "author",
     };
+  if (type === "approval") return { type, title, details: "", closed: false };
   return {
     type,
     title,
@@ -42,25 +44,97 @@ export function defaultNative(type: NativeWidgetDefinition["type"]): NativeWidge
   };
 }
 
+/**
+ * A widget as it is posted: blank choices and items left out, so a person
+ * need not remove the empty row they did not fill in.
+ */
+export function tidyNative(d: NativeWidgetDefinition): NativeWidgetDefinition {
+  if (d.type === "poll") {
+    const filled = d.choices.filter((choice) => choice.label.trim());
+    return { ...d, title: d.title.trim(), choices: filled.length >= 2 ? filled : d.choices };
+  }
+  if (d.type === "checklist")
+    return { ...d, title: d.title.trim(), items: d.items.filter((item) => item.archived || item.label.trim()) };
+  return { ...d, title: d.title.trim() };
+}
+
+/** What to fix before a widget can be posted, in words; empty when it is ready. */
+export function nativeProblem(d: NativeWidgetDefinition): string {
+  const check = nativeWidgetDefinitionSchema.safeParse(d);
+  if (check.success) return "";
+  const issue = check.error.issues[0]!;
+  const field = String(issue.path[0]);
+  if (field === "title")
+    return d.type === "event"
+      ? "Give the event a name."
+      : d.type === "approval"
+        ? "Say what needs a yes or no."
+        : "Keep the name under 200 characters.";
+  if (field === "choices")
+    return d.type === "poll" && d.choices.filter((c) => c.label.trim()).length < 2
+      ? "Give the poll at least two choices."
+      : "Give every choice a name of up to 200 characters.";
+  return (
+    {
+      items: "Give every item a name of up to 200 characters.",
+      timeZone: "Choose a valid time zone.",
+      startsAt: "Choose a valid start date and time.",
+      endsAt: "Choose an end after the start.",
+      closesAt: "Choose a valid closing date and time.",
+      link: "Use a complete https:// link.",
+      description: "Keep the description under 2,000 characters.",
+      details: "Keep the details under 2,000 characters.",
+      location: "Keep the location under 500 characters.",
+    }[field] ?? issue.message
+  );
+}
+
 export function NativeDefinitionEditor({
   value: d,
   onChange,
+  creating = false,
 }: {
   value: NativeWidgetDefinition;
   onChange: (d: NativeWidgetDefinition) => void;
+  /** A widget not posted yet has nothing to close or cancel. */
+  creating?: boolean;
 }) {
   return (
     <div className={e.editor}>
       <label>
-        <span>{d.type === "poll" ? "Question" : "Title"}</span>
+        <span>{d.type === "poll" ? "Question" : d.type === "approval" ? "What needs a yes or no" : "Title"}</span>
         <input
-          placeholder={d.type === "event" ? "Give it a name" : "Optional name"}
+          placeholder={
+            d.type === "event"
+              ? "Give it a name"
+              : d.type === "approval"
+                ? "Ship the new pricing page"
+                : d.type === "poll"
+                  ? "Ask a question (optional)"
+                  : "Name the list (optional)"
+          }
           value={d.title}
           maxLength={200}
-          required={d.type === "event"}
+          required={d.type === "event" || d.type === "approval"}
           onChange={(event) => onChange({ ...d, title: event.target.value })}
         />
       </label>
+      {d.type === "approval" && (
+        <>
+          <label>
+            <span>Details</span>
+            <textarea
+              aria-label="Approval details"
+              placeholder="What they should know before deciding"
+              rows={3}
+              maxLength={2000}
+              value={d.details}
+              onChange={(event) => onChange({ ...d, details: event.target.value })}
+            />
+          </label>
+          <p className={e.hint}>Whoever you tag in the Post decides. If you tag no one, any Editor of the Space can.</p>
+        </>
+      )}
       {d.type === "poll" && (
         <>
           <fieldset>
@@ -166,15 +240,17 @@ export function NativeDefinitionEditor({
                 onChange={(closesAt) => onChange({ ...d, closesAt })}
               />
             )}
-            <label className={e.toggle}>
-              <span>Close responses</span>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={d.closed}
-                onChange={(event) => onChange({ ...d, closed: event.target.checked })}
-              />
-            </label>
+            {!creating && (
+              <label className={e.toggle}>
+                <span>Close responses</span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={d.closed}
+                  onChange={(event) => onChange({ ...d, closed: event.target.checked })}
+                />
+              </label>
+            )}
           </fieldset>
         </>
       )}
@@ -241,6 +317,15 @@ export function NativeDefinitionEditor({
                 <option value="shared">Everyone together</option>
                 <option value="personal">Each person privately</option>
               </Select>
+            </label>
+            <label className={e.toggle}>
+              <span>Anyone can add items</span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={d.adding === "anyone"}
+                onChange={(event) => onChange({ ...d, adding: event.target.checked ? "anyone" : "author" })}
+              />
             </label>
           </fieldset>
         </>
@@ -337,24 +422,28 @@ export function NativeDefinitionEditor({
                 <option value="named">Names shared with this Space</option>
               </Select>
             </label>
-            <label className={e.toggle}>
-              <span>Close responses</span>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={d.closed}
-                onChange={(event) => onChange({ ...d, closed: event.target.checked })}
-              />
-            </label>
-            <label className={e.toggle}>
-              <span>Canceled</span>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={d.canceled}
-                onChange={(event) => onChange({ ...d, canceled: event.target.checked })}
-              />
-            </label>
+            {!creating && (
+              <label className={e.toggle}>
+                <span>Close responses</span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={d.closed}
+                  onChange={(event) => onChange({ ...d, closed: event.target.checked })}
+                />
+              </label>
+            )}
+            {!creating && (
+              <label className={e.toggle}>
+                <span>Canceled</span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={d.canceled}
+                  onChange={(event) => onChange({ ...d, canceled: event.target.checked })}
+                />
+              </label>
+            )}
           </fieldset>
         </>
       )}

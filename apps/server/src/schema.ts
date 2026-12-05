@@ -216,6 +216,40 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       )`,
     ],
   },
+  {
+    name: "0010-widgets",
+    statements: [
+      // A poll, a list, an event or an approval in a Post. What it asks is `definition`; its
+      // place among the Post's text is in the Post's body, by id. `version` goes up when what it
+      // asks changes, `revision` with every answer too.
+      `create table widget (
+        id text primary key,
+        post_id text not null references post(id) on delete cascade,
+        position integer not null default 0,
+        type text not null check (type in ('poll', 'checklist', 'event', 'approval')),
+        definition jsonb not null,
+        version integer not null default 1,
+        revision integer not null default 1,
+        created_by text not null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      )`,
+      `create index widget_post on widget (post_id, position)`,
+      `create index widget_latest on widget (created_at desc, id)`,
+      // One answer to a widget: a person's vote or reply, a tick on a list, an approval's decision.
+      // `owner` is whose answer it is, or '*' for what everyone shares; `actor_id` is who gave it.
+      `create table widget_answer (
+        widget_id text not null references widget(id) on delete cascade,
+        owner text not null,
+        key text not null,
+        value text not null,
+        actor_id text not null,
+        note text not null default '',
+        updated_at timestamptz not null default now(),
+        primary key (widget_id, owner, key)
+      )`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

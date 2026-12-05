@@ -19,6 +19,17 @@ import {
 } from "./ui/synced-draft-files";
 import { NativeWidgetCoordinator } from "./ui/native-widget-coordinator";
 import { PostPartsEditor, pendingFileId } from "./ui/post-parts-editor";
+import { defaultNative, nativeProblem, tidyNative } from "./ui/native-widget-editor";
+import type { NativeWidgetDefinition } from "@zo-feed/contracts";
+import type { Glyph } from "./glyphs";
+
+/** What the composer's + menu offers to put in a Post besides files and tags. */
+const WIDGET_CHOICES: readonly (readonly [NativeWidgetDefinition["type"], string, Glyph])[] = [
+  ["poll", "Poll", "chart"],
+  ["checklist", "List", "check"],
+  ["event", "Event", "calendar"],
+  ["approval", "Approval", "verified"],
+];
 import {
   cloudTagStudioHint,
   editablePostParts,
@@ -342,6 +353,17 @@ export function StudioApp({
   const draftFileRecovery = composerMachine.kind === "recoveringFiles";
   /** Changes the open draft, as the person does. */
   const editDraft = (change: (draft: Draft) => Draft) => dispatchComposer({ type: "edit", change });
+  /** Puts a new poll, list, event or approval under the Post's text, ready to fill in. */
+  const addWidget = (type: NativeWidgetDefinition["type"]) => {
+    if (inlineReply) dispatchComposer({ type: "expand" });
+    editDraft((d) => ({
+      ...d,
+      parts: [
+        ...(d.parts ?? []),
+        { id: `widget:${crypto.randomUUID()}`, kind: "native_widget", widget: { definition: defaultNative(type) } },
+      ],
+    }));
+  };
   const [commandSearch, setCommandSearch] = useState(false);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -1382,6 +1404,14 @@ export function StudioApp({
       return { ...p, artifactId: id };
     });
     if (text) parts.unshift({ id: `introduction:${draft.clientId}`, kind: "text", text });
+    // A widget is posted without the blank rows nobody filled in, and one that is not ready says what to fix.
+    for (const [index, part] of parts.entries()) {
+      if (part.kind !== "native_widget" || !part.widget.definition) continue;
+      const definition = tidyNative(part.widget.definition as NativeWidgetDefinition);
+      const problem = nativeProblem(definition);
+      if (problem) throw new Error(problem);
+      parts[index] = { ...part, widget: { definition } };
+    }
     const used = new Set(
       parts.flatMap((p) =>
         p.kind === "native_widget"
@@ -2185,6 +2215,12 @@ export function StudioApp({
               { label: "Files", icon: "file", disabled: !canUpload, onSelect: () => upload.current?.click() },
               { ...pickerEntries.people, onSelect: () => setPicker({ for: "post", tab: "people" }) },
               { ...pickerEntries.resources, onSelect: () => setPicker({ for: "post", tab: "resources" }) },
+              ...WIDGET_CHOICES.map(([type, label, icon], index) => ({
+                label,
+                icon,
+                ...(index === 0 ? { separator: true } : {}),
+                onSelect: () => addWidget(type),
+              })),
               ...(inlineReply
                 ? [
                     {
@@ -2907,11 +2943,13 @@ export function StudioApp({
                                       : "Nothing has been posted here yet."
                                     : view === "profile" && profileTab === "media"
                                       ? "Photos and videos posted here show up in this tab."
-                                      : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
-                                        ? "Zo Feed doesn’t show these yet."
-                                        : writableSpaces.length
-                                          ? "Share a thought, a question or an update with your workspace."
-                                          : "You haven’t been added to a Space yet. A workspace owner, or whoever made a Space, can add you as a Viewer or an Editor."
+                                      : view === "profile" && profileTab === "widgets"
+                                        ? "Polls, lists, events and approvals posted here show up in this tab, with everyone’s answers."
+                                        : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
+                                          ? "Zo Feed doesn’t show these yet."
+                                          : writableSpaces.length
+                                            ? "Share a thought, a question or an update with your workspace."
+                                            : "You haven’t been added to a Space yet. A workspace owner, or whoever made a Space, can add you as a Viewer or an Editor."
                               }
                             >
                               {view !== "liked" &&

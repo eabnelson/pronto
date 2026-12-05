@@ -7,7 +7,15 @@ export function widgetSharePath(id: string): string {
 const key = z.string().min(1).max(160);
 const label = z.string().trim().min(1).max(200);
 const instant = z.iso.datetime({ offset: true });
-const item = z.object({ id: key, label, archived: z.boolean().default(false) }).strict();
+const item = z
+  .object({
+    id: key,
+    label,
+    archived: z.boolean().default(false),
+    /** Who added the item, when someone other than the list's maker did. */
+    addedBy: key.optional(),
+  })
+  .strict();
 const unique = (items: { id: string }[]) => new Set(items.map((i) => i.id)).size === items.length;
 export const nativeWidgetDefinitionSchema = z
   .discriminatedUnion("type", [
@@ -32,6 +40,8 @@ export const nativeWidgetDefinitionSchema = z
         type: z.literal("checklist"),
         title: z.string().trim().max(200).default(""),
         mode: z.enum(["shared", "personal"]).default("shared"),
+        /** Who may add items: the list's maker only, or anyone who can see it. */
+        adding: z.enum(["author", "anyone"]).default("author"),
         items: z
           .array(item)
           .max(200)
@@ -68,6 +78,15 @@ export const nativeWidgetDefinitionSchema = z
         canceled: z.boolean().default(false),
         closed: z.boolean().default(false),
         guestList: z.enum(["totals", "named"]).default("totals"),
+      })
+      .strict(),
+    z
+      .object({
+        /** A yes-or-no request: whoever the Post tags decides, or any Editor of its Space when it tags no one. */
+        type: z.literal("approval"),
+        title: label,
+        details: z.string().max(2000).default(""),
+        closed: z.boolean().default(false),
       })
       .strict(),
   ])
@@ -183,6 +202,14 @@ export const nativeMutationSchema = z.discriminatedUnion("operation", [
       completed: z.boolean(),
     })
     .strict(),
+  z.object({ operation: z.literal("add"), itemId: key, label }).strict(),
+  z
+    .object({
+      operation: z.literal("decide"),
+      decision: z.enum(["approved", "declined"]).nullable(),
+      note: z.string().trim().max(500).default(""),
+    })
+    .strict(),
 ]);
 export type NativeMutation = z.infer<typeof nativeMutationSchema>;
 export interface NativeWidgetPerson {
@@ -207,13 +234,21 @@ export interface NativeWidgetSnapshot {
   completed: Record<string, boolean>;
   participants?: (NativeWidgetPerson & { response: string })[];
   completedBy?: Record<string, NativeWidgetPerson>;
+  /** A list anyone may add to: whether the reader may add an item now. */
+  canAdd?: boolean;
+  /** An approval: who may decide, whether the reader may, and what was decided. */
+  approvers?: NativeWidgetPerson[];
+  canDecide?: boolean;
+  decision?: { value: "approved" | "declined"; by: NativeWidgetPerson; note: string; at: string } | null;
 }
 export function nativeWidgetClosed(d: NativeWidgetDefinition, now = Date.now()) {
   return d.type === "poll"
     ? d.closed || (!!d.closesAt && Date.parse(d.closesAt) <= now)
     : d.type === "event"
       ? d.closed || d.canceled
-      : false;
+      : d.type === "approval"
+        ? d.closed
+        : false;
 }
 /** Definition invariants apply to every update, including version restore. */
 export function nativeDefinitionChangeAllowed(
@@ -232,6 +267,9 @@ export function nativeDefinitionChangeAllowed(
     );
   }
   if (before.type === "checklist" && after.type === "checklist") return before.mode === after.mode;
+  // What was decided stays what was asked.
+  if (before.type === "approval" && after.type === "approval")
+    return !hasResponses || (before.title === after.title && before.details === after.details);
   if (before.type === "event" && after.type === "event")
     return !(hasResponses && before.guestList === "totals" && after.guestList === "named");
   return true;

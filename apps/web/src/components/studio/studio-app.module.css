@@ -6166,3 +6166,67 @@ button.deviceAgentLink:focus-visible strong {
 .resourceCard .linkPreviewBody strong {
   -webkit-line-clamp: 1;
 }
+.nativeTitle {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+.nativeAdd {
+  display: flex;
+  gap: 8px;
+}
+.nativeAdd input,
+.nativeDecide input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--widget-control-radius, 10px);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+}
+.nativeDetails {
+  white-space: pre-wrap;
+  color: var(--muted);
+}
+.nativeDecision {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--widget-control-height);
+  padding: 10px 12px;
+  border-radius: var(--widget-control-radius);
+  background: var(--raised);
+}
+.nativeDecision[data-decision="approved"] {
+  background: color-mix(in srgb, #1f9d55 16%, var(--canvas));
+}
+.nativeDecision[data-decision="declined"] {
+  background: color-mix(in srgb, var(--destructive, #d64545) 14%, var(--canvas));
+}
+.nativeNote {
+  margin: 0;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.nativeDecide {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nativeDecide [role="group"] {
+  display: flex;
+  gap: 8px;
+}
+.nativeDecide [role="group"] button {
+  flex: 1;
+}
+.nativeUndo {
+  align-self: flex-start;
+}
+.nativeEnd {
+  height: 16px;
+}

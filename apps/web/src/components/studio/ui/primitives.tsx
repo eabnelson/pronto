@@ -178,9 +178,10 @@ export const profileTabs = [
   { id: "posts", label: "Posts" },
   { id: "replies", label: "Replies" },
 ] as const;
-/** A Space's profile tabs: its Zo Websites, photos and videos, then every other file. */
+/** A Space's profile tabs: its polls, lists, events and approvals, its Zo Websites, photos and videos, then every other file. */
 export const spaceTabs = [
   { id: "posts", label: "Posts" },
+  { id: "widgets", label: "Widgets" },
   { id: "apps", label: "Websites" },
   { id: "media", label: "Media" },
   { id: "files", label: "Files" },

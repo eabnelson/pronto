@@ -23,6 +23,7 @@ export const ACTIVITY_NOTIFICATION_KINDS = [
   "custom",
   "approval.requested",
   "agent.added",
+  "post.decided",
 ] as const;
 export type ActivityNotificationKind = (typeof ACTIVITY_NOTIFICATION_KINDS)[number];
 
@@ -294,6 +295,22 @@ export const ACTIVITY_NOTIFICATIONS: Readonly<Record<ActivityNotificationKind, A
     reserved: true,
     render: (s) => ({ title: s.title?.trim() || "Your agent is asking for your OK", body: "" }),
     renderGroup: (count) => ({ title: `${plural(count, "request", "requests")} from your agents`, body: "" }),
+  },
+  "post.decided": {
+    label: "Decisions",
+    description: "Someone approves or declines what you asked for in a Post.",
+    priority: 45,
+    audience: "member",
+    defaults: { inApp: true, push: true },
+    spaceLevel: "default",
+    render: (s) => ({
+      title: s.title?.trim() || `${someone(s.actorName)} answered your request`,
+      body: excerpt(s.excerpt),
+    }),
+    renderGroup: (count, s) => ({
+      title: `${plural(count, "decision", "decisions")} in ${space(s.spaceName)}`,
+      body: "",
+    }),
   },
 };
 

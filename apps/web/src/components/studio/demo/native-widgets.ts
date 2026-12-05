@@ -28,6 +28,15 @@ export function createDemoWidgets(
   const snapshot = (value: NativeWidgetSnapshot): NativeWidgetSnapshot => ({
     ...structuredClone(value),
     canParticipate: !nativeWidgetClosed(value.definition),
+    // The sample's reader is an Editor of every Space and posted nothing here, so it may add and decide.
+    ...(value.definition.type === "checklist" ? { canAdd: !nativeWidgetClosed(value.definition) } : {}),
+    ...(value.definition.type === "approval"
+      ? {
+          canDecide: !nativeWidgetClosed(value.definition),
+          approvers: value.approvers ?? [],
+          decision: value.decision ?? null,
+        }
+      : {}),
     counts:
       value.definition.type === "poll" &&
       value.definition.results === "after_voting" &&
@@ -112,8 +121,7 @@ export function createDemoWidgets(
       if (intents.get(key) !== digest) throw new Error("This response retry has changed.");
       return snapshot(current);
     }
-    if (request.versionId !== current.versionId || request.expectedRevision !== current.revision)
-      throw new Error("The Widget changed. Refresh and try again.");
+    if (request.versionId !== current.versionId) throw new Error("The Widget changed. Refresh and try again.");
     if (nativeWidgetClosed(current.definition)) throw new Error("Responses are closed.");
     const next = structuredClone(current),
       d = next.definition,
@@ -138,6 +146,21 @@ export function createDemoWidgets(
       if (next.ownResponse) next.counts[next.ownResponse] = Math.max(0, (next.counts[next.ownResponse] ?? 0) - 1);
       next.ownResponse = response;
       if (response) next.counts[response] = (next.counts[response] ?? 0) + 1;
+    } else if (m.operation === "add" && d.type === "checklist") {
+      if (!d.items.some((i) => i.id === m.itemId)) d.items.push({ id: m.itemId, label: m.label, archived: false });
+    } else if (m.operation === "decide" && d.type === "approval") {
+      next.decision = m.decision
+        ? {
+            value: m.decision,
+            note: m.note,
+            at: new Date().toISOString(),
+            by: {
+              principalId: viewerPrincipalId,
+              name: next.viewerName ?? "You",
+              avatarUrl: next.viewerAvatarUrl ?? null,
+            },
+          }
+        : null;
     } else throw new Error("Choose an action supported by this Widget.");
     next.revision++;
     intents.set(key, digest);

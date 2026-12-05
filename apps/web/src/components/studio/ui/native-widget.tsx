@@ -3,7 +3,7 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type C
 import { WIDGET_CONTROL_STYLE, WIDGET_RSVP_CHOICES } from "@zo-feed/live";
 import type { NativeMutation, NativeWidgetSnapshot } from "@zo-feed/contracts";
 import { nativeWidgetClosed, nativeTimeOffset, nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
-import { NativeDefinitionEditor } from "./native-widget-editor";
+import { NativeDefinitionEditor, nativeProblem } from "./native-widget-editor";
 import type { NativeWidgetDefinition } from "@zo-feed/contracts";
 import { useNativeWidgetCoordinator } from "./native-widget-coordinator";
 import { useNativeWidgetResponse } from "./native-widget-response";
@@ -143,27 +143,15 @@ export function NativeWidget({
   const [unavailable, setUnavailable] = useState(false);
   const editFormId = useId();
   const [editing, setEditing] = useState<NativeWidgetDefinition | null>(null),
+    [adding, setAdding] = useState(""),
+    [note, setNote] = useState(""),
     [showAll, setShowAll] = useState(false),
     [editingBusy, setBusy] = useState(false),
     [editError, setError] = useState("");
   const busy = editingBusy || response.saving;
   const error = editError || response.error;
   const editCheck = editing ? nativeWidgetDefinitionSchema.safeParse(editing) : null;
-  const editIssue = editCheck && !editCheck.success ? editCheck.error.issues[0] : null;
-  const editProblem = editIssue
-    ? ({
-        title: "Enter a title of up to 200 characters.",
-        choices: "Give every choice a name of up to 200 characters.",
-        items: "Give every item a name of up to 200 characters.",
-        timeZone: "Choose a valid time zone.",
-        startsAt: "Choose a valid start date and time.",
-        endsAt: "Choose a valid end date and time.",
-        closesAt: "Choose a valid closing date and time.",
-        link: "Use a complete https:// link.",
-        description: "Keep the description under 2,000 characters.",
-        location: "Keep the location under 500 characters.",
-      }[String(editIssue.path[0])] ?? editIssue.message)
-    : "";
+  const editProblem = editing && !editCheck?.success ? nativeProblem(editing) : "";
   const participationDisabled = preview || editingBusy || (response.canRetry && !!response.error);
   const recordRecentItem = useContext(RecentItemContext);
   const spaceId = useContext(RecentItemSpaceContext);
@@ -183,7 +171,9 @@ export function NativeWidget({
   );
   const d = current.definition,
     closed = nativeWidgetClosed(d);
-  const title = d.title || (d.type === "poll" ? "Poll" : "Checklist");
+  const title = d.title || { poll: "Poll", checklist: "List", event: "Event", approval: "Approval" }[d.type];
+  const approvers = current.approvers ?? [];
+  const decision = current.decision ?? null;
   const items = d.type === "checklist" ? d.items.filter((item) => !item.archived) : [];
   const eventDate = d.type === "event" ? new Date(d.startsAt) : null;
   const total = Object.values(current.counts ?? {}).reduce((sum, count) => sum + count, 0);
@@ -217,34 +207,42 @@ export function NativeWidget({
     return people;
   };
   const eventGuests = d.type === "event" && d.guestList === "named" ? peopleFor("going") : [];
+  const closable = (d.type === "poll" || d.type === "event" || d.type === "approval") && !closed;
   const menu = !preview && current.canEdit && (
     <Menu
       label={`${title} options`}
       items={[
         {
-          label: "Edit Widget",
+          label: "Edit",
           icon: "compose",
           disabled: busy,
           onSelect: () => setEditing(structuredClone(current.definition)),
         },
+        ...(closable
+          ? [
+              {
+                label: d.type === "approval" ? "Close request" : "Close responses",
+                icon: "close" as const,
+                disabled: busy,
+                onSelect: () => void update({ ...current.definition, closed: true } as NativeWidgetDefinition),
+              },
+            ]
+          : []),
       ]}
     />
   );
-  const update = async () => {
-    if (!editing || busy || !nativeWidgetDefinitionSchema.safeParse(editing).success) return;
+  const update = async (definition = editing) => {
+    if (!definition || busy || !nativeWidgetDefinitionSchema.safeParse(definition).success) return;
     setBusy(true);
     setError("");
     try {
-      await actions("artifact.update", {
-        resourceId: current.artifactId,
+      const result = await actions("studio.widget.update", {
+        artifactId: current.artifactId,
         baseVersionId: current.versionId,
-        payload: { content: editing },
+        definition,
       });
-      const result = await actions("studio.widget.read", {
-        artifactIds: [current.artifactId],
-      });
-      const next = (result.data as NativeWidgetSnapshot[])[0];
-      if (next) {
+      const next = result.data as NativeWidgetSnapshot | undefined;
+      if (next?.artifactId) {
         response.merge(next);
         coordinator?.publish(next);
       }
@@ -254,6 +252,12 @@ export function NativeWidget({
     } finally {
       setBusy(false);
     }
+  };
+  const addItem = () => {
+    const label = adding.trim();
+    if (!label) return;
+    save({ operation: "add", itemId: crypto.randomUUID(), label });
+    setAdding("");
   };
   const controls = (all: boolean) => (
     <div className={s.nativeControls} aria-busy={!preview && busy}>
@@ -292,6 +296,105 @@ export function NativeWidget({
           {!full && !preview && d.items.filter((i) => !i.archived).length > 6 && (
             <button className={s.showMore} onClick={() => setShowAll((value) => !value)}>
               {all ? "Show fewer items" : `Show all ${d.items.filter((i) => !i.archived).length} items`}
+            </button>
+          )}
+          {!preview && current.canAdd && (
+            <form
+              className={s.nativeAdd}
+              onSubmit={(event) => {
+                event.preventDefault();
+                addItem();
+              }}
+            >
+              <input
+                aria-label={`Add an item to ${title}`}
+                placeholder="Add an item"
+                value={adding}
+                maxLength={200}
+                disabled={participationDisabled}
+                onChange={(event) => setAdding(event.target.value)}
+              />
+              <button type="submit" className={s.smallButton} disabled={participationDisabled || !adding.trim()}>
+                Add
+              </button>
+            </form>
+          )}
+        </>
+      )}
+      {d.type === "approval" && (
+        <>
+          {d.details && (
+            <p className={all ? s.nativeDetails : `${s.nativeDetails} ${s.nativeDescription}`}>{d.details}</p>
+          )}
+          <div className={s.nativeDecision} data-decision={decision?.value ?? "waiting"} aria-live="polite">
+            {decision ? (
+              <>
+                <IdentityBadge
+                  value={decision.by.avatarUrl ?? null}
+                  name={decision.by.name}
+                  seed={decision.by.principalId}
+                  size={22}
+                  round
+                />
+                <span>
+                  <strong>{decision.value === "approved" ? "Approved" : "Declined"}</strong> by{" "}
+                  {decision.by.principalId === current.viewerPrincipalId ? "you" : decision.by.name}
+                </span>
+              </>
+            ) : (
+              <span>
+                Waiting for{" "}
+                {approvers.length
+                  ? approvers.map((person) => person.name).join(approvers.length === 2 ? " or " : ", ")
+                  : "an Editor of this Space"}
+              </span>
+            )}
+          </div>
+          {decision?.note && <p className={s.nativeNote}>“{decision.note}”</p>}
+          {!preview && current.canDecide && !decision && (
+            <div className={s.nativeDecide}>
+              <input
+                aria-label="Note with your decision"
+                placeholder="Add a note (optional)"
+                value={note}
+                maxLength={500}
+                disabled={participationDisabled}
+                onChange={(event) => setNote(event.target.value)}
+              />
+              <div role="group" aria-label="Your decision">
+                <button
+                  type="button"
+                  className={`${s.button} ${s.primary}`}
+                  disabled={participationDisabled}
+                  onClick={() => {
+                    save({ operation: "decide", decision: "approved", note: note.trim() });
+                    setNote("");
+                  }}
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  className={s.button}
+                  disabled={participationDisabled}
+                  onClick={() => {
+                    save({ operation: "decide", decision: "declined", note: note.trim() });
+                    setNote("");
+                  }}
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          )}
+          {!preview && !closed && decision && decision.by.principalId === current.viewerPrincipalId && (
+            <button
+              type="button"
+              className={`${s.smallButton} ${s.nativeUndo}`}
+              disabled={participationDisabled}
+              onClick={() => save({ operation: "decide", decision: null, note: "" })}
+            >
+              Take back
             </button>
           )}
         </>
@@ -359,8 +462,10 @@ export function NativeWidget({
           {closed
             ? d.type === "event" && d.canceled
               ? "Canceled"
-              : "Responses closed"
-            : "Sign in with Space access to participate."}
+              : d.type === "approval"
+                ? "Closed"
+                : "Responses closed"
+            : "You can't answer here: you're not in this Space."}
         </small>
       )}
       {error && (
@@ -385,7 +490,7 @@ export function NativeWidget({
     <>
       {editing && (
         <Dialog
-          title="Edit Widget"
+          title={`Edit ${title}`}
           composer
           className={s.nativeEditDialog}
           onClose={() => {
@@ -412,7 +517,7 @@ export function NativeWidget({
             aria-busy={busy}
             onSubmit={(event) => {
               event.preventDefault();
-              void update();
+              void update(editing);
             }}
           >
             <fieldset disabled={busy} className={s.nativeEditFields}>
@@ -465,8 +570,15 @@ export function NativeWidget({
             {menu}
           </header>
         )}
+        {d.type !== "event" && d.title && (
+          <header className={s.nativeHeader}>
+            <strong className={s.nativeTitle}>{d.title}</strong>
+            {d.type === "approval" && menu}
+          </header>
+        )}
         {controls(full || showAll || d.type !== "checklist")}
-        {d.type !== "event" && (
+        {d.type === "approval" && <div className={s.nativeEnd} />}
+        {d.type !== "event" && d.type !== "approval" && (
           <footer className={s.nativeFooter}>
             <small className={s.muted}>
               {d.type === "checklist"

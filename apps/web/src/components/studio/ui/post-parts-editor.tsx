@@ -12,6 +12,7 @@ export function pendingFileId(file: File) {
   }
   return `pending-file:${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`;
 }
+const KIND: Record<string, string> = { poll: "poll", checklist: "list", event: "event", approval: "approval" };
 /** Existing content stays editable without a second layout workflow. */
 export function PostPartsEditor({
   parts,
@@ -48,6 +49,7 @@ export function PostPartsEditor({
             />
           ) : part.kind === "native_widget" && part.widget.definition ? (
             <NativeDefinitionEditor
+              creating
               value={part.widget.definition}
               onChange={(definition) => replace(i, { ...part, widget: { definition } })}
             />
@@ -76,10 +78,12 @@ export function PostPartsEditor({
           <button
             type="button"
             className={s.smallButton}
-            aria-label={`Remove content ${i + 1}`}
+            aria-label={`Remove ${KIND[part.kind === "native_widget" ? (part.widget.definition?.type ?? "") : ""] ?? `content ${i + 1}`}`}
             onClick={() => onChange(parts.filter((_, n) => n !== i))}
           >
-            Remove
+            {part.kind === "native_widget" && part.widget.definition
+              ? `Remove ${KIND[part.widget.definition.type]}`
+              : "Remove"}
           </button>
         </section>
       ))}

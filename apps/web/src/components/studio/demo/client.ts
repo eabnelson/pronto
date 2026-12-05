@@ -216,16 +216,18 @@ export function createDemoClient(now = Date.now()) {
     if (input.postFilter === "posts") posts = posts.filter((p) => !p.parentId);
     if (input.postFilter === "liked") posts = posts.filter((p) => p.liked);
     if (input.postFilter === "replies") posts = posts.filter((p) => p.parentId !== null);
-    if (["apps", "media", "files", "artifacts"].includes(text(input.postFilter)))
+    if (["widgets", "apps", "media", "files", "artifacts"].includes(text(input.postFilter)))
       posts = posts.filter((p) =>
         p.artifacts.some((a) =>
-          input.postFilter === "apps"
-            ? ["app", "native_widget"].includes(a.kind)
-            : input.postFilter === "media"
-              ? /^(image|video|audio)\//.test(a.mimeType ?? "")
-              : input.postFilter === "files"
-                ? !["app", "native_widget"].includes(a.kind) && !/^(image|video|audio)\//.test(a.mimeType ?? "")
-                : true,
+          input.postFilter === "widgets"
+            ? a.kind === "native_widget"
+            : input.postFilter === "apps"
+              ? ["app", "native_widget"].includes(a.kind)
+              : input.postFilter === "media"
+                ? /^(image|video|audio)\//.test(a.mimeType ?? "")
+                : input.postFilter === "files"
+                  ? !["app", "native_widget"].includes(a.kind) && !/^(image|video|audio)\//.test(a.mimeType ?? "")
+                  : true,
         ),
       );
     if (input.mode === "latest") posts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -633,6 +635,10 @@ export function createDemoClient(now = Date.now()) {
       }
       case "artifact.update":
         return widgets.update(text(input.resourceId), input.baseVersionId, payload.content);
+      case "cloud.widget.update": {
+        widgets.update(text(input.artifactId), input.baseVersionId, input.definition);
+        return widgets.read([text(input.artifactId)])[0];
+      }
       case "cloud.post.likes.read": {
         const post = requirePost(input.postId);
         const ids = [...(data.postLikers[post.id] ?? []), ...(post.liked ? [state.me.id] : [])];

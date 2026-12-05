@@ -4,6 +4,7 @@ import {
   savedNativeConversionSchema,
   nativeWidgetConversionSchema,
   nativeMutationSchema,
+  nativeWidgetDefinitionSchema,
   postBodySchema,
   type PostBody,
 } from "./native-widgets";
@@ -407,6 +408,11 @@ const post = z
     occurredAt: z.string().datetime({ offset: true }).optional(),
     ...content,
     body: postBodySchema.optional(),
+    /**
+     * Polls, lists, events and approvals to put under the text: the short way
+     * for an agent to ask people something. The apps send them in `body`.
+     */
+    widgets: z.array(nativeWidgetDefinitionSchema).min(1).max(6).optional(),
   })
   .strict()
   .refine((v) => v.afterPostId === undefined || v.parentId !== undefined, "afterPostId requires a parentId")
@@ -414,6 +420,7 @@ const post = z
   .refine(
     (v) =>
       (v.body?.parts.length ?? 0) > 0 ||
+      (v.widgets?.length ?? 0) > 0 ||
       v.text.length > 0 ||
       v.artifactIds.length > 0 ||
       v.quotedPostId !== undefined ||
@@ -444,6 +451,27 @@ export const cloudActionSchemas = {
       expectedRevision: z.number().int().nonnegative(),
       intentId: z.string().uuid(),
       mutation: nativeMutationSchema,
+    })
+    .strict(),
+  /** Changes what a widget asks, or closes it: only its Post's writer, or a workspace owner. */
+  "cloud.widget.update": z
+    .object({
+      studioId: id,
+      artifactId: id,
+      baseVersionId: id.optional(),
+      definition: nativeWidgetDefinitionSchema,
+    })
+    .strict(),
+  /** Answers a widget without the app's bookkeeping: a vote, an RSVP, a checked or added item, a decision. */
+  "cloud.widget.respond": z.object({ studioId: id, widgetId: id, mutation: nativeMutationSchema }).strict(),
+  /** The widgets in a Space, or on one Post, with who answered what, newest first. */
+  "cloud.widget.list": z
+    .object({
+      studioId: id,
+      spaceId: id.optional(),
+      postId: id.optional(),
+      open: z.boolean().optional(),
+      limit: z.number().int().min(1).max(50).default(20),
     })
     .strict(),
   "cloud.bootstrap": z.object({ studioId: id }).strict(),
@@ -480,7 +508,7 @@ export const cloudActionSchemas = {
       studioFilter: z.union([z.literal("own"), id]).optional(),
       postFilter: z
         // A Space's Apps, Media and Files tabs; `artifacts` is a person's single tab, Media and Files together.
-        .enum(["all", "posts", "activity", "replies", "apps", "media", "files", "artifacts", "liked"])
+        .enum(["all", "posts", "activity", "replies", "apps", "media", "files", "artifacts", "liked", "widgets"])
         .default("all"),
       limit: z.number().int().min(1).max(50).default(30),
       /** Quiet polling retains action context; an explicit refresh starts fresh. */

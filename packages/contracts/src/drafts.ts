@@ -4,14 +4,14 @@ import { nativeWidgetDefinitionSchema, nativeReferenceSchema } from "./native-wi
 const id = z.string().min(1).max(160);
 // Preserve unfinished forms without weakening the publishing contract.
 const choice = z.object({ id, label: z.string().max(200) }).strict();
-const [poll, checklist, event] = nativeWidgetDefinitionSchema.options;
+const [poll, checklist, event, approval] = nativeWidgetDefinitionSchema.options;
 const draftDefinition = z.discriminatedUnion("type", [
   poll.extend({
     choices: z.array(choice).max(8),
     closesAt: z.string().max(100).nullable().default(null),
   }),
   checklist.extend({
-    items: z.array(choice.extend({ archived: z.boolean().default(false) })).max(200),
+    items: z.array(choice.extend({ archived: z.boolean().default(false), addedBy: id.optional() })).max(200),
   }),
   event.extend({
     title: z.string().max(200),
@@ -20,6 +20,7 @@ const draftDefinition = z.discriminatedUnion("type", [
     endsAt: z.string().max(100).nullable().default(null),
     link: z.string().max(2000).nullable().default(null),
   }),
+  approval.extend({ title: z.string().max(200) }),
 ]);
 const draftWidget = nativeReferenceSchema.safeExtend({
   definition: draftDefinition.optional(),

@@ -8,10 +8,37 @@ type Intent = {
   intentId: string;
   base?: NativeWidgetSnapshot;
 };
-const target = (m: NativeMutation) => (m.operation === "check" ? `check:${m.itemId}` : m.operation);
+const target = (m: NativeMutation) =>
+  m.operation === "check" ? `check:${m.itemId}` : m.operation === "add" ? `add:${m.itemId}` : m.operation;
 
 /** Local presentation only. Revisions, hidden totals and participant identities stay server-owned. */
 function optimistic(snapshot: NativeWidgetSnapshot, mutation: NativeMutation): NativeWidgetSnapshot {
+  if (mutation.operation === "add")
+    return snapshot.definition.type === "checklist"
+      ? {
+          ...snapshot,
+          definition: {
+            ...snapshot.definition,
+            items: [...snapshot.definition.items, { id: mutation.itemId, label: mutation.label, archived: false }],
+          },
+        }
+      : snapshot;
+  if (mutation.operation === "decide")
+    return {
+      ...snapshot,
+      decision: mutation.decision
+        ? {
+            value: mutation.decision,
+            note: mutation.note,
+            at: new Date().toISOString(),
+            by: {
+              principalId: snapshot.viewerPrincipalId ?? "",
+              name: snapshot.viewerName ?? "You",
+              avatarUrl: snapshot.viewerAvatarUrl ?? null,
+            },
+          }
+        : null,
+    };
   if (mutation.operation === "check")
     return {
       ...snapshot,

@@ -12,7 +12,7 @@ export type CloudLocation = {
   /** A topic feed on Home, such as Tech; null for the whole Studio. */
   topic?: string | null;
   /** A person's Posts, Replies and Artifacts, or a Space's Posts, Apps, Media and Files. */
-  profileTab: "posts" | "replies" | "apps" | "media" | "files" | "artifacts";
+  profileTab: "posts" | "replies" | "widgets" | "apps" | "media" | "files" | "artifacts";
   activityFilter: "all" | "unread";
   searchFilter: string;
   query: string;
@@ -75,7 +75,7 @@ export function readCloudLocation(search: string, fallback: CloudLocation): Clou
     artifactId: p.get("artifact")?.slice(0, 160) ?? null,
     mode: "latest",
     topic: view ? null : (p.get("topic")?.slice(0, 80) ?? null),
-    profileTab: ["replies", "apps", "media", "files", "artifacts"].includes(p.get("tab") ?? "")
+    profileTab: ["replies", "widgets", "apps", "media", "files", "artifacts"].includes(p.get("tab") ?? "")
       ? (p.get("tab") as CloudLocation["profileTab"])
       : "posts",
     activityFilter: p.get("filter") === "unread" ? "unread" : "all",

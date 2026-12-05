@@ -1263,6 +1263,7 @@ describe("notifications", () => {
       { kind: "post.reply", enabled: true, inApp: true, channels: [] },
       { kind: "space.added", enabled: true, inApp: true, channels: [] },
       { kind: "post.created", enabled: true, inApp: true, channels: [] },
+      { kind: "post.decided", enabled: true, inApp: true, channels: [] },
     ]);
     await say(s, alex, "@sam_okafor one more");
     expect(await told(s, sam)).toHaveLength(2);
@@ -1324,5 +1325,229 @@ describe("notifications", () => {
     expect((await told(s, sam)).map((n) => [n.kind, n.title, n.body])).toEqual([
       ["post.reply", "Scout replied to your post", "Done. @Jo Lindqvist has the file."],
     ]);
+  });
+});
+
+describe("widgets in Posts", () => {
+  type Snapshot = import("@zo-feed/contracts").NativeWidgetSnapshot;
+  const read = (s: Server, caller: Caller, extra: Record<string, unknown> = {}) =>
+    s.handle(caller, "cloud.state.read", { mode: "latest", ...extra }) as Promise<FeedState>;
+  const say = (s: Server, caller: Caller, text: string, extra: Record<string, unknown> = {}) =>
+    s.handle(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text, ...extra }) as Promise<{ id: string }>;
+  const widgetOf = (state: FeedState, postId: string) =>
+    state.posts.find((p) => p.id === postId)!.artifacts.find((a) => a.kind === "native_widget")!;
+  const poll = {
+    type: "poll",
+    title: "Lunch",
+    choices: [
+      { id: "tacos", label: "Tacos" },
+      { id: "pho", label: "Pho" },
+    ],
+    results: "always",
+    voters: "named",
+  };
+
+  test("a poll is voted on by each person once, and each reader sees their own vote", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "Where to?", { widgets: [poll] });
+    const first = widgetOf(await read(s, alex), asked.id);
+    expect(first.name).toBe("Lunch");
+    const id = first.id;
+    const vote = (caller: Caller, choiceId: string | null) =>
+      s.handle(caller, "cloud.widget.mutate", {
+        artifactId: id,
+        versionId: first.versionId,
+        expectedRevision: 0,
+        intentId: crypto.randomUUID(),
+        mutation: { operation: "vote", choiceId },
+      }) as Promise<Snapshot>;
+    await vote(sam, "tacos");
+    await vote(jo, "pho");
+    const mine = await vote(sam, "pho");
+    expect(mine.ownResponse).toBe("pho");
+    expect(mine.counts).toEqual({ pho: 2 });
+    expect(mine.participants?.map((p) => p.name).sort()).toEqual(["Jo Lindqvist", "Sam Okafor"]);
+    const seen = widgetOf(await read(s, alex), asked.id).nativeWidget!;
+    expect(seen.ownResponse).toBeNull();
+    expect(seen.counts).toEqual({ pho: 2 });
+    // The Post keeps its text above the poll, in order.
+    const body = (await read(s, alex)).posts.find((p) => p.id === asked.id)!.body!;
+    expect(body.parts.map((part) => part.kind)).toEqual(["text", "native_widget"]);
+    expect((await refusal(vote(sam, "sushi"))).message).toContain("isn't in the poll");
+    // Agents read it in plain words.
+    const listed = (await s.handle(scout, "cloud.widget.list", { postId: asked.id })) as {
+      widgets: { summary: string; open: boolean }[];
+    };
+    expect(listed.widgets[0]!.summary).toContain("- Pho: 2 (Jo Lindqvist, Sam Okafor)");
+    expect(listed.widgets[0]!.open).toBe(true);
+  });
+
+  test("results after voting stay hidden until you vote or it closes, and only its maker closes it", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "Pick one", { widgets: [{ ...poll, results: "after_voting" }] });
+    const widget = widgetOf(await read(s, alex), asked.id);
+    await s.handle(sam, "cloud.widget.respond", {
+      widgetId: widget.id,
+      mutation: { operation: "vote", choiceId: "tacos" },
+    });
+    expect(widgetOf(await read(s, jo), asked.id).nativeWidget!.counts).toBeNull();
+    expect(widgetOf(await read(s, sam), asked.id).nativeWidget!.counts).toEqual({ tacos: 1 });
+    const closed = { ...widget.nativeWidget!.definition, closed: true };
+    expect(
+      (await refusal(s.handle(sam, "cloud.widget.update", { artifactId: widget.id, definition: closed }))).message,
+    ).toContain("Only whoever posted");
+    // Answered already: the choices stay, but it can still be closed.
+    const renamed = { ...widget.nativeWidget!.definition, title: "Dinner" };
+    expect(
+      (await refusal(s.handle(alex, "cloud.widget.update", { artifactId: widget.id, definition: renamed }))).message,
+    ).toContain("answered already");
+    await s.handle(alex, "cloud.widget.update", { artifactId: widget.id, definition: closed });
+    expect(widgetOf(await read(s, jo), asked.id).nativeWidget!.counts).toEqual({ tacos: 1 });
+    expect(
+      (
+        await refusal(
+          s.handle(jo, "cloud.widget.respond", {
+            widgetId: widget.id,
+            mutation: { operation: "vote", choiceId: "pho" },
+          }),
+        )
+      ).message,
+    ).toContain("closed");
+  });
+
+  test("a list anyone may add to, ticked together", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "What should we bring?", {
+      widgets: [
+        { type: "checklist", title: "Bring", mode: "shared", adding: "anyone", items: [{ id: "cups", label: "Cups" }] },
+      ],
+    });
+    const id = widgetOf(await read(s, alex), asked.id).id;
+    const respond = (caller: Caller, mutation: Record<string, unknown>) =>
+      s.handle(caller, "cloud.widget.respond", { widgetId: id, mutation }) as Promise<{
+        widget: Snapshot;
+        summary: string;
+      }>;
+    await respond(sam, { operation: "add", itemId: "ice", label: "Ice" });
+    // Adding the same item again, as a retry would, adds nothing.
+    await respond(sam, { operation: "add", itemId: "ice", label: "Ice" });
+    const ticked = await respond(jo, { operation: "check", itemId: "ice", completed: true });
+    expect(ticked.widget.definition.type === "checklist" && ticked.widget.definition.items.map((i) => i.label)).toEqual(
+      ["Cups", "Ice"],
+    );
+    expect(ticked.widget.completed).toEqual({ ice: true });
+    expect(ticked.widget.completedBy?.ice?.name).toBe("Jo Lindqvist");
+    expect(ticked.summary).toContain("[x] Ice (ticked by Jo Lindqvist), added by Sam Okafor");
+    expect(widgetOf(await read(s, alex), asked.id).nativeWidget!.completed).toEqual({ ice: true });
+    // A list only its maker adds to refuses everyone else.
+    const closedList = await say(s, alex, "Mine", {
+      widgets: [{ type: "checklist", title: "Mine", items: [{ id: "a", label: "A" }] }],
+    });
+    const other = widgetOf(await read(s, alex), closedList.id).id;
+    expect(
+      (
+        await refusal(
+          s.handle(sam, "cloud.widget.respond", {
+            widgetId: other,
+            mutation: { operation: "add", itemId: "b", label: "B" },
+          }),
+        )
+      ).message,
+    ).toContain("Only the list's maker");
+  });
+
+  test("an approval is decided by whoever the Post tags, and the asker hears what was decided", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "@sam_okafor can we ship it?", {
+      widgets: [{ type: "approval", title: "Ship the pricing page", details: "Copy is final." }],
+    });
+    const id = widgetOf(await read(s, alex), asked.id).id;
+    const decide = (caller: Caller, decision: string | null, note = "") =>
+      s.handle(caller, "cloud.widget.respond", { widgetId: id, mutation: { operation: "decide", decision, note } });
+    expect(widgetOf(await read(s, jo), asked.id).nativeWidget!.canDecide).toBe(false);
+    expect((await refusal(decide(jo, "approved"))).message).toContain("Only the people this Post tags");
+    const seen = widgetOf(await read(s, sam), asked.id).nativeWidget!;
+    expect(seen.canDecide).toBe(true);
+    expect(seen.approvers?.map((p) => p.name)).toEqual(["Sam Okafor"]);
+    await decide(sam, "approved", "Go");
+    const after = widgetOf(await read(s, alex), asked.id).nativeWidget!;
+    expect(after.decision).toMatchObject({ value: "approved", note: "Go", by: { name: "Sam Okafor" } });
+    const alexTold = (await read(s, alex)).notifications.map((n) => [n.kind, n.title]);
+    expect(alexTold).toContainEqual(["post.decided", "Sam Okafor approved “Ship the pricing page”"]);
+    expect((await refusal(decide(jo, null))).code).not.toBe("none");
+  });
+
+  test("an approval an agent asked for is sent back to it once a person decides", async () => {
+    const agents = localAgents((_agent, text) => (text.includes("approved") ? "Shipping now." : "(no reply)"));
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const asked = await say(s, scout, "May I deploy? @sam_okafor", {
+      widgets: [{ type: "approval", title: "Deploy to production" }],
+    });
+    const id = widgetOf(await read(s, sam), asked.id).id;
+    await s.handle(sam, "cloud.widget.respond", {
+      widgetId: id,
+      mutation: { operation: "decide", decision: "approved", note: "" },
+    });
+    expect(agents.sent).toHaveLength(1);
+    expect(agents.sent[0]!.text).toContain('Sam Okafor approved what you asked for in Zo Feed: "Deploy to production"');
+    const state = await read(s, sam);
+    expect(state.posts.find((p) => p.parentId === asked.id)?.text).toBe("Shipping now.");
+  });
+
+  test("a tagged agent reads a thread's widgets with every answer, and the Widgets tab finds them", async () => {
+    const agents = localAgents(() => "Tacos it is.");
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const asked = await say(s, alex, "Vote please", { widgets: [poll] });
+    const id = widgetOf(await read(s, alex), asked.id).id;
+    await s.handle(jo, "cloud.widget.respond", { widgetId: id, mutation: { operation: "vote", choiceId: "tacos" } });
+    await say(s, alex, "@scout what won?", { parentId: asked.id });
+    expect(agents.sent[0]!.text).toContain(`poll "Lunch", widget id ${id}, 1 voted:`);
+    expect(agents.sent[0]!.text).toContain("- Tacos: 1 (Jo Lindqvist)");
+    await say(s, alex, "No widget here");
+    const tab = await read(s, alex, { scopeId: (await read(s, alex)).homeId, postFilter: "widgets" });
+    expect(tab.posts.map((p) => p.id)).toEqual([asked.id]);
+  });
+
+  test("editing a Post keeps its widgets and their answers, and drops one it leaves out", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "Two questions", {
+      widgets: [poll, { type: "approval", title: "Book it" }],
+    });
+    const before = (await read(s, alex)).posts.find((p) => p.id === asked.id)!;
+    const [kept, dropped] = before.artifacts.filter((a) => a.kind === "native_widget");
+    await s.handle(sam, "cloud.widget.respond", {
+      widgetId: kept!.id,
+      mutation: { operation: "vote", choiceId: "pho" },
+    });
+    await s.handle(alex, "cloud.post.update", {
+      postId: asked.id,
+      revision: 1,
+      body: {
+        version: 1,
+        parts: [
+          { id: "text", kind: "text", text: "One question" },
+          { id: "w1", kind: "native_widget", widget: { artifactId: kept!.id } },
+        ],
+      },
+    });
+    const after = (await read(s, alex)).posts.find((p) => p.id === asked.id)!;
+    const widgets = after.artifacts.filter((a) => a.kind === "native_widget");
+    expect(widgets.map((w) => w.id)).toEqual([kept!.id]);
+    expect(widgets[0]!.nativeWidget!.counts).toEqual({ pho: 1 });
+    expect(dropped).toBeDefined();
+    // Someone else's widget can't be taken into a Post.
+    const other = await say(s, sam, "Mine", { widgets: [poll] });
+    const theirs = widgetOf(await read(s, sam), other.id).id;
+    expect(
+      (
+        await refusal(
+          s.handle(alex, "cloud.post.update", {
+            postId: asked.id,
+            revision: 2,
+            body: { version: 1, parts: [{ id: "w", kind: "native_widget", widget: { artifactId: theirs } }] },
+          }),
+        )
+      ).message,
+    ).toContain("only its own widgets");
   });
 });
