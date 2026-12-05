@@ -1,0 +1,540 @@
+import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { inflateRawSync } from "node:zlib";
+import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "../src/server/server-template.generated";
+import { advanceSetup, zipOne, type SetupCursor, type SetupDeps, type SetupProgress } from "../src/server/setup-core";
+
+const WORKSPACE = "wsp_test";
+const APP = "https://feed.example.test/oauth/client-metadata.json";
+
+/** Reads the one file out of an archive made by `zipOne`. */
+function unzipOne(archive: Uint8Array): { name: string; text: string } {
+  const bytes = Buffer.from(archive);
+  expect(bytes.readUInt32LE(0)).toBe(0x04034b50);
+  const packed = bytes.readUInt32LE(18);
+  const nameLength = bytes.readUInt16LE(26);
+  const name = bytes.subarray(30, 30 + nameLength).toString("utf8");
+  const text = inflateRawSync(bytes.subarray(30 + nameLength, 30 + nameLength + packed)).toString("utf8");
+  expect(text.length).toBe(bytes.readUInt32LE(22));
+  return { name, text };
+}
+
+type Row = Record<string, unknown> & { id: string };
+type Grant = { assignee: { type: string; id: string }; scope: { type: string; id: string }; policy_ids: string[] };
+
+/** A made-up Zo workspace that answers the actions setup uses, and counts what it was asked to make. */
+function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
+  let next = 0;
+  const id = (prefix: string) => `${prefix}_${++next}`;
+  const state = {
+    databases: [] as Row[],
+    functions: [] as (Row & {
+      revision: number;
+      active_deployment_id: string | null;
+      contract: boolean;
+      sources: Map<string, { archive?: Uint8Array; done: boolean }>;
+      builds: { id: string; status: string; source_id: string; polls: number }[];
+      deployments: { id: string; status: string; build_id: string; polls: number }[];
+    })[],
+    groups: [
+      { id: "res_owners", display_name: "Workspace owners" },
+      { id: "res_members", display_name: "Workspace members" },
+    ] as Row[],
+    policies: [{ id: "policy_zo_functions_use", workspace_id: null, display_name: "Use functions" }] as Row[],
+    folders: [] as { id: string; name: string; visibility: string }[],
+    sites: [] as (Row & { slug: string; generated_hostname: string; custom_hostname: null; revision: number })[],
+    routes: [] as { id: string; website_id: string; path: string; revision: number; state: string; target: any }[],
+    grants: [] as Grant[],
+    made: [] as string[],
+    uploads: new Map<string, { functionId: string; sourceId: string }>(),
+    failNext: new Map<string, number>(),
+    deployConflicts: 1,
+    buildFails: options.buildFails ?? 0,
+  };
+  const refuse = (status: number, code: string) => Object.assign(new Error(code), { status, code });
+  const page = <T>(key: string, rows: T[], query: Record<string, unknown> | undefined) => {
+    // Two rows a page, so the listing's cursor is followed.
+    const from = Number(query?.cursor ?? 0);
+    const slice = rows.slice(from, from + 2);
+    return { [key]: slice, next_cursor: from + 2 < rows.length ? String(from + 2) : null };
+  };
+
+  const ask = async (action: string, input: Record<string, unknown>, query?: Record<string, unknown>) => {
+    const left = state.failNext.get(action) ?? 0;
+    if (left > 0) {
+      state.failNext.set(action, left - 1);
+      throw refuse(503, "unavailable");
+    }
+    if (/\.(create|build|deploy|activate|publish|update)$|upload_source|publish_contract/u.test(action))
+      state.made.push(action);
+    const fn = () => state.functions.find((row) => row.id === input.function_id)!;
+    switch (action) {
+      case "zo.workspace.get":
+        return { display_name: "Test workspace", caller: { workspace_membership: options.membership ?? "owner" } };
+      case "zo.database.list":
+        return page("databases", state.databases, query);
+      case "zo.database.create": {
+        const row = { id: id("db"), display_name: input.display_name, visibility: input.visibility };
+        state.databases.push(row);
+        return row;
+      }
+      case "zo.function.list":
+        return page("functions", state.functions, query);
+      case "zo.function.create": {
+        const row = {
+          id: id("fn"),
+          display_name: input.display_name,
+          visibility: input.visibility,
+          revision: 1,
+          active_deployment_id: null,
+          contract: false,
+          sources: new Map(),
+          builds: [],
+          deployments: [],
+        };
+        state.functions.push(row);
+        return row;
+      }
+      case "zo.function.publish_contract": {
+        if (fn().contract) throw refuse(409, "conflict");
+        fn().contract = true;
+        return {};
+      }
+      case "zo.function.upload_source": {
+        const sourceId = id("src");
+        fn().sources.set(sourceId, { done: false });
+        const url = `https://uploads.example.test/${sourceId}`;
+        state.uploads.set(url, { functionId: fn().id, sourceId });
+        return { source_id: sourceId, upload_url: url, upload_method: "PUT", upload_headers: { "x-test": "1" } };
+      }
+      case "zo.function.complete_source": {
+        const source = fn().sources.get(String(input.source_id))!;
+        expect(source.archive?.length).toBe(Number(input.size_bytes));
+        expect(String(input.digest)).toMatch(/^[0-9a-f]{64}$/u);
+        source.done = true;
+        return {};
+      }
+      case "zo.function.build": {
+        expect(fn().sources.get(String(input.source_id))?.done).toBe(true);
+        const build = { id: id("build"), status: "building", source_id: String(input.source_id), polls: 0 };
+        fn().builds.unshift(build);
+        return { build_id: build.id, status: "building" };
+      }
+      case "zo.function.get": {
+        const row = fn();
+        for (const build of row.builds)
+          if (build.status === "building" && ++build.polls >= 2)
+            build.status = state.buildFails-- > 0 ? "failed" : "succeeded";
+        for (const deployment of row.deployments)
+          if (deployment.status === "queued" && ++deployment.polls >= 2) deployment.status = "ready";
+        return {
+          revision: row.revision,
+          active_deployment_id: row.active_deployment_id,
+          builds: row.builds,
+          deployments: row.deployments,
+        };
+      }
+      case "zo.function.deploy": {
+        if (state.deployConflicts-- > 0) throw refuse(409, "conflict");
+        expect(fn().builds.find((build) => build.id === input.build_id)?.status).toBe("succeeded");
+        const deployment = { id: id("dep"), status: "queued", build_id: String(input.build_id), polls: 0 };
+        fn().deployments.unshift(deployment);
+        return { deployment_id: deployment.id, status: "queued" };
+      }
+      case "zo.function.activate": {
+        const row = fn();
+        if (input.expected_revision !== row.revision) throw refuse(409, "conflict");
+        row.active_deployment_id = String(input.deployment_id);
+        row.revision++;
+        return { revision: row.revision };
+      }
+      case "zo.group.list":
+        return page("resources", state.groups, query);
+      case "zo.group.create": {
+        const row = { id: id("group"), display_name: input.name };
+        state.groups.push(row);
+        return row;
+      }
+      case "zo.policy.list":
+        return page("resources", state.policies, query);
+      case "zo.policy.get":
+        return state.policies.find((row) => row.id === input.policy_id)!;
+      case "zo.policy.create": {
+        const row = {
+          id: id("policy"),
+          workspace_id: input.workspace_id,
+          display_name: "",
+          cedar_text: input.cedar_text,
+          template_ids: input.template_ids,
+        };
+        state.policies.push(row);
+        return row;
+      }
+      case "zo.kb.list":
+        return page(
+          "entries",
+          state.folders.map((folder) => ({
+            kind: "folder",
+            effective_visibility: folder.visibility,
+            folder: { id: folder.id, name: folder.name },
+          })),
+          query,
+        );
+      case "zo.folder.create": {
+        const folder = { id: id("folder"), name: String(input.name), visibility: String(input.visibility) };
+        state.folders.push(folder);
+        return { id: folder.id };
+      }
+      case "zo.website.list":
+        return page("items", state.sites, query);
+      case "zo.website.get":
+        return state.sites.find((row) => row.id === input.website_id)!;
+      case "zo.website.create": {
+        const row = {
+          id: id("site"),
+          slug: String(input.slug),
+          generated_hostname: `${input.slug}-test.example.test`,
+          custom_hostname: null,
+          revision: 1,
+        };
+        state.sites.push(row);
+        return row;
+      }
+      case "zo.website_route.list":
+        return page(
+          "items",
+          state.routes.filter((route) => route.website_id === input.website_id),
+          query,
+        );
+      case "zo.website_route.create": {
+        const route = {
+          id: id("route"),
+          website_id: String(input.website_id),
+          path: String(input.path),
+          revision: 1,
+          state: "unpublished",
+          target: input.target,
+        };
+        state.routes.push(route);
+        return route;
+      }
+      case "zo.website_route.update": {
+        const route = state.routes.find((row) => row.id === input.route_id)!;
+        if (input.expected_revision !== route.revision) throw refuse(409, "conflict");
+        route.target = input.target;
+        route.revision++;
+        return route;
+      }
+      case "zo.website_route.publish": {
+        const route = state.routes.find((row) => row.id === input.route_id)!;
+        if (input.expected_revision !== route.revision) throw refuse(409, "conflict");
+        route.state = "published";
+        route.revision++;
+        return route;
+      }
+      case "zo.grant.list": {
+        const filter = (query?.filter as { assignee?: Grant["assignee"] } | undefined)?.assignee;
+        return page(
+          "grants",
+          state.grants.filter(
+            (grant) => !filter || (grant.assignee.type === filter.type && grant.assignee.id === filter.id),
+          ),
+          query,
+        );
+      }
+      case "zo.grant.create": {
+        state.grants.push({
+          assignee: input.assignee as Grant["assignee"],
+          scope: input.scope as Grant["scope"],
+          policy_ids: input.policy_ids as string[],
+        });
+        return { id: id("grant") };
+      }
+      default:
+        throw new Error(`The made-up Zo does not know ${action}.`);
+    }
+  };
+  const zo = ask as SetupDeps["zo"];
+
+  /** The config of the deployment the Website's route points at, read out of its archive. */
+  const serving = () => {
+    const route = state.routes.find((row) => row.path === "/" && row.state === "published");
+    const fn = state.functions.find((row) => row.id === route?.target?.function_id);
+    if (!route || !fn || fn.active_deployment_id !== route.target.deployment_id) return null;
+    const deployment = fn.deployments.find((row) => row.id === route.target.deployment_id);
+    const build = fn.builds.find((row) => row.id === deployment?.build_id);
+    const archive = fn.sources.get(build?.source_id ?? "")?.archive;
+    if (!archive) return null;
+    const { name, text } = unzipOne(archive);
+    expect(name).toBe("main.mjs");
+    const first = text.slice(0, text.indexOf("\n"));
+    return JSON.parse(first.replace(/^const __ZO_FEED_INSTALL__ = /u, "").replace(/;$/u, "")) as {
+      workspaceId: string;
+      clientIds: string[];
+      version: string;
+      [key: string]: unknown;
+    };
+  };
+
+  const deps = (clientId = APP, template = "export default 1;\n"): SetupDeps => ({
+    zo,
+    async put(url, headers, body) {
+      const upload = state.uploads.get(url)!;
+      expect(headers["x-test"]).toBe("1");
+      state.functions.find((row) => row.id === upload.functionId)!.sources.get(upload.sourceId)!.archive = body;
+    },
+    async health(host, workspaceId) {
+      const config = serving();
+      if (!config || host !== state.sites[0]?.generated_hostname) return null;
+      return { version: config.version, serves: config.workspaceId === workspaceId, clients: config.clientIds };
+    },
+    clientId,
+    template: { version: "9.9.9", digest: `digest of ${template}`, source: template },
+    now: () => 0,
+  });
+  return { state, zo, deps, serving };
+}
+
+/** Calls setup as the setup screen does, until it stops. */
+async function run(deps: SetupDeps, cursor: SetupCursor = {}) {
+  const seen: SetupProgress[] = [];
+  for (let turn = 0; turn < 40; turn++) {
+    const progress = await advanceSetup(deps, WORKSPACE, cursor);
+    seen.push(progress);
+    if (progress.state !== "working") return { progress, seen };
+    cursor = progress.cursor;
+  }
+  throw new Error("Setup did not finish.");
+}
+
+const policiesAt = (grants: Grant[], assignee: string, scope: string) =>
+  grants
+    .filter((grant) => grant.assignee.id === assignee && grant.scope.id === scope)
+    .flatMap((grant) => grant.policy_ids)
+    .sort();
+
+describe("the archive", () => {
+  test("is a zip other tools can open", () => {
+    const dir = mkdtempSync(join(tmpdir(), "zo-feed-zip-"));
+    try {
+      const text = "export const greeting = 'héllo';\n".repeat(400);
+      writeFileSync(join(dir, "server.zip"), zipOne("main.mjs", Buffer.from(text, "utf8")));
+      expect(spawnSync("unzip", ["-tq", join(dir, "server.zip")]).status).toBe(0);
+      const out = spawnSync("unzip", ["-p", join(dir, "server.zip"), "main.mjs"]);
+      expect(out.stdout.toString("utf8")).toBe(text);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the server this app carries starts with a workspace's ids put in front", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "zo-feed-template-"));
+    try {
+      const config = {
+        workspaceId: WORKSPACE,
+        workspaceName: "Test workspace",
+        databaseId: "db_1",
+        ownersGroupId: "res_owners",
+        clientIds: [APP],
+        version: `${SERVER_VERSION}+test`,
+      };
+      expect(SERVER_DIGEST).toMatch(/^[0-9a-f]{64}$/u);
+      const path = join(dir, "main.mjs");
+      writeFileSync(path, `const __ZO_FEED_INSTALL__ = ${JSON.stringify(config)};\n${SERVER_TEMPLATE}`);
+      const server = (await import(pathToFileURL(path).href)) as {
+        default(request: Request, ctx: unknown): Promise<Response>;
+        invoke: unknown;
+      };
+      expect(typeof server.invoke).toBe("function");
+      const mine = await server.default(new Request(`https://feed.example.test/health?workspace=${WORKSPACE}`), {});
+      expect(await mine.json()).toEqual({ service: "zo-feed", version: config.version, serves: true, clients: [APP] });
+      const other = await server.default(new Request("https://feed.example.test/health?workspace=wsp_other"), {});
+      expect(((await other.json()) as { serves: boolean }).serves).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("setting up a workspace", () => {
+  test("an owner's first sign-in makes everything and ends with a server that answers", async () => {
+    const zo = fakeZo();
+    const { progress, seen } = await run(zo.deps());
+    expect(progress.state).toBe("ready");
+    expect(seen.filter((step) => step.state === "working").map((step) => step.step)).toContain("build");
+
+    const { state } = zo;
+    expect(state.databases).toHaveLength(1);
+    expect(state.databases[0]!.visibility).toBe("protected");
+    expect(state.functions).toHaveLength(1);
+    expect(state.functions[0]!.visibility).toBe("protected");
+    expect(state.folders).toEqual([{ id: expect.any(String), name: "Zo Feed uploads", visibility: "protected" }]);
+    expect(state.sites.map((site) => site.slug)).toEqual(["zo-feed"]);
+    expect(state.groups.map((group) => group.display_name)).toEqual([
+      "Workspace owners",
+      "Workspace members",
+      "Zo Feed participants",
+    ]);
+    expect(state.routes).toHaveLength(1);
+    expect(state.routes[0]!.state).toBe("published");
+    expect(state.routes[0]!.target.deployment_id).toBe(state.functions[0]!.active_deployment_id);
+
+    const config = zo.serving()!;
+    expect(config).toMatchObject({
+      workspaceId: WORKSPACE,
+      workspaceName: "Test workspace",
+      databaseId: state.databases[0]!.id,
+      ownersGroupId: "res_owners",
+      uploadsFolderId: state.folders[0]!.id,
+      agentsGroupId: state.groups[2]!.id,
+      clientIds: [APP],
+    });
+    expect(config.version).toMatch(/^9\.9\.9\+[0-9a-f]{12}$/u);
+    if (progress.state === "ready") expect(progress.version).toBe(config.version);
+
+    // The server reaches its database, its folder and the workspace; members can find it; nobody else gets anything.
+    const fn = state.functions[0]!.id;
+    const custom = Object.fromEntries(
+      state.policies
+        .filter((row) => row.workspace_id === WORKSPACE)
+        .map((row) => [(row.template_ids as string[])[0], row.id]),
+    );
+    expect(Object.keys(custom).sort()).toEqual([
+      "zo_feed_find_server",
+      "zo_feed_sign_in",
+      "zo_feed_space_groups",
+      "zo_feed_uploads_create",
+      "zo_feed_uploads_keep",
+    ]);
+    expect(policiesAt(state.grants, fn, state.databases[0]!.id)).toEqual([
+      "policy_zo_database_execute",
+      "policy_zo_database_migrate",
+    ]);
+    expect(policiesAt(state.grants, fn, fn)).toEqual(["policy_zo_functions_read"]);
+    expect(policiesAt(state.grants, fn, state.folders[0]!.id)).toEqual(
+      [custom.zo_feed_uploads_create, custom.zo_feed_uploads_keep].sort(),
+    );
+    expect(policiesAt(state.grants, fn, WORKSPACE)).toEqual(
+      [
+        "policy_zo_agents_use",
+        "policy_zo_agents_view",
+        "policy_zo_permissions_read",
+        "policy_zo_tags_read",
+        "policy_zo_workspace_view",
+        custom.zo_feed_space_groups,
+        custom.zo_feed_uploads_create,
+      ].sort(),
+    );
+    expect(policiesAt(state.grants, state.groups[2]!.id, fn)).toEqual([
+      "policy_zo_functions_use",
+      "policy_zo_functions_view",
+    ]);
+    expect(policiesAt(state.grants, "res_members", state.sites[0]!.id)).toEqual([custom.zo_feed_find_server]);
+    expect(policiesAt(state.grants, "res_members", WORKSPACE)).toEqual([custom.zo_feed_sign_in]);
+    expect(state.grants).toHaveLength(7);
+  });
+
+  test("setting up again changes nothing", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const before = JSON.stringify([zo.state.grants, zo.state.routes, zo.state.policies.length]);
+    zo.state.made.length = 0;
+    const { progress, seen } = await run(zo.deps());
+    expect(progress.state).toBe("ready");
+    expect(seen).toHaveLength(2);
+    // The contract is offered again and refused as already there; nothing else is asked for.
+    expect(zo.state.made).toEqual(["zo.function.publish_contract"]);
+    expect(JSON.stringify([zo.state.grants, zo.state.routes, zo.state.policies.length])).toBe(before);
+  });
+
+  test("a setup that stopped half way is finished by starting it again", async () => {
+    const zo = fakeZo();
+    zo.state.failNext.set("zo.website.create", 1);
+    const first = await run(zo.deps());
+    expect(first.progress.state).toBe("failed");
+    expect(zo.state.databases).toHaveLength(1);
+    expect(zo.state.sites).toHaveLength(0);
+
+    const second = await run(zo.deps());
+    expect(second.progress.state).toBe("ready");
+    expect(zo.state.databases).toHaveLength(1);
+    expect(zo.state.functions).toHaveLength(1);
+    expect(zo.state.folders).toHaveLength(1);
+    expect(zo.state.groups).toHaveLength(3);
+    expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(5);
+    expect(zo.state.grants).toHaveLength(7);
+  });
+
+  test("a grant that lost a policy gets only that policy back", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const grant = zo.state.grants.find((row) => row.policy_ids.includes("policy_zo_database_migrate"))!;
+    grant.policy_ids = ["policy_zo_database_execute"];
+    await run(zo.deps());
+    expect(zo.state.grants).toHaveLength(8);
+    expect(zo.state.grants[7]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
+  });
+
+  test("another app's first owner sign-in teaches the server to take both apps", async () => {
+    const zo = fakeZo();
+    await run(zo.deps("zo-feed-dev"));
+    expect(zo.serving()!.clientIds).toEqual(["zo-feed-dev"]);
+    const first = zo.state.functions[0]!.active_deployment_id;
+
+    const { progress } = await run(zo.deps(APP));
+    expect(progress.state).toBe("ready");
+    expect(zo.serving()!.clientIds).toEqual([APP, "zo-feed-dev"].sort());
+    expect(zo.state.functions[0]!.active_deployment_id).not.toBe(first);
+    expect(zo.state.routes).toHaveLength(1);
+    expect(zo.state.routes[0]!.target.deployment_id).toBe(zo.state.functions[0]!.active_deployment_id);
+    expect(zo.state.databases).toHaveLength(1);
+    expect(zo.state.grants).toHaveLength(7);
+
+    // The first app still works, and asking from it again does not build anything.
+    zo.state.made.length = 0;
+    expect((await run(zo.deps("zo-feed-dev"))).progress.state).toBe("ready");
+    expect(zo.state.made).toEqual(["zo.function.publish_contract"]);
+  });
+
+  test("a newer server replaces the installed one and keeps the workspace's things", async () => {
+    const zo = fakeZo();
+    await run(zo.deps(APP, "export default 1;\n"));
+    const before = zo.serving()!.version;
+    await run(zo.deps(APP, "export default 2;\n"));
+    expect(zo.serving()!.version).not.toBe(before);
+    expect(zo.state.databases).toHaveLength(1);
+    expect(zo.state.functions[0]!.deployments).toHaveLength(2);
+  });
+
+  test("someone who is not an owner makes nothing", async () => {
+    const zo = fakeZo({ membership: "member" });
+    const { progress } = await run(zo.deps());
+    expect(progress.state).toBe("not_owner");
+    expect(zo.state.made).toEqual([]);
+  });
+
+  test("a build Zo could not finish is reported, and trying again builds afresh", async () => {
+    const zo = fakeZo({ buildFails: 1 });
+    const first = await run(zo.deps());
+    expect(first.progress).toMatchObject({ state: "failed", step: "build" });
+    if (first.progress.state !== "failed") throw new Error("unreachable");
+    expect(first.progress.cursor.buildId).toBeUndefined();
+
+    const second = await run(zo.deps(), first.progress.cursor);
+    expect(second.progress.state).toBe("ready");
+    expect(zo.state.functions[0]!.builds).toHaveLength(2);
+    expect(zo.state.databases).toHaveLength(1);
+  });
+
+  test("a folder of the same name that everyone can open is not used", async () => {
+    const zo = fakeZo();
+    zo.state.folders.push({ id: "folder_open", name: "Zo Feed uploads", visibility: "workspace" });
+    const { progress } = await run(zo.deps());
+    expect(progress).toMatchObject({ state: "failed", step: "prepare" });
+    expect(zo.state.functions[0]?.builds ?? []).toHaveLength(0);
+  });
+});

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { takePendingSignIn, withTokens, writeSession, type Session } from "@/src/server/session";
-import { discover } from "@/src/server/workspace";
+import { look } from "@/src/server/workspace";
 import { revoke, tokenRequest, ZO_AUTH, zoSession } from "@/src/server/zo";
 
 export const dynamic = "force-dynamic";
@@ -35,7 +35,7 @@ export async function GET(request: Request) {
       mine.map(async (workspace) => ({
         id: workspace.workspace_id,
         name: workspace.name,
-        host: await discover(tokens.access_token, workspace.workspace_id),
+        ...(await look(tokens.access_token, workspace.workspace_id)),
       })),
     );
     const empty: Session = {

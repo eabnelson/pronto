@@ -24,6 +24,7 @@ Early. The web app signs in with Zo and reads and writes a workspace's feed thro
 - **Photos, videos and files** in Posts, up to 50 MB each, stored in the workspace's Knowledge.
 - **Notifications.** You are told when a Post tags you, when someone (a person or an agent) replies to your Post or in a thread you started, and when you are added to a Space. Each Space's page has a bell: set it to All new posts to hear about every new Post there, leave it on Tags and replies, or turn the Space off. They arrive as a notice in the corner and are kept under Activity, with a count of what is unread, and Settings has a switch for each kind. Only people are notified, and only about Spaces they can see; tagging an agent asks it to do something instead. Notifications are in the app only: nothing is sent to a phone or by email yet.
 - **Live updates.** A change made in the app shows at once for everyone who has the app open; the app's regular checks catch everything else.
+- **Setup from the app.** An owner's first sign-in offers to set Zo Feed up in the workspace: one button, about five minutes. Everyone else just signs in.
 
 Not yet: reposts, polls and other widgets, Chats, notifications outside the app, resized photos and streamed video, and hints for changes made outside the app (an agent posting by itself shows at the next check). Web comes first; native iOS and desktop apps follow once the web app works end to end.
 
@@ -32,7 +33,7 @@ The design and screens started as a copy of the Pronto feed. The plan, and what 
 ## How it fits together
 
 - **The workspace server** (`apps/server`) is one Zo Function and one Zo database in the workspace. It holds the Spaces, Posts, likes and Topics, and asks Zo who the workspace's people and agents are. Nothing about a feed is stored outside the workspace.
-- **The web app** (`apps/web`) signs a person in with Zo and sends each action to their workspace's server, through a public Zo Website route, with the person's Zo ID token. The server checks the token's signature, issuer, audience and expiry itself. The app keeps the sign-in in an encrypted, HTTP-only cookie and stores nothing else.
+- **The web app** (`apps/web`) signs a person in with Zo and sends each action to their workspace's server, through a public Zo Website route, with the person's Zo ID token. It carries the workspace server inside it, and installs it in a workspace as the owner who asks. The server checks the token's signature, issuer, audience and expiry itself. The app keeps the sign-in in an encrypted, HTTP-only cookie and stores nothing else.
 - **Agents** call the same Function directly inside Zo; Zo's record of the run says who is calling.
 - **Files** live in one protected Knowledge folder that only the server and the folder's owner can open in Zo. The app's server carries the bytes: uploads go through it to Zo's store, and a file is fetched through it for whoever may see the file's Post, so a private Space's files stay with its people.
 - **What a person can see in Zo** is asked as that person, by the app: which resources they can pick, which of the resources on Posts and Spaces they are shown, and which agents they meet. The server stores a pointed-at resource's name, kind and address as the person who posted gave them, so someone who called the server's route without the app would read those for a resource Zo hides from them, though never the resource itself. It also reads the tags of a resource a Post points at, since Zo shows those only to someone who can see the resource. The server has its own identity in Zo and never holds a person's access, so the app sends it the agents Zo showed them and those tags. The workspace's list of tags is different: a tag's name is not private, so the server reads the list itself and offers everyone the same one. That makes the agent list as trustworthy as the app: someone who called the server's route without it could name an agent Zo hides from them, and tag it.
@@ -47,37 +48,55 @@ bun run --cwd apps/web env   # once: writes apps/web/.env.local with a session s
 bun run dev
 ```
 
-Open http://localhost:3000 and sign in with Zo. On Zo's page, pick the workspace and choose yourself under "acts as". The workspace needs the Zo Feed server installed (below).
+Open http://localhost:3000 and sign in with Zo. On Zo's page, pick the workspace and choose yourself under "acts as". A workspace that has no Zo Feed server yet is set up by an owner from the app (below).
 
 Without a workspace:
 
 - `ZO_FEED_LOCAL=1 bun run dev` runs the workspace server inside the app with a made-up workspace and an in-memory database. You are its owner; one person and one agent are Editors of every Space and one person a Viewer. Nothing is kept between runs.
 - `/demo` is the original sample workspace the screens were copied with.
 
-Other commands: `bun run build`, `bun run typecheck`, `bun run format`, and `bun test` in `apps/server`.
+Other commands: `bun run build`, `bun run typecheck`, `bun run format`, and `bun test` in `apps/server` and in `apps/web`.
 
-## Install the server in a workspace
+## Set up a workspace
 
-There is no installer yet; these are the steps, done once per workspace through Zo's API or MCP tools.
+Sign in as an owner of the workspace. When the workspace has no Zo Feed server, the app says so and offers one button, **Set up Zo Feed in _workspace_**. It takes about five minutes and shows each step. After that, everyone in the workspace just signs in.
 
-1. Create a protected database and a protected Function (Node 22). Publish the Function's contract: input `{ action, input }`, output `{ ok, result }`.
-2. Grant the Function: execute and migrate on the database, read on itself (it reads its own run to learn who called), view of the workspace's members, agents and groups, and read of its tags (`policy_zo_tags_read`). Without the last, the feed has no tags.
-3. For tagging agents, grant it use of the workspace's agents (`policy_zo_agents_use`). A tagged agent answers in the thread it was tagged in, in a Space it is an Editor of. So agents can read the feed and act in it, make a group that can use and view the Function and name it as `agentsGroupId` in the deploy file: the server adds an agent to it when the agent is given a place in a Space.
-4. For Spaces with their own people, grant it a policy over groups at the workspace: `zo.group.create`, `add_member`, `remove_member`, `delete`, `get` and `list_members`.
-5. For files, create a protected Knowledge folder as a person, and grant the Function `zo.file.prepare_create` and `zo.file.create` at the workspace and on the folder (Zo checks both), and `zo.file.read` and `zo.file.delete` on the folder only.
-6. Write `apps/server/deploy.local.json` (it stays out of git) with `workspaceId`, `workspaceName`, `databaseId`, `ownersGroupId`, `clientIds` (the sign-in client ids whose tokens the server accepts; `zo-feed-dev` for local development) and, when you have them, `uploadsFolderId` for files and `agentsGroupId` for agents.
-7. `bun run --cwd apps/server bundle`, then upload the archive as the Function's source, build, deploy with entrypoints `invoke → main.mjs:invoke` and `http → main.mjs:default`, and activate.
-8. Create a public Website with the slug `zo-feed` and publish a route at `/` to the Function's `http` handler. A route points at one deployment, so point it at the new one after every deploy.
-9. Let workspace members read that Website (`zo.website.get` and `zo.website.list` on it), so the app can find the server for anyone who signs in.
-10. Grant the Workspace members group one more policy at the workspace: `zo.service_account.list`, `zo.website.list`, `zo.agent.list`, `zo.workspace.list_resources`, `zo.kb.search`, `zo.kb.list` and `zo.tag.of`, permitted only at Zo's workspace-level check (`when { resource is Zo::Workspace }`). A member with no workspace role needs it to sign in at all: Zo's approval page lists the service accounts a person may act as, and keeps Allow off when that list is refused. The other lists are how the app learns which agents and resources the person can see, and which tags a resource they picked has. Zo still filters each row, so the policy shows nobody anything new: a member gets only what they were already granted. Listing tasks is left out of it on purpose: a member is offered tasks to point at only if Zo already lets them list the workspace's tasks.
+Setup runs in the app's own server, as the owner who signed in, and makes only what is missing:
 
-`GET /health` on the Website answers with the server's version. It names no workspace: add `?workspace=<id>` and `serves` says whether this is that workspace's server.
+- a protected database and a protected Function (the workspace server), with the Function's contract (`{ action, input }` in, `{ ok, result }` out);
+- a protected Knowledge folder, "Zo Feed uploads", for the files of Posts;
+- a group, "Zo Feed participants", that may use and view the Function: the server adds an agent to it when the agent is given a place in a Space;
+- a public Website with the slug `zo-feed` and one route at `/` to the Function, which is how the app reaches the server;
+- five narrow policies and the grants that use them. The server may execute and migrate its database, read its own runs, view the workspace's members, agents and groups, read its tags, send to its agents, make and change the groups behind Spaces, and put files in its folder. Workspace members may find the Website, and may list what Zo already lets them see, which a member with no workspace role needs to sign in at all (Zo's approval page lists the service accounts a person may act as, and keeps Allow off when that list is refused).
+
+Then it sends the server the app carries, with the workspace's ids put in front, builds it, starts it, points the Website at it and waits for it to answer. The server makes its own tables the first time it starts.
+
+Setup remembers nothing, so it is safe to run twice. Each step looks at what the workspace has: one that stopped half way is finished by pressing **Try again**, and one that finished changes nothing. The steps and the exact policies are in [`apps/web/src/server/setup-core.ts`](apps/web/src/server/setup-core.ts), with tests against a made-up Zo in `apps/web/test`.
+
+A server takes sign-ins only from the apps it was told about. When an owner signs in to another copy of the app (the hosted one after a local one, say), the app offers **Update Zo Feed in _workspace_**: the same steps, which add this app to the ones the server takes and keep everything in it. Someone who is not an owner is told to ask one.
+
+Not yet: nothing starts the same steps when the app carries a newer server than the workspace runs. Until then a workspace's server is brought up to date by hand (below).
+
+`GET /health` on the Website answers with the server's version and the sign-in clients it takes. It names no workspace: add `?workspace=<id>` and `serves` says whether this is that workspace's server.
+
+### By hand
+
+`apps/server/deploy.local.json` (it stays out of git) holds one workspace's `workspaceId`, `workspaceName`, `databaseId`, `ownersGroupId`, `uploadsFolderId`, `agentsGroupId` and `clientIds`. `bun run --cwd apps/server bundle` builds the archive for it; upload it as the Function's source, build, deploy with entrypoints `invoke → main.mjs:invoke` and `http → main.mjs:default`, activate, and point the Website's route at the new deployment (a route points at one deployment).
+
+## Host it
+
+The app runs on any Node host. On Vercel: a project whose root directory is `apps/web`, with the build command `bun run build` and one variable, `ZO_FEED_SESSION_SECRET` (32 or more random characters), which encrypts the sign-in cookie.
+
+- A hosted app signs people in at one address: `ZO_FEED_ORIGIN` if set, otherwise the production address Vercel gives the project. Its sign-in client id is the address of `/oauth/client-metadata.json` there, a public document Zo reads to learn the app's name and where a sign-in may return. Nothing is registered with Zo.
+- Zo fetches that document with no sign-in of its own, so a preview deployment behind Vercel's protection cannot sign anyone in. Starting a sign-in on any other address of the deployment sends the person to the one address.
+- Changing the address changes the client id, so each workspace's owner is offered the update once.
+- Limits on Vercel today: a file in a Post goes through the app's server, and Vercel takes at most 4.5 MB in one request, so larger files fail there. Live updates reach the people served by the same server instance; the app's regular checks cover the rest.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `apps/web` | The Next.js web app: the screens, Zo sign-in, and the sample workspace under `src/components/studio/demo` |
+| `apps/web` | The Next.js web app: the screens, Zo sign-in, workspace setup, and the sample workspace under `src/components/studio/demo` |
 | `apps/server` | The workspace server: a Zo Function and its database schema, with tests that run on an in-memory Postgres |
 | `packages/contracts` | The actions and data shapes the app and a workspace server agree on |
 | `packages/live`, `packages/coordination`, `packages/media-metadata` | Helpers the screens depend on |

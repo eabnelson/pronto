@@ -3,11 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "bun run ../server/scripts/template.ts",
     "dev": "next dev",
+    "prebuild": "bun run ../server/scripts/template.ts",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit",
-    "env": "bun run scripts/env.ts"
+    "pretypecheck": "bun run ../server/scripts/template.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test",
+    "env": "bun run scripts/env.ts",
+    "pretest": "bun run ../server/scripts/template.ts",
+    "test": "bun test"
   },
   "dependencies": {
     "@hugeicons/core-free-icons": "4.3.3",
@@ -35,6 +40,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "0.5.16",
     "@tailwindcss/postcss": "4.3.3",
+    "@types/bun": "1.4.3",
     "@types/node": "24.13.3",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",

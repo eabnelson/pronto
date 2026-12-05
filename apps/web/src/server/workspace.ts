@@ -4,7 +4,7 @@ import { seenAgents } from "./agents";
 import { changes, publish } from "./live";
 import { resourceAction, seeResources } from "./resources";
 import type { Session } from "./session";
-import { zoInvoke } from "./zo";
+import { CLIENT_ID, zoInvoke } from "./zo";
 
 /** ZO_FEED_LOCAL=1 runs the workspace server in this process with a made-up workspace and no Zo. */
 export const LOCAL = process.env.ZO_FEED_LOCAL === "1";
@@ -13,38 +13,76 @@ const WEBSITE_SLUG = "zo-feed";
 
 type ZoWebsite = { slug: string; generated_hostname: string | null; custom_hostname: string | null };
 
-/**
- * Where a workspace's Zo Feed server answers, or null when the workspace has
- * none. Found with one listing as the signed-in person, then confirmed by the
- * server's own health answer.
- */
-export async function discover(accessToken: string, workspaceId: string): Promise<string | null> {
-  let sites: ZoWebsite[];
+export type ServerHealth = { version: string; serves: boolean; clients?: string[] };
+
+/** A workspace server's own answer at an address, or null when no Zo Feed server answers there. */
+export async function health(host: string, workspaceId: string): Promise<ServerHealth | null> {
   try {
-    const result = await zoInvoke<{ items?: ZoWebsite[]; websites?: ZoWebsite[] }>(
-      accessToken,
-      workspaceId,
-      "zo.website.list",
-      { workspace_id: workspaceId },
-      { limit: 200 },
-    );
-    sites = result.items ?? result.websites ?? [];
-  } catch {
-    return null;
-  }
-  const site = sites.find((candidate) => candidate.slug === WEBSITE_SLUG);
-  const host = site?.custom_hostname ?? site?.generated_hostname;
-  if (!host) return null;
-  try {
-    const health = await fetch(`https://${host}/health?workspace=${encodeURIComponent(workspaceId)}`, {
+    const response = await fetch(`https://${host}/health?workspace=${encodeURIComponent(workspaceId)}`, {
       cache: "no-store",
       signal: AbortSignal.timeout(10_000),
     });
-    const body = (await health.json()) as { service?: string; serves?: boolean };
-    return health.ok && body.service === "zo-feed" && body.serves === true ? host : null;
+    const body = (await response.json()) as {
+      service?: unknown;
+      version?: unknown;
+      serves?: unknown;
+      clients?: unknown;
+    };
+    if (!response.ok || body.service !== "zo-feed") return null;
+    return {
+      version: typeof body.version === "string" ? body.version : "",
+      serves: body.serves === true,
+      ...(Array.isArray(body.clients)
+        ? { clients: body.clients.filter((id): id is string => typeof id === "string") }
+        : {}),
+    };
   } catch {
     return null;
   }
+}
+
+/** What a sign-in keeps of one workspace. */
+export type Place = {
+  /** Where its Zo Feed server answers, or null when it has none this app can use. */
+  host: string | null;
+  /** A Zo Feed server is there, but it does not take this app's sign-ins yet. */
+  installed: boolean;
+  /** This person is an owner, who can set Zo Feed up or let this app in. */
+  owner: boolean;
+};
+
+/**
+ * Looks for a workspace's Zo Feed server as the signed-in person: one listing
+ * to find its Website, then the server's own health answer, which must serve
+ * this workspace and take this app's sign-ins. When there is no server this
+ * app can use, it also asks whether the person is an owner.
+ */
+export async function look(accessToken: string, workspaceId: string): Promise<Place> {
+  const answer = await zoInvoke<{ items?: ZoWebsite[]; websites?: ZoWebsite[] }>(
+    accessToken,
+    workspaceId,
+    "zo.website.list",
+    { workspace_id: workspaceId },
+    { limit: 200 },
+  ).then(
+    (result) => {
+      const site = (result.items ?? result.websites ?? []).find((candidate) => candidate.slug === WEBSITE_SLUG);
+      const host = site?.custom_hostname ?? site?.generated_hostname;
+      return host ? health(host, workspaceId).then((found) => (found?.serves ? { host, found } : null)) : null;
+    },
+    () => null,
+  );
+  if (answer?.found.clients?.includes(CLIENT_ID)) return { host: answer.host, installed: true, owner: false };
+  const owner = await zoInvoke<{ caller?: { workspace_membership?: string } }>(
+    accessToken,
+    workspaceId,
+    "zo.workspace.get",
+    { workspace_id: workspaceId },
+  ).then(
+    (workspace) => workspace.caller?.workspace_membership === "owner",
+    () => false,
+  );
+  return { host: null, installed: answer !== null, owner };
 }
 
 type LocalServer = {

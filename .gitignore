@@ -19,3 +19,6 @@ npm-debug.log*
 
 # A deployment's own ids stay out of the repository.
 deploy.local.json
+dist-template/
+*.generated.ts
+.vercel

@@ -17,8 +17,12 @@ export type Session = {
   /** When Zo ends the whole sign-in (30 days after approval), in ms. */
   expiresAt: number;
   person: { id: string; name: string; email: string | null };
-  /** The approved workspaces, and where each one's Zo Feed server answers (null: not set up). */
-  workspaces: { id: string; name: string; host: string | null }[];
+  /**
+   * The approved workspaces, and where each one's Zo Feed server answers (null:
+   * not set up for this app). `installed` says a server is there that does not
+   * take this app yet; `owner` says the person can set it up themselves.
+   */
+  workspaces: { id: string; name: string; host: string | null; installed?: boolean; owner?: boolean }[];
 };
 
 const COOKIE = "zf_session";
@@ -35,13 +39,14 @@ function key(): Uint8Array {
   return createHash("sha256").update(secret).digest();
 }
 
-async function seal(value: unknown, expiresAt: number): Promise<string> {
+/** Encrypts a value only this server can read back, until `expiresAt`. */
+export async function seal(value: unknown, expiresAt: number): Promise<string> {
   return new EncryptJWT({ v: value as Record<string, unknown> })
     .setProtectedHeader({ alg: "dir", enc: "A256GCM" })
     .setExpirationTime(Math.floor(expiresAt / 1000))
     .encrypt(key());
 }
-async function unseal<T>(sealed: string): Promise<T | null> {
+export async function unseal<T>(sealed: string): Promise<T | null> {
   try {
     const { payload } = await jwtDecrypt(sealed, key());
     return (payload.v ?? null) as T | null;

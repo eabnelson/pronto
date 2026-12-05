@@ -20,6 +20,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "bundle": "bun run scripts/bundle.ts"
+    "bundle": "bun run scripts/bundle.ts",
+    "template": "bun run scripts/template.ts"
   }
 }

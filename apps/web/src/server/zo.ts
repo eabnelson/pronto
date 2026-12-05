@@ -5,12 +5,24 @@ export const ZO_AUTH = "https://auth.zo.computer";
 export const ZO_API = "https://api.zo.computer";
 export const ZO_RESOURCE = `${ZO_API}/zo-system-api`;
 
+const hosted =
+  process.env.ZO_FEED_ORIGIN ??
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined);
+/**
+ * The one address a hosted deployment signs people in at: ZO_FEED_ORIGIN, or
+ * the production address Vercel gives the project. Null on a computer.
+ */
+export const ORIGIN = hosted ? hosted.replace(/\/+$/u, "") : null;
+export const CLIENT_METADATA_PATH = "/oauth/client-metadata.json";
+export const CALLBACK_PATH = "/api/auth/callback";
+
 /**
  * The sign-in client. A plain id with a loopback redirect is Zo's "app on this
- * computer"; a hosted deployment sets ZO_FEED_CLIENT_ID to the https address of
- * its client metadata document.
+ * computer". A hosted deployment is known by the https address of its client
+ * metadata document, which Zo reads to learn the app's name and where a
+ * sign-in may return.
  */
-export const CLIENT_ID = process.env.ZO_FEED_CLIENT_ID ?? "zo-feed-dev";
+export const CLIENT_ID = process.env.ZO_FEED_CLIENT_ID ?? (ORIGIN ? `${ORIGIN}${CLIENT_METADATA_PATH}` : "zo-feed-dev");
 
 export type TokenSet = { access_token: string; refresh_token: string; id_token: string; expires_in: number };
 

@@ -162,6 +162,8 @@ export default async function handler(request: Request, ctx: Context): Promise<R
         service: "zo-feed",
         version: CONFIG.version,
         serves: new URL(request.url).searchParams.get("workspace") === CONFIG.workspaceId,
+        // The sign-in clients this server takes tokens from. An app that is not among them asks an owner to add it.
+        clients: CONFIG.clientIds,
       });
     if (request.method !== "POST" || !path.endsWith("/actions"))
       return reply(404, { ok: false, message: "Not found." });

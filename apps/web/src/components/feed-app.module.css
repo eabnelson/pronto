@@ -56,3 +56,60 @@
   color: inherit;
   text-decoration: underline;
 }
+.choice {
+  display: grid;
+  gap: 14px;
+}
+.steps {
+  list-style: none;
+  margin: 0 auto;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  opacity: 0.45;
+}
+.step[data-state="now"],
+.step[data-state="stopped"] {
+  opacity: 1;
+}
+.step[data-state="done"] {
+  opacity: 0.7;
+}
+.mark {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+}
+.step[data-state="done"] .mark {
+  background: currentColor;
+}
+.step[data-state="now"] .mark {
+  border-top-color: transparent;
+  animation: turn 0.9s linear infinite;
+}
+.step[data-state="stopped"] .mark {
+  border-color: #e5484d;
+  background: #e5484d;
+}
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .step[data-state="now"] .mark {
+    animation: none;
+    border-top-color: currentColor;
+    opacity: 0.6;
+  }
+}

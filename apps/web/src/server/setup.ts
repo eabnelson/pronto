@@ -1,0 +1,53 @@
+import "server-only";
+import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "./server-template.generated";
+import { seal, unseal, type Session } from "./session";
+import { advanceSetup, type SetupCursor, type SetupStep } from "./setup-core";
+import { health } from "./workspace";
+import { CLIENT_ID, zoInvoke } from "./zo";
+
+/** What the setup screen is told after each step. `cursor` is opaque to it: it hands it back with the next call. */
+export type SetupAnswer =
+  | { state: "working"; step: SetupStep; cursor: string; waitMs: number }
+  | { state: "ready"; host: string }
+  | { state: "not_owner" }
+  | { state: "failed"; message: string; cursor: string };
+
+type Sealed = { who: string; workspace: string; cursor: SetupCursor };
+/** A setup left alone this long starts over, which makes nothing twice. */
+const KEEP_MS = 2 * 60 * 60_000;
+
+/**
+ * One step of setting up Zo Feed in a workspace, as the signed-in person.
+ *
+ * Where the setup has got to travels with the page, encrypted, because this
+ * server keeps nothing. It names the addresses the next step asks, so it is
+ * only taken back from the person and workspace it was made for; anything else
+ * starts the setup again from what the workspace already has.
+ */
+export async function setupStep(session: Session, workspaceId: string, given: unknown): Promise<SetupAnswer> {
+  const kept = typeof given === "string" && given ? await unseal<Sealed>(given) : null;
+  const cursor = kept && kept.who === session.person.id && kept.workspace === workspaceId ? kept.cursor : {};
+  const keep = (next: SetupCursor) =>
+    seal({ who: session.person.id, workspace: workspaceId, cursor: next } satisfies Sealed, Date.now() + KEEP_MS);
+
+  const progress = await advanceSetup(
+    {
+      zo: (action, input, query) => zoInvoke(session.accessToken, workspaceId, action, input, query),
+      async put(url, headers, body) {
+        const response = await fetch(url, { method: "PUT", headers, body: new Uint8Array(body), cache: "no-store" });
+        if (!response.ok) throw new Error("Zo did not take the server's files.");
+      },
+      health,
+      clientId: CLIENT_ID,
+      template: { version: SERVER_VERSION, digest: SERVER_DIGEST, source: SERVER_TEMPLATE },
+    },
+    workspaceId,
+    cursor,
+  );
+  if (progress.state === "working")
+    return { state: "working", step: progress.step, cursor: await keep(progress.cursor), waitMs: progress.waitMs };
+  if (progress.state === "failed")
+    return { state: "failed", message: progress.message, cursor: await keep(progress.cursor) };
+  if (progress.state === "ready") return { state: "ready", host: progress.host };
+  return progress;
+}
