@@ -44,6 +44,7 @@ export function Sidebar({
   onNavigate,
   onCompose,
   onFeed,
+  onUpdate,
 }: {
   name: string;
   /** The Studio filter's choices (ADR 0054); tapping the Studio name offers them when there are any. */
@@ -61,6 +62,8 @@ export function Sidebar({
   onNavigate: (view: CloudView, actorId?: string) => void;
   onCompose: () => void;
   onFeed: (mode: "for-you" | "latest") => void;
+  /** Set for an owner when the workspace runs an older Zo Feed server than this app carries. */
+  onUpdate?: (() => void) | undefined;
 }) {
   const nav = (id: CloudView, label: string, icon: Glyph, callback?: () => void) => (
     <button
@@ -100,6 +103,16 @@ export function Sidebar({
       </button>
       {nav("search", "Search", "search")}
       {nav("activity", "Activity", "bell")}
+      {onUpdate && (
+        <button className={s.navButton} aria-label="Update Zo Feed" onClick={onUpdate}>
+          <span className={s.navIcon}>
+            <Icon name="update" />
+            <span className={s.navDot} aria-hidden />
+          </span>
+          <span className={s.navBridge} aria-hidden />
+          <span className={s.navLabel}>Update Zo Feed</span>
+        </button>
+      )}
       <div className={s.navGroup}>
         {/* Messages and Connections have nothing behind them in a Zo workspace yet. */}
         {nav("profile", "Profile", "profile")}

@@ -9,6 +9,7 @@
  */
 import {
   Add01Icon,
+  CloudDownloadIcon,
   AddressBookIcon,
   UserAdd01Icon,
   BadgeIcon,
@@ -307,6 +308,8 @@ export const glyphs = {
   send: MessagesIcon,
   sendMessage: ArrowUp02Icon,
   refresh: Refresh01Icon,
+  /** A newer Zo Feed server is ready for the workspace. */
+  update: CloudDownloadIcon,
   logout: Logout03Icon,
   delete: Delete02Icon,
   copy: Copy01Icon,

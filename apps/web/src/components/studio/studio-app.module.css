@@ -1501,6 +1501,16 @@
   text-align: center;
   box-shadow: 0 0 0 1.5px var(--canvas);
 }
+.navDot {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #e5484d;
+  box-shadow: 0 0 0 1.5px var(--canvas);
+}
 .sidebarSpaces {
   gap: 0;
 }

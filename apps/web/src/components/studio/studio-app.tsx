@@ -233,8 +233,11 @@ export function StudioApp({
   initialInput,
   embedded = false,
   betaAdmin = false,
+  onUpdate,
 }: {
   embedded?: boolean;
+  /** Set for an owner when a newer Zo Feed server is ready for the workspace; starts the update. */
+  onUpdate?: (() => void) | undefined;
   initial: CloudFeedState;
   betaAdmin?: boolean;
   initialScope?: string | undefined;
@@ -2467,6 +2470,7 @@ export function StudioApp({
                 onNavigate={navigate}
                 onCompose={() => compose()}
                 onFeed={selectFeed}
+                onUpdate={onUpdate}
               />
               <main className={s.main}>
                 <div ref={columns} className={s.columns} data-columns={view === "home" && columnTitle ? 2 : 1}>
@@ -2496,6 +2500,9 @@ export function StudioApp({
                         onTheme={writeTheme}
                         onSettings={() => navigate("settings")}
                         navigation={[
+                          ...(onUpdate
+                            ? [{ label: "Update Zo Feed", icon: "update" as const, onSelect: onUpdate }]
+                            : []),
                           {
                             label: "Spaces",
                             icon: "square",

@@ -199,30 +199,12 @@ export function FeedApp() {
 
   if (stage.kind === "ready")
     return (
-      <>
-        <StudioApp
-          initial={stage.initial}
-          initialDigest={stage.digest}
-          initialInput={{ mode: "latest", postFilter: "all" }}
-        />
-        {update && (
-          <div className={s.update} role="status">
-            <span>An update to Zo Feed is ready for {update.name}. It keeps everything in it.</span>
-            <button
-              className={s.updateButton}
-              onClick={() => {
-                setUpdate(null);
-                void setUp({ ...update, installed: true });
-              }}
-            >
-              Update
-            </button>
-            <button className={s.updateClose} aria-label="Not now" onClick={() => setUpdate(null)}>
-              ×
-            </button>
-          </div>
-        )}
-      </>
+      <StudioApp
+        initial={stage.initial}
+        initialDigest={stage.digest}
+        initialInput={{ mode: "latest", postFilter: "all" }}
+        onUpdate={update ? () => void setUp({ ...update, installed: true }) : undefined}
+      />
     );
 
   return (
