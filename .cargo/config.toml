@@ -1,0 +1,6 @@
+# getrandom's browser backend, and wasm SIMD (the canvas renderer's glyph fill is several times faster with it).
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "getrandom_backend=\"wasm_js\"", "-C", "target-feature=+simd128"]
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "13.0"

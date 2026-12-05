@@ -1,0 +1,13 @@
+[package]
+name = "feed-model"
+description = "The feed's data as the workspace server sends it, shared by every Zo Feed client."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

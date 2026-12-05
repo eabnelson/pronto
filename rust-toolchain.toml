@@ -1,0 +1,5 @@
+[toolchain]
+# Rune's own toolchain.
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown", "aarch64-apple-ios", "aarch64-apple-ios-sim"]

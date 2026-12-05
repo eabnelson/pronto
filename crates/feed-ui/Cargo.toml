@@ -1,0 +1,15 @@
+[package]
+name = "feed-ui"
+description = "Zo Feed's screens, drawn with Rune: the same views on macOS, iOS and the web."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+feed-model.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

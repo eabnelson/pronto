@@ -22,3 +22,6 @@ deploy.local.json
 dist-template/
 *.generated.ts
 .vercel
+
+# Rust builds.
+/target/

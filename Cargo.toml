@@ -1,0 +1,66 @@
+# The native and canvas clients: one Rust workspace drawn with Rune, for macOS, iOS and the web.
+# The Next.js app (apps/web) and the workspace server (apps/server) stay TypeScript.
+[workspace]
+resolver = "3"
+members = ["crates/feed-model", "crates/feed-ui", "apps/mac", "apps/canvas", "apps/ios"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+
+[workspace.dependencies]
+# Rune and rune-kit at one revision: the one OpenCode's Rune app ships with
+# (github.com/anomalyco/opencode-rune). Every [patch.crates-io] entry below stays at the same one
+# (scripts/check-rune-pin.sh checks it). Before moving it, run the iOS app in the Simulator: the
+# next Rune commits drew nothing there (2026-12-05, their own ios-hello too).
+rune = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2", features = ["markdown"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+feed-model = { path = "crates/feed-model" }
+feed-ui = { path = "crates/feed-ui" }
+
+[patch.crates-io]
+# Rune builds on its own copies of these crates (each one as published plus a patch kept in the
+# Rune repository). Keep every rev equal to the rune rev above.
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2" }
+
+# Dependencies build lightly optimised in dev; the crates that draw every frame build at full speed.
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+[profile.dev.package.rune]
+opt-level = 3
+[profile.dev.package.rune-text]
+opt-level = 3
+[profile.dev.package.rune-image]
+opt-level = 3
+[profile.dev.package.parley_engine]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+
+[profile.dev-fast]
+inherits = "dev"
+debug = 0
+codegen-units = 64
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"

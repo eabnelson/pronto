@@ -98,6 +98,23 @@ The app runs on any Node host. On Vercel: a project whose root directory is `app
 - Changing the address changes the client id, so each workspace's owner is offered the update once.
 - Limits on Vercel today: a file in a Post goes through the app's server, and Vercel takes at most 4.5 MB in one request, so a larger file goes up in 4 MiB pieces. Live updates reach the people served by the same server instance; the app's regular checks cover the rest.
 
+## Native and canvas apps (in progress)
+
+The Mac, iPhone and iPad apps, and the next web UI, are one set of screens written in Rust with [Rune](https://github.com/anomalyco/rune). Each platform's app is a thin shell around `crates/feed-ui`. The layout follows the window rather than the platform: from 760 points wide a sidebar shows the Spaces, narrower a tab bar does. For now they draw the sample feed only; reading and writing a real workspace comes next. The web app's current screens stay as the reference until the new ones match them, then they go.
+
+Needs Rust (the version in `rust-toolchain.toml` installs itself through rustup).
+
+```sh
+cargo run -p zo-feed-mac                                  # the Mac app
+target/debug/zo-feed --snap feed.png --scene dark --settle # a screenshot, no window (scenes: --list-scenes)
+cargo test -p feed-model -p feed-ui
+scripts/web-build.sh zo-feed-canvas --out target/web/canvas   # the web build (needs wasm-bindgen-cli 0.2.129)
+scripts/ios-app apps/ios --target sim --bundle-id io.example.zofeed --display-name "Zo Feed"
+scripts/check-rune-pin.sh                                 # Rune and its patches pinned at one revision
+```
+
+The sample feed in `crates/feed-model/fixtures` is written by `apps/server/scripts/sample-feed.ts`, which runs the real server in memory, and the icons in `crates/feed-ui/src/glyphs.rs` by `scripts/generate-glyphs.ts` from the web's icon map.
+
 ## Layout
 
 | Path | What it is |
@@ -107,6 +124,9 @@ The app runs on any Node host. On Vercel: a project whose root directory is `app
 | `packages/contracts` | The actions and data shapes the app and a workspace server agree on |
 | `packages/live`, `packages/coordination`, `packages/media-metadata` | Helpers the screens depend on |
 | `docs/plan` | The plan and its tickets |
+| `crates/feed-model` | The feed's data as a workspace server sends it, in Rust |
+| `crates/feed-ui` | The Rune screens every native and canvas app runs |
+| `apps/mac`, `apps/ios`, `apps/canvas` | The Mac, iPhone and iPad, and browser shells around `feed-ui` |
 
 ## License
 

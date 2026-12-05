@@ -1,0 +1,17 @@
+[package]
+name = "zo-feed-mac"
+description = "Zo Feed for Mac."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "zo-feed"
+path = "src/main.rs"
+
+[dependencies]
+feed-ui.workspace = true
+rune = { workspace = true, features = ["tooling"] }
+
+[lints]
+workspace = true

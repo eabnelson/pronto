@@ -1,0 +1,17 @@
+[package]
+name = "zo-feed-ios"
+description = "Zo Feed for iPhone and iPad."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "zo-feed-ios"
+path = "src/main.rs"
+
+[dependencies]
+feed-ui.workspace = true
+rune.workspace = true
+
+[lints]
+workspace = true
