@@ -223,7 +223,7 @@ export function FeedApp() {
             </a>
             <p className={s.hint}>
               On Zo’s page, pick the workspace and choose yourself under “acts as”.{" "}
-              <a href="/demo">See a sample workspace</a>
+              <a href="/demo">See a sample workspace</a> · <a href="/docs">How it works</a>
             </p>
           </>
         )}

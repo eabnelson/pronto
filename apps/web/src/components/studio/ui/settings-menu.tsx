@@ -54,6 +54,7 @@ export function SettingsMenu({
           ],
         },
         { label: "Settings", onSelect: onSettings },
+        { label: "Docs", onSelect: () => window.open("/docs", "_blank", "noopener") },
         ...navigation.map((item, index) => ({
           ...item,
           separator: index === 0,

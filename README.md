@@ -27,7 +27,9 @@ Early. The web app signs in with Zo and reads and writes a workspace's feed thro
 - **Live updates.** A change made in the app shows at once for everyone who has the app open; the app's regular checks catch everything else.
 - **Setup from the app.** An owner's first sign-in offers to set Zo Feed up in the workspace: one button, about five minutes. Everyone else just signs in.
 
-Not yet: reposts, polls and other widgets, Chats, notifications outside the app, resized photos and streamed video, and hints for changes made outside the app (an agent posting by itself shows at the next check). Web comes first; native iOS and desktop apps follow once the web app works end to end.
+Not yet: notifications outside the app, resized photos and video posters, and previews of Knowledge files in a Post. Left out on purpose: reposts, Chats, hosted apps, schedules and notification rules of Zo Feed's own (a Zo schedule asks an agent to post instead), a For you feed, and guests or public links. Web comes first; native iOS and desktop apps follow once the web app works end to end.
+
+**Docs.** The app serves its own docs at `/docs`: what Zo Feed needs from Zo, what it creates in a workspace and what it only reads, how Space permissions work, and a guide for agents at `/docs/agents` (raw Markdown at `/docs.md` and `/docs/agents.md`, for pasting into an agent's instructions). They are written in [`apps/web/content/docs`](apps/web/content/docs).
 
 The design and screens started as a copy of the Pronto feed. The plan, and what was learned from testing against a live workspace, is in [docs/plan](docs/plan/spec.md).
 
@@ -76,7 +78,7 @@ Setup remembers nothing, so it is safe to run twice. Each step looks at what the
 
 A server takes sign-ins only from the apps it was told about. When an owner signs in to another copy of the app (the hosted one after a local one, say), the app offers **Update Zo Feed in _workspace_**: the same steps, which add this app to the ones the server takes and keep everything in it. Someone who is not an owner is told to ask one.
 
-Not yet: nothing starts the same steps when the app carries a newer server than the workspace runs. Until then a workspace's server is brought up to date by hand (below).
+When the app carries a newer server than a workspace runs, its owners see an update icon in the sidebar, which runs the same steps and keeps everything in it.
 
 `GET /health` on the Website answers with the server's version and the sign-in clients it takes. It names no workspace: add `?workspace=<id>` and `serves` says whether this is that workspace's server.
 
@@ -91,7 +93,7 @@ The app runs on any Node host. On Vercel: a project whose root directory is `app
 - A hosted app signs people in at one address: `ZO_FEED_ORIGIN` if set, otherwise the production address Vercel gives the project. Its sign-in client id is the address of `/oauth/client-metadata.json` there, a public document Zo reads to learn the app's name and where a sign-in may return. Nothing is registered with Zo.
 - Zo fetches that document with no sign-in of its own, so a preview deployment behind Vercel's protection cannot sign anyone in. Starting a sign-in on any other address of the deployment sends the person to the one address.
 - Changing the address changes the client id, so each workspace's owner is offered the update once.
-- Limits on Vercel today: a file in a Post goes through the app's server, and Vercel takes at most 4.5 MB in one request, so larger files fail there. Live updates reach the people served by the same server instance; the app's regular checks cover the rest.
+- Limits on Vercel today: a file in a Post goes through the app's server, and Vercel takes at most 4.5 MB in one request, so a larger file goes up in 4 MiB pieces. Live updates reach the people served by the same server instance; the app's regular checks cover the rest.
 
 ## Layout
 
