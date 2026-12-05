@@ -3027,7 +3027,7 @@ export function StudioApp({
                           ))}
                           {!visibleNotifications.length && (
                             <Empty
-                              icon="heart"
+                              icon="bell"
                               title="You’re all caught up"
                               text="Tags, replies, and new posts in spaces you set to All new posts appear here."
                             />
@@ -3151,8 +3151,7 @@ export function StudioApp({
                     { id: "home", label: "Feed", icon: "home" },
                     { id: "spaces", label: "Spaces", icon: "square" },
                     { id: "create", label: "Create post", icon: "plus" },
-                    { id: "activity", label: "Activity", icon: "heart" },
-                    { id: "people", label: "Contacts", icon: "at" },
+                    { id: "activity", label: "Activity", icon: "bell" },
                     { id: "search", label: "Search", icon: "search" },
                   ] as const
                 ).map((n) => (

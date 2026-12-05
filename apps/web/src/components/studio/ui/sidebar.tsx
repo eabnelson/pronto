@@ -26,7 +26,7 @@ export const primaryNavigation: {
   { id: "home", label: "Feed", icon: "home" },
   { id: "agent", label: "Messages", icon: "messages" },
   { id: "search", label: "Search", icon: "search" },
-  { id: "activity", label: "Activity", icon: "heart" },
+  { id: "activity", label: "Activity", icon: "bell" },
   { id: "profile", label: "Profile", icon: "profile" },
 ];
 export function Sidebar({
@@ -99,7 +99,7 @@ export function Sidebar({
         <span className={s.navLabel}>New post</span>
       </button>
       {nav("search", "Search", "search")}
-      {nav("activity", "Activity", "heart")}
+      {nav("activity", "Activity", "bell")}
       <div className={s.navGroup}>
         {/* Messages and Connections have nothing behind them in a Zo workspace yet. */}
         {nav("profile", "Profile", "profile")}
