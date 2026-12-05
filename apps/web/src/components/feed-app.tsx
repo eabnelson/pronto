@@ -175,11 +175,13 @@ export function FeedApp() {
   const [update, setUpdate] = useState<Workspace | null>(null);
   const readyWorkspace = stage.kind === "ready" ? stage.workspace : null;
   useEffect(() => {
+    // Each time a feed opens, including after an update, ask again.
+    setUpdate(null);
     if (!readyWorkspace) return;
     let live = true;
     fetch(`/api/setup?workspace=${encodeURIComponent(readyWorkspace.id)}`, { cache: "no-store" })
       .then((response) => response.json() as Promise<{ update?: boolean }>)
-      .then((answer) => live && answer.update === true && setUpdate(readyWorkspace))
+      .then((answer) => live && setUpdate(answer.update === true ? readyWorkspace : null))
       .catch(() => undefined);
     return () => {
       live = false;

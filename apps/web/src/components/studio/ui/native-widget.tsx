@@ -303,7 +303,7 @@ export function NativeWidget({
           <NativeOptions
             rows={d.choices.map((choice) => ({
               ...choice,
-              selected: current.ownResponse === choice.id,
+              selected: several ? picked.has(choice.id) : current.ownResponse === choice.id,
               count: current.counts?.[choice.id] ?? 0,
               people: peopleFor(choice.id),
             }))}
