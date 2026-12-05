@@ -250,6 +250,17 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       )`,
     ],
   },
+  {
+    name: "0011-change-mark-and-more-widgets",
+    statements: [
+      // Moves on every change to the feed, so the apps hear about changes an agent makes by itself.
+      `create sequence if not exists change_mark`,
+      // A "find a time" poll and a short form join the widgets.
+      `alter table widget drop constraint if exists widget_type_check`,
+      `alter table widget add constraint widget_type_check
+        check (type in ('poll', 'checklist', 'event', 'approval', 'schedule', 'form'))`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

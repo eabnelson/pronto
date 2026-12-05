@@ -14,6 +14,25 @@ export interface Db {
   migrate(statements: readonly Statement[]): Promise<void>;
 }
 
+const WRITES = /^\s*(insert|update|delete)\b/i;
+const WITH_WRITES = /^\s*with\b[\s\S]*\b(insert|update|delete)\b/i;
+
+/**
+ * Counts every change made through this database, by anyone: a person in the
+ * app, an agent calling the Function by itself, or the server on its own. The
+ * apps watch the count and read again when it moves.
+ */
+export function markChanges(db: Db): Db {
+  return {
+    migrate: (statements) => db.migrate(statements),
+    async run(statements) {
+      if (!statements.some(({ sql }) => WRITES.test(sql) || WITH_WRITES.test(sql))) return db.run(statements);
+      const out = await db.run([...statements, { sql: `select null::text as data from nextval('change_mark')` }]);
+      return out.slice(0, statements.length);
+    },
+  };
+}
+
 /** Postgres refused a statement. `constraint` names the rule a write broke, when there is one. */
 export class SqlError extends Error {
   override readonly name = "SqlError";

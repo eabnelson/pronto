@@ -47,6 +47,29 @@ function optimistic(snapshot: NativeWidgetSnapshot, mutation: NativeMutation): N
         [mutation.itemId]: mutation.completed,
       },
     };
+  if (mutation.operation === "choose") {
+    const before = new Set(snapshot.ownResponses ?? []),
+      after = new Set(mutation.choiceIds);
+    const counts = snapshot.counts && { ...snapshot.counts };
+    if (counts) {
+      for (const id of before) if (!after.has(id)) counts[id] = Math.max(0, (counts[id] ?? 0) - 1);
+      for (const id of after) if (!before.has(id)) counts[id] = (counts[id] ?? 0) + 1;
+    }
+    const next = { ...snapshot, ownResponses: mutation.choiceIds, counts };
+    if (snapshot.responseCount !== undefined)
+      next.responseCount =
+        snapshot.responseCount + (after.size && !before.size ? 1 : !after.size && before.size ? -1 : 0);
+    return next;
+  }
+  if (mutation.operation === "submit") {
+    const answers = Object.fromEntries(Object.entries(mutation.answers).filter(([, value]) => value.trim()));
+    const had = Object.keys(snapshot.ownAnswers ?? {}).length > 0,
+      has = Object.keys(answers).length > 0;
+    const next = { ...snapshot, ownAnswers: answers };
+    if (snapshot.responseCount !== undefined)
+      next.responseCount = snapshot.responseCount + (has && !had ? 1 : !has && had ? -1 : 0);
+    return next;
+  }
   const ownResponse = mutation.operation === "vote" ? mutation.choiceId : mutation.response;
   const counts = snapshot.counts && { ...snapshot.counts };
   if (counts && snapshot.ownResponse !== ownResponse) {

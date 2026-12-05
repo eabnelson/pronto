@@ -9,12 +9,15 @@ export function SettingsMenu({
   onSettings,
   navigation = [],
   mobile = false,
+  dot = false,
 }: {
   theme: ThemePreference;
   onTheme: (theme: ThemePreference) => void;
   onSettings: () => void;
   navigation?: MenuItem[];
   mobile?: boolean;
+  /** Something in the menu wants attention, such as an update. */
+  dot?: boolean;
 }) {
   return (
     <Menu
@@ -58,6 +61,7 @@ export function SettingsMenu({
       ]}
     >
       <Icon name="menu" size={24} />
+      {dot && <span className={s.navDot} />}
       <span className={s.navLabel}>Settings</span>
     </Menu>
   );

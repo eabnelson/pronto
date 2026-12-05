@@ -8,7 +8,8 @@ import {
 } from "@zo-feed/contracts";
 
 /**
- * A widget is a poll, a list, an event or an approval that lives in a Post.
+ * A widget is a poll, a list, an event, an approval, a "find a time" poll or a
+ * few questions, living in a Post.
  * Its definition is what it asks; its answers are rows of their own, one per
  * person and question, so two people answering at once never undo each other.
  */
@@ -46,7 +47,7 @@ export type AnswerRow = {
 export const widgetsJson = (postRow: string) => `(select json_agg(json_build_object(
     'id', w.id, 'post_id', w.post_id, 'space_id', ${postRow}.space_id, 'author_id', ${postRow}.author_id,
     'position', w.position, 'type', w.type, 'definition', w.definition, 'version', w.version,
-    'revision', w.revision, 'created_at', w.created_at,
+    'revision', w.revision, 'created_at', w.created_at, 'post_text', ${postRow}.text,
     'answers', (select json_agg(json_build_object('owner', a.owner, 'key', a.key, 'value', a.value,
                  'actor_id', a.actor_id, 'note', a.note, 'updated_at', a.updated_at) order by a.updated_at, a.owner)
                from widget_answer a where a.widget_id = w.id))
@@ -66,7 +67,36 @@ export function widgetTitle(definition: NativeWidgetDefinition, postText?: strin
     .find((part) => part.trim())
     ?.trim();
   if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
-  return { poll: "Poll", checklist: "List", event: "Event", approval: "Approval" }[definition.type];
+  return DEFAULT_TITLES[definition.type];
+}
+
+export const DEFAULT_TITLES: Record<NativeWidgetDefinition["type"], string> = {
+  poll: "Poll",
+  checklist: "List",
+  event: "Event",
+  approval: "Approval",
+  schedule: "Find a time",
+  form: "Questions",
+};
+
+/** Where a poll that takes several choices, or "find a time", keeps each pick: one row per person and choice. */
+export const pickPrefix = (d: NativeWidgetDefinition): string | null =>
+  d.type === "schedule" ? "slot:" : d.type === "poll" && d.multiple ? "vote:" : null;
+
+/** A time in words, in the widget's own time zone: "Fri, Dec 11, 6:00 PM EST". */
+export function timeInWords(startsAt: string, endsAt: string | null, timeZone: string): string {
+  const format = new Intl.DateTimeFormat("en-US", {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+    timeZoneName: "short",
+  });
+  const start = new Date(startsAt);
+  const end = endsAt ? new Date(endsAt) : null;
+  return end && end > start ? format.formatRange(start, end) : format.format(start);
 }
 
 /**
@@ -120,6 +150,8 @@ function fresh(definition: NativeWidgetDefinition): NativeWidgetDefinition {
   };
   if (definition.type === "poll") return { ...definition, choices: unique(definition.choices) };
   if (definition.type === "checklist") return { ...definition, items: unique(definition.items) };
+  if (definition.type === "schedule") return { ...definition, slots: unique(definition.slots), chosen: null };
+  if (definition.type === "form") return { ...definition, fields: unique(definition.fields) };
   return definition;
 }
 
@@ -203,6 +235,54 @@ export function snapshotOf(row: WidgetRow, reader: WidgetReader, ctx: WidgetCont
         : null,
     };
   }
+  if (d.type === "form") {
+    const given = answers.filter((answer) => answer.key.startsWith("field:"));
+    const byOwner = new Map<string, Record<string, string>>();
+    for (const answer of given) {
+      const entry = byOwner.get(answer.owner) ?? {};
+      entry[answer.key.slice("field:".length)] = answer.value;
+      byOwner.set(answer.owner, entry);
+    }
+    const visible = d.answers === "everyone" || canEdit || reader.id === row.author_id;
+    return {
+      ...base,
+      ownResponse: null,
+      counts: null,
+      completed: {},
+      responseCount: byOwner.size,
+      ownAnswers: byOwner.get(reader.id) ?? {},
+      ...(visible
+        ? { responses: [...byOwner].map(([owner, values]) => ({ ...ctx.person(owner), answers: values })) }
+        : {}),
+    };
+  }
+  if (d.type === "schedule" || (d.type === "poll" && d.multiple)) {
+    const prefix = pickPrefix(d)!;
+    const picks = answers.filter((answer) => answer.key.startsWith(prefix));
+    const own = picks.filter((pick) => pick.owner === reader.id).map((pick) => pick.key.slice(prefix.length));
+    const hidden = d.type === "poll" && d.results === "after_voting" && own.length === 0 && !closed;
+    const counts: Record<string, number> = {};
+    for (const pick of picks) {
+      const id = pick.key.slice(prefix.length);
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return {
+      ...base,
+      ownResponse: own[0] ?? null,
+      ownResponses: own,
+      counts: hidden ? null : counts,
+      completed: {},
+      responseCount: new Set(picks.map((pick) => pick.owner)).size,
+      ...(d.voters === "named" && !hidden
+        ? {
+            participants: picks.map((pick) => ({
+              ...ctx.person(pick.owner),
+              response: pick.key.slice(prefix.length),
+            })),
+          }
+        : {}),
+    };
+  }
   // A poll's votes, or an event's replies: one answer per person.
   const key = d.type === "poll" ? "vote" : "rsvp";
   const votes = answers.filter((answer) => answer.key === key);
@@ -216,6 +296,7 @@ export function snapshotOf(row: WidgetRow, reader: WidgetReader, ctx: WidgetCont
     ownResponse: own,
     counts: hidden ? null : counts,
     completed: {},
+    responseCount: votes.length,
     ...(named && !hidden
       ? { participants: votes.map((vote) => ({ ...ctx.person(vote.owner), response: vote.value })) }
       : {}),
@@ -237,6 +318,30 @@ export function refusal(
     if (mutation.choiceId && !d.choices.some((choice) => choice.id === mutation.choiceId))
       return "That choice isn't in the poll.";
     return null;
+  }
+  if (mutation.operation === "choose") {
+    if (d.type === "schedule")
+      return mutation.choiceIds.every((id) => d.slots.some((slot) => slot.id === id))
+        ? null
+        : "That time isn't one of the choices.";
+    if (d.type !== "poll") return 'Only a poll or a "find a time" takes picks.';
+    if (!d.multiple && mutation.choiceIds.length > 1) return "This poll takes one choice.";
+    return mutation.choiceIds.every((id) => d.choices.some((choice) => choice.id === id))
+      ? null
+      : "That choice isn't in the poll.";
+  }
+  if (mutation.operation === "submit") {
+    if (d.type !== "form") return "Only questions take written answers.";
+    const values = Object.entries(mutation.answers);
+    for (const [id, value] of values) {
+      const field = d.fields.find((candidate) => candidate.id === id);
+      if (!field) return "That question isn't asked here.";
+      if (field.kind === "short" && value.length > 200) return `Keep "${field.label}" under 200 characters.`;
+    }
+    // All blank takes the answers back; otherwise every required question needs one.
+    if (values.every(([, value]) => !value.trim())) return null;
+    const missing = d.fields.find((field) => field.required && !mutation.answers[field.id]?.trim());
+    return missing ? `Answer "${missing.label}".` : null;
   }
   if (mutation.operation === "rsvp") return d.type === "event" ? null : "Only an event takes a reply.";
   if (mutation.operation === "check") {
@@ -268,6 +373,57 @@ export function summaryOf(row: WidgetRow, nameOf: (id: string) => string, reader
   const d = row.definition;
   const answers = row.answers ?? [];
   const state = nativeWidgetClosed(d) ? " (closed)" : "";
+  if (d.type === "schedule" || (d.type === "poll" && d.multiple)) {
+    const prefix = pickPrefix(d)!;
+    const picks = answers.filter((answer) => answer.key.startsWith(prefix));
+    const voters = new Set(picks.map((pick) => pick.owner));
+    const mine = new Set(picks.filter((pick) => pick.owner === readerId).map((pick) => pick.key.slice(prefix.length)));
+    const options =
+      d.type === "poll"
+        ? d.choices.map((choice) => ({ id: choice.id, label: choice.label }))
+        : d.slots.map((slot) => ({
+            id: slot.id,
+            label: `${timeInWords(slot.startsAt, slot.endsAt, d.timeZone)} (${slot.startsAt})`,
+          }));
+    const kind = d.type === "poll" ? "poll (several choices each)" : "find a time";
+    if (d.type === "poll" && d.results === "after_voting" && mine.size === 0 && !nativeWidgetClosed(d))
+      return [
+        `  ${kind} "${widgetTitle(d, row.post_text)}", widget id ${row.id}, ${voters.size} answered; its results show only after you answer:`,
+        ...options.map((option) => `    - ${option.label} (choice id ${option.id})`),
+      ].join("\n");
+    const lines = options.map((option) => {
+      const who = picks.filter((pick) => pick.key === prefix + option.id).map((pick) => nameOf(pick.owner));
+      const names = d.voters === "named" && who.length ? ` (${who.join(", ")})` : "";
+      const chosen = d.type === "schedule" && d.chosen === option.id ? ", the time picked" : "";
+      return `    - ${option.label}, choice id ${option.id}: ${who.length}${names}${mine.has(option.id) ? ", you picked it" : ""}${chosen}`;
+    });
+    return [
+      `  ${kind} "${widgetTitle(d, row.post_text)}"${state}, widget id ${row.id}, ${voters.size} answered${d.voters === "named" ? "" : " (totals only)"}:`,
+      ...lines,
+    ].join("\n");
+  }
+  if (d.type === "form") {
+    const given = answers.filter((answer) => answer.key.startsWith("field:"));
+    const owners = [...new Set(given.map((answer) => answer.owner))];
+    const visible = d.answers === "everyone" || readerId === row.author_id;
+    const shown = visible ? owners : owners.filter((owner) => owner === readerId);
+    const lines = shown.map(
+      (owner) =>
+        `    - ${owner === readerId ? "you" : nameOf(owner)}: ${d.fields
+          .map((field) => {
+            const value = given.find((answer) => answer.owner === owner && answer.key === `field:${field.id}`)?.value;
+            return `${field.label}: ${value ? value.slice(0, 500) : "(no answer)"}`;
+          })
+          .join("; ")}`,
+    );
+    return [
+      `  questions "${widgetTitle(d, row.post_text)}"${state}, widget id ${row.id}, ${owners.length} answered${visible ? "" : " (only whoever asked reads the answers)"}:`,
+      ...d.fields.map(
+        (field) => `    asks: ${field.label} (question id ${field.id}${field.required ? ", required" : ""})`,
+      ),
+      ...lines,
+    ].join("\n");
+  }
   if (d.type === "poll") {
     const votes = answers.filter((answer) => answer.key === "vote");
     const own = votes.find((vote) => vote.owner === readerId);

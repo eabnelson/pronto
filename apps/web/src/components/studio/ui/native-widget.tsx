@@ -3,6 +3,15 @@ import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type C
 import { WIDGET_CONTROL_STYLE, WIDGET_RSVP_CHOICES } from "@zo-feed/live";
 import type { NativeMutation, NativeWidgetSnapshot } from "@zo-feed/contracts";
 import { nativeWidgetClosed, nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
+
+const DEFAULT_TITLES = {
+  poll: "Poll",
+  checklist: "List",
+  event: "Event",
+  approval: "Approval",
+  schedule: "Find a time",
+  form: "Questions",
+} as const;
 import { NativeDefinitionEditor, nativeProblem } from "./native-widget-editor";
 import type { NativeWidgetDefinition } from "@zo-feed/contracts";
 import { useNativeWidgetCoordinator } from "./native-widget-coordinator";
@@ -11,6 +20,7 @@ import { useStudioActions, type StudioActions } from "../use-studio-actions";
 import { RecentItemContext, RecentItemSpaceContext } from "../use-recent-items";
 import { Dialog } from "./dialog";
 import { Menu } from "./menu";
+import { Select } from "./select";
 import { MentionActors } from "./mention-actors";
 import { IdentityBadge } from "./identity-badge";
 import s from "../studio-app.module.css";
@@ -27,12 +37,15 @@ function NativeOptions({
   rows,
   total,
   checklist,
+  several = false,
   disabled,
   onSelect,
 }: {
   rows: Option[];
   total: number;
   checklist: boolean;
+  /** Each person may pick several rows, so each is a checkbox. */
+  several?: boolean;
   disabled: boolean;
   onSelect: (id: string) => void;
 }) {
@@ -83,10 +96,11 @@ function NativeOptions({
           <button
             key={row.id}
             className={s.nativeChoice}
-            role={checklist ? "checkbox" : undefined}
+            role={checklist || several ? "checkbox" : undefined}
             aria-label={row.label}
-            aria-checked={checklist ? row.selected : undefined}
-            aria-pressed={checklist ? undefined : row.selected}
+            aria-checked={checklist || several ? row.selected : undefined}
+            data-done={(checklist && row.selected) || undefined}
+            aria-pressed={checklist || several ? undefined : row.selected}
             disabled={disabled}
             onClick={() => onSelect(row.id)}
           >
@@ -145,6 +159,8 @@ export function NativeWidget({
   const [editing, setEditing] = useState<NativeWidgetDefinition | null>(null),
     [adding, setAdding] = useState(""),
     [note, setNote] = useState(""),
+    [draft, setDraft] = useState<Record<string, string> | null>(null),
+    [pick, setPick] = useState(""),
     [showAll, setShowAll] = useState(false),
     [editingBusy, setBusy] = useState(false),
     [editError, setError] = useState("");
@@ -171,7 +187,16 @@ export function NativeWidget({
   );
   const d = current.definition,
     closed = nativeWidgetClosed(d);
-  const title = d.title || { poll: "Poll", checklist: "List", event: "Event", approval: "Approval" }[d.type];
+  const title = d.title || DEFAULT_TITLES[d.type];
+  /** A poll that takes several choices, or "find a time": what the reader picked. */
+  const picked = new Set(current.ownResponses ?? (current.ownResponse ? [current.ownResponse] : []));
+  const several = (d.type === "poll" && d.multiple) || d.type === "schedule";
+  const toggle = (id: string) => {
+    const next = new Set(picked);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    save({ operation: "choose", choiceIds: [...next] });
+  };
   const approvers = current.approvers ?? [];
   const decision = current.decision ?? null;
   const items = d.type === "checklist" ? d.items.filter((item) => !item.archived) : [];
@@ -190,7 +215,9 @@ export function NativeWidget({
       current.viewerPrincipalId &&
       (d.type === "checklist"
         ? current.completed[id] && (!people.length || people[0]!.principalId === current.viewerPrincipalId)
-        : current.ownResponse === id)
+        : several
+          ? picked.has(id)
+          : current.ownResponse === id)
     )
       return [
         ...people.filter((person) => person.principalId !== current.viewerPrincipalId),
@@ -207,7 +234,17 @@ export function NativeWidget({
     return people;
   };
   const eventGuests = d.type === "event" && d.guestList === "named" ? peopleFor("going") : [];
-  const closable = (d.type === "poll" || d.type === "event" || d.type === "approval") && !closed;
+  const rowCount =
+    d.type === "poll"
+      ? d.choices.length
+      : d.type === "checklist"
+        ? items.length
+        : d.type === "schedule"
+          ? d.slots.length
+          : d.type === "form"
+            ? d.fields.length + 1
+            : 3;
+  const closable = d.type !== "checklist" && !closed;
   const menu = !preview && current.canEdit && (
     <Menu
       label={`${title} options`}
@@ -272,11 +309,183 @@ export function NativeWidget({
             }))}
             total={total}
             checklist={false}
+            several={several}
             disabled={participationDisabled || closed || !current.canParticipate}
             onSelect={(choiceId) =>
-              void save({ operation: "vote", choiceId: current.ownResponse === choiceId ? null : choiceId })
+              several
+                ? toggle(choiceId)
+                : void save({ operation: "vote", choiceId: current.ownResponse === choiceId ? null : choiceId })
             }
           />
+          {several && !closed && <small className={s.muted}>Pick as many as you like.</small>}
+        </>
+      )}
+      {d.type === "schedule" && (
+        <>
+          {d.chosen && (
+            <div className={s.nativeDecision} data-decision="approved" aria-live="polite">
+              <span>
+                <strong>Picked</strong>{" "}
+                {(() => {
+                  const slot = d.slots.find((candidate) => candidate.id === d.chosen);
+                  return slot
+                    ? eventWhen(new Date(slot.startsAt), slot.endsAt ? new Date(slot.endsAt) : null, d.timeZone)
+                    : "";
+                })()}
+              </span>
+            </div>
+          )}
+          <NativeOptions
+            rows={d.slots.map((slot) => ({
+              id: slot.id,
+              label: eventWhen(new Date(slot.startsAt), slot.endsAt ? new Date(slot.endsAt) : null, d.timeZone),
+              selected: picked.has(slot.id),
+              count: current.counts?.[slot.id] ?? 0,
+              people: peopleFor(slot.id),
+            }))}
+            total={Math.max(1, current.responseCount ?? 0)}
+            checklist={false}
+            several
+            disabled={participationDisabled || closed || !current.canParticipate}
+            onSelect={toggle}
+          />
+          {!closed && <small className={s.muted}>Pick every time that works for you.</small>}
+          {!preview && current.canEdit && !closed && (current.responseCount ?? 0) > 0 && (
+            <div className={s.nativeAdd}>
+              <Select
+                aria-label="The time to settle on"
+                value={pick || bestSlot(d.slots, current.counts)}
+                onChange={(event) => setPick(event.target.value)}
+              >
+                {d.slots.map((slot) => (
+                  <option key={slot.id} value={slot.id}>
+                    {eventWhen(new Date(slot.startsAt), slot.endsAt ? new Date(slot.endsAt) : null, d.timeZone)} ·{" "}
+                    {current.counts?.[slot.id] ?? 0}
+                  </option>
+                ))}
+              </Select>
+              <button
+                type="button"
+                className={s.smallButton}
+                disabled={busy}
+                onClick={() => void update({ ...d, chosen: pick || bestSlot(d.slots, current.counts) })}
+              >
+                Pick this time
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {d.type === "form" && (
+        <>
+          {!preview && current.canParticipate && !closed ? (
+            <form
+              className={s.nativeForm}
+              onSubmit={(event) => {
+                event.preventDefault();
+                save({ operation: "submit", answers: draft ?? current.ownAnswers ?? {} });
+                setDraft(null);
+              }}
+            >
+              {d.fields.map((field) => {
+                const value = (draft ?? current.ownAnswers ?? {})[field.id] ?? "";
+                const change = (next: string) => setDraft({ ...(draft ?? current.ownAnswers ?? {}), [field.id]: next });
+                return (
+                  <label key={field.id}>
+                    <span>
+                      {field.label}
+                      {field.required ? " *" : ""}
+                    </span>
+                    {field.kind === "long" ? (
+                      <textarea
+                        rows={3}
+                        maxLength={2000}
+                        value={value}
+                        disabled={participationDisabled}
+                        onChange={(event) => change(event.target.value)}
+                      />
+                    ) : (
+                      <input
+                        maxLength={200}
+                        value={value}
+                        disabled={participationDisabled}
+                        onChange={(event) => change(event.target.value)}
+                      />
+                    )}
+                  </label>
+                );
+              })}
+              <div className={s.nativeFormActions}>
+                <button
+                  type="submit"
+                  className={`${s.button} ${s.primary}`}
+                  disabled={
+                    participationDisabled ||
+                    draft === null ||
+                    d.fields.some((field) => field.required && !(draft[field.id] ?? "").trim())
+                  }
+                >
+                  {Object.keys(current.ownAnswers ?? {}).length ? "Update answers" : "Send answers"}
+                </button>
+                {Object.keys(current.ownAnswers ?? {}).length > 0 && draft === null && (
+                  <button
+                    type="button"
+                    className={s.smallButton}
+                    disabled={participationDisabled}
+                    onClick={() => save({ operation: "submit", answers: {} })}
+                  >
+                    Take back
+                  </button>
+                )}
+              </div>
+            </form>
+          ) : (
+            Object.keys(current.ownAnswers ?? {}).length > 0 && (
+              <dl className={s.nativeAnswers}>
+                {d.fields.map((field) => (
+                  <div key={field.id}>
+                    <dt>{field.label}</dt>
+                    <dd>{current.ownAnswers?.[field.id] || "—"}</dd>
+                  </div>
+                ))}
+              </dl>
+            )
+          )}
+          {current.responses && current.responses.length > 0 && (
+            <details className={s.nativeResponses} open={all}>
+              <summary>Answers</summary>
+              <ul>
+                {current.responses.map((person) => (
+                  <li key={person.principalId}>
+                    <IdentityBadge
+                      value={person.avatarUrl ?? null}
+                      name={person.name}
+                      seed={person.principalId}
+                      size={22}
+                      round
+                    />
+                    <div>
+                      <strong>{person.principalId === current.viewerPrincipalId ? "You" : person.name}</strong>
+                      {d.fields.map((field) =>
+                        person.answers[field.id] ? (
+                          <p key={field.id}>
+                            <span className={s.muted}>
+                              {field.label}
+                              {/[?:.!]$/.test(field.label) ? " " : ": "}
+                            </span>
+                            {person.answers[field.id]}
+                          </p>
+                        ) : null,
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {!current.responses && d.answers === "author" && (
+            <small className={s.muted}>Only whoever asked reads the answers.</small>
+          )}
         </>
       )}
       {d.type === "checklist" && (
@@ -449,6 +658,18 @@ export function NativeWidget({
           </div>
         </>
       )}
+      {!closed && "closesAt" in d && d.closesAt && (
+        <small className={s.muted}>
+          Closes{" "}
+          {new Date(d.closesAt).toLocaleString(undefined, {
+            weekday: "short",
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          })}
+        </small>
+      )}
       {!preview && (closed || (!current.canParticipate && !guestPicker)) && (
         <small role="status">
           {closed
@@ -456,7 +677,9 @@ export function NativeWidget({
               ? "Canceled"
               : d.type === "approval"
                 ? "Closed"
-                : "Responses closed"
+                : d.type === "schedule" && d.chosen
+                  ? "Time picked"
+                  : "Responses closed"
             : "You can't answer here: you're not in this Space."}
         </small>
       )}
@@ -525,15 +748,7 @@ export function NativeWidget({
         className={s.nativeWidget}
         aria-label={title}
         style={widgetControlStyle}
-        data-native-shape={
-          (d.type === "poll" ? d.choices.length : d.type === "checklist" ? items.length : 3) <= 3
-            ? "landscape"
-            : (d.type === "poll" ? d.choices.length : items.length) <= 5
-              ? "square"
-              : (d.type === "poll" ? d.choices.length : items.length) <= 7
-                ? "portrait"
-                : "tall"
-        }
+        data-native-shape={rowCount <= 3 ? "landscape" : rowCount <= 5 ? "square" : rowCount <= 7 ? "portrait" : "tall"}
       >
         {d.type === "event" && eventDate && (
           <header className={s.nativeHeader}>
@@ -569,9 +784,11 @@ export function NativeWidget({
             <small className={s.muted}>
               {d.type === "checklist"
                 ? `${items.filter((item) => current.completed[item.id]).length}/${items.length} done`
-                : current.counts
-                  ? `${total} ${total === 1 ? "vote" : "votes"}`
-                  : ""}
+                : d.type === "schedule" || d.type === "form" || several
+                  ? `${current.responseCount ?? 0} answered`
+                  : current.counts
+                    ? `${total} ${total === 1 ? "vote" : "votes"}`
+                    : ""}
             </small>
             {menu}
           </footer>
@@ -595,4 +812,11 @@ function eventWhen(start: Date, end: Date | null, timeZone: string): string {
     timeZoneName: "short",
   });
   return end && end > start ? format.formatRange(start, end) : format.format(start);
+}
+
+/** The time most people can make, the earliest of any tie. */
+function bestSlot(slots: { id: string }[], counts: Record<string, number> | null): string {
+  let best = slots[0]?.id ?? "";
+  for (const slot of slots) if ((counts?.[slot.id] ?? 0) > (counts?.[best] ?? 0)) best = slot.id;
+  return best;
 }

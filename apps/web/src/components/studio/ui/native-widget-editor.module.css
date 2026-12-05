@@ -174,3 +174,27 @@
   color: var(--muted);
   font-size: 13px;
 }
+
+/* One offered time: its picker beside a remove button. */
+.slot {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.slot > label {
+  flex: 1;
+}
+/* One question: its wording, then how it is answered. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fieldOptions {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.fieldOptions > :first-child {
+  flex: 1;
+}

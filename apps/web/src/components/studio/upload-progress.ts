@@ -93,3 +93,44 @@ export function putWithProgress(
     request.send(body);
   });
 }
+
+/**
+ * The most this app's server takes in one request is under 4.5 MB, so a
+ * bigger file goes through it in pieces of this size. The store wants each
+ * piece but the last to be a whole number of 256 KiB blocks.
+ */
+export const UPLOAD_PIECE_BYTES = 16 * 256 * 1024;
+
+/**
+ * Like `putWithProgress`, but a file bigger than one piece is sent through
+ * this app's upload route a piece at a time, each saying where it fits.
+ */
+export async function putInPieces(
+  url: string,
+  method: string,
+  headers: Readonly<Record<string, string>>,
+  body: Blob,
+  onProgress: (sent: number) => void,
+  stallMs: number = UPLOAD_STALL_MS,
+): Promise<number> {
+  if (body.size <= UPLOAD_PIECE_BYTES || !url.startsWith("/api/studio/uploads/"))
+    return putWithProgress(url, method, headers, body, onProgress, stallMs);
+  let status = 0;
+  for (let start = 0; start < body.size; start += UPLOAD_PIECE_BYTES) {
+    const end = Math.min(start + UPLOAD_PIECE_BYTES, body.size);
+    const send = () =>
+      putWithProgress(
+        url,
+        method,
+        { ...headers, "x-upload-range": `${start}-${end - 1}/${body.size}` },
+        body.slice(start, end),
+        (fraction) => onProgress((start + fraction * (end - start)) / body.size),
+        stallMs,
+      );
+    // One more go for a piece the server couldn't pass on; the store keeps what came before.
+    status = await send();
+    if (status >= 500) status = await send();
+    if (status < 200 || status >= 300) return status;
+  }
+  return status;
+}

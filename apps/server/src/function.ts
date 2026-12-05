@@ -168,9 +168,15 @@ export default async function handler(request: Request, ctx: Context): Promise<R
         clients: CONFIG.clientIds,
         template: CONFIG.template ?? null,
       });
+    const auth = request.headers.get("authorization") ?? "";
+    // The apps watch this count, as someone signed in, and read again when it moves.
+    if (request.method === "GET" && path.endsWith("/changes")) {
+      const reader = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;
+      if (!reader) return reply(401, { ok: false, message: "Sign in with Zo again." });
+      return reply(200, { mark: await (await serverFor(ctx)).changeMark() });
+    }
     if (request.method !== "POST" || !path.endsWith("/actions"))
       return reply(404, { ok: false, message: "Not found." });
-    const auth = request.headers.get("authorization") ?? "";
     const person = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;
     if (!person)
       return reply(401, {

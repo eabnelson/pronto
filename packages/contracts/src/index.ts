@@ -1,5 +1,4 @@
 export * from "./version";
-export * from "./post-authoring-guidance";
 export * from "./agent-mention-limits";
 export { APP_DESIGN_GUIDANCE } from "@zo-feed/live";
 export * from "./actions/index";
@@ -42,7 +41,6 @@ export * from "./app-connections";
 
 export * from "./native-widgets";
 export * from "./post-compatibility";
-export * from "./native-widget-guidance";
 export * from "./native-widget-time";
 export * from "./drafts";
 

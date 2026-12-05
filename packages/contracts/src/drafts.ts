@@ -4,9 +4,10 @@ import { nativeWidgetDefinitionSchema, nativeReferenceSchema } from "./native-wi
 const id = z.string().min(1).max(160);
 // Preserve unfinished forms without weakening the publishing contract.
 const choice = z.object({ id, label: z.string().max(200) }).strict();
-const [poll, checklist, event, approval] = nativeWidgetDefinitionSchema.options;
+const [poll, checklist, event, approval, schedule, form] = nativeWidgetDefinitionSchema.options;
 const draftDefinition = z.discriminatedUnion("type", [
   poll.extend({
+    multiple: z.boolean().default(false),
     choices: z.array(choice).max(8),
     closesAt: z.string().max(100).nullable().default(null),
   }),
@@ -21,6 +22,29 @@ const draftDefinition = z.discriminatedUnion("type", [
     link: z.string().max(2000).nullable().default(null),
   }),
   approval.extend({ title: z.string().max(200) }),
+  schedule.extend({
+    title: z.string().max(200),
+    timeZone: z.string().max(100),
+    slots: z
+      .array(z.object({ id, startsAt: z.string().max(100), endsAt: z.string().max(100).nullable().default(null) }))
+      .max(20),
+    chosen: id.nullable().default(null),
+    closesAt: z.string().max(100).nullable().default(null),
+  }),
+  form.extend({
+    title: z.string().max(200),
+    fields: z
+      .array(
+        z.object({
+          id,
+          label: z.string().max(200),
+          kind: z.enum(["short", "long"]).default("short"),
+          required: z.boolean().default(false),
+        }),
+      )
+      .max(10),
+    closesAt: z.string().max(100).nullable().default(null),
+  }),
 ]);
 const draftWidget = nativeReferenceSchema.safeExtend({
   definition: draftDefinition.optional(),

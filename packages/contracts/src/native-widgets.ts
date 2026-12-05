@@ -17,6 +17,22 @@ const item = z
   })
   .strict();
 const unique = (items: { id: string }[]) => new Set(items.map((i) => i.id)).size === items.length;
+/** An IANA time zone. An agent may leave it out: a time's own offset fixes the moment, and UTC names it. */
+const zone = z
+  .string()
+  .max(100)
+  .refine((value) => {
+    try {
+      if (/^[+-]/.test(value)) return false;
+      new Intl.DateTimeFormat("en", { timeZone: value });
+      return true;
+    } catch {
+      return false;
+    }
+  }, "Choose a valid time zone")
+  .default("UTC");
+/** When answers stop being taken, if ever. */
+const closesAt = instant.nullable().default(null);
 export const nativeWidgetDefinitionSchema = z
   .discriminatedUnion("type", [
     z
@@ -28,8 +44,10 @@ export const nativeWidgetDefinitionSchema = z
           .min(2)
           .max(8)
           .refine(unique, "Choice IDs must be unique"),
-        closesAt: instant.nullable().default(null),
+        closesAt,
         closed: z.boolean().default(false),
+        /** Whether each person may pick more than one choice. */
+        multiple: z.boolean().default(false),
         results: z.enum(["after_voting", "always"]).default("always"),
         // Absence preserves the privacy of polls created before named voting.
         voters: z.enum(["totals", "named"]).optional(),
@@ -55,20 +73,7 @@ export const nativeWidgetDefinitionSchema = z
         title: label,
         description: z.string().max(2000).default(""),
         startsAt: instant,
-        timeZone: z
-          .string()
-          .max(100)
-          .refine((value) => {
-            try {
-              if (/^[+-]/.test(value)) return false;
-              new Intl.DateTimeFormat("en", { timeZone: value });
-              return true;
-            } catch {
-              return false;
-            }
-          }, "Choose a valid time zone")
-          // An agent may leave it out: the start's own offset fixes the moment, and UTC names it.
-          .default("UTC"),
+        timeZone: zone,
         endsAt: instant.nullable().default(null),
         location: z.string().max(500).default(""),
         link: z
@@ -88,6 +93,54 @@ export const nativeWidgetDefinitionSchema = z
         type: z.literal("approval"),
         title: label,
         details: z.string().max(2000).default(""),
+        closesAt,
+        closed: z.boolean().default(false),
+      })
+      .strict(),
+    z
+      .object({
+        /** "Find a time": each person picks every time that works for them, and the asker picks one. */
+        type: z.literal("schedule"),
+        title: z.string().trim().max(200).default(""),
+        timeZone: zone,
+        slots: z
+          .array(z.object({ id: key, startsAt: instant, endsAt: instant.nullable().default(null) }).strict())
+          .min(2)
+          .max(20)
+          .refine(unique, "Time IDs must be unique")
+          .refine(
+            (slots) => slots.every((slot) => !slot.endsAt || Date.parse(slot.endsAt) >= Date.parse(slot.startsAt)),
+            "Each time must end after it starts",
+          ),
+        /** The time the asker settled on; picking one closes it. */
+        chosen: key.nullable().default(null),
+        closesAt,
+        closed: z.boolean().default(false),
+        voters: z.enum(["totals", "named"]).default("named"),
+      })
+      .strict(),
+    z
+      .object({
+        /** A few questions each person answers in words. */
+        type: z.literal("form"),
+        title: z.string().trim().max(200).default(""),
+        fields: z
+          .array(
+            z
+              .object({
+                id: key,
+                label,
+                kind: z.enum(["short", "long"]).default("short"),
+                required: z.boolean().default(false),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(10)
+          .refine(unique, "Question IDs must be unique"),
+        /** Who reads the answers: everyone in the Space, or only whoever asked. */
+        answers: z.enum(["everyone", "author"]).default("everyone"),
+        closesAt,
         closed: z.boolean().default(false),
       })
       .strict(),
@@ -95,6 +148,10 @@ export const nativeWidgetDefinitionSchema = z
   .refine(
     (d) => d.type !== "event" || !d.endsAt || Date.parse(d.endsAt) >= Date.parse(d.startsAt),
     "End must follow start",
+  )
+  .refine(
+    (d) => d.type !== "schedule" || d.chosen === null || d.slots.some((slot) => slot.id === d.chosen),
+    "Pick one of the times",
   );
 export type NativeWidgetDefinition = z.infer<typeof nativeWidgetDefinitionSchema>;
 export const nativeReferenceSchema = z
@@ -191,6 +248,11 @@ export function postBodyProjection(body: PostBody) {
 }
 export const nativeMutationSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("vote"), choiceId: key.nullable() }).strict(),
+  /** Every choice of a poll that takes several, or every time that works in "find a time"; empty takes them back. */
+  z
+    .object({ operation: z.literal("choose"), choiceIds: z.array(key).max(20) })
+    .strict()
+    .refine((m) => new Set(m.choiceIds).size === m.choiceIds.length, "Pick each choice once"),
   z
     .object({
       operation: z.literal("rsvp"),
@@ -205,6 +267,8 @@ export const nativeMutationSchema = z.discriminatedUnion("operation", [
     })
     .strict(),
   z.object({ operation: z.literal("add"), itemId: key, label }).strict(),
+  /** Answers to a form's questions, by question id; all empty takes them back. */
+  z.object({ operation: z.literal("submit"), answers: z.record(key, z.string().max(2000)) }).strict(),
   z
     .object({
       operation: z.literal("decide"),
@@ -232,7 +296,14 @@ export interface NativeWidgetSnapshot {
   canEdit: boolean;
   canParticipate: boolean;
   ownResponse: string | null;
+  /** A poll that takes several choices, or "find a time": every choice the reader picked. */
+  ownResponses?: string[];
   counts: Record<string, number> | null;
+  /** How many people answered: voted, picked times, or answered a form. */
+  responseCount?: number;
+  /** A form: the reader's own answers, and everyone's when the reader may read them. */
+  ownAnswers?: Record<string, string>;
+  responses?: (NativeWidgetPerson & { answers: Record<string, string> })[];
   completed: Record<string, boolean>;
   participants?: (NativeWidgetPerson & { response: string })[];
   completedBy?: Record<string, NativeWidgetPerson>;
@@ -244,13 +315,24 @@ export interface NativeWidgetSnapshot {
   decision?: { value: "approved" | "declined"; by: NativeWidgetPerson; note: string; at: string } | null;
 }
 export function nativeWidgetClosed(d: NativeWidgetDefinition, now = Date.now()) {
-  return d.type === "poll"
-    ? d.closed || (!!d.closesAt && Date.parse(d.closesAt) <= now)
-    : d.type === "event"
-      ? d.closed || d.canceled
-      : d.type === "approval"
-        ? d.closed
-        : false;
+  if (d.type === "checklist") return false;
+  if (d.type === "event") return d.closed || d.canceled;
+  if (d.type === "schedule" && d.chosen) return true;
+  return d.closed || (!!d.closesAt && Date.parse(d.closesAt) <= now);
+}
+/** Whether two values hold the same data, whatever order their keys were written in (a database may reorder them). */
+function same(a: unknown, b: unknown): boolean {
+  const canonical = (value: unknown): unknown =>
+    Array.isArray(value)
+      ? value.map(canonical)
+      : value && typeof value === "object"
+        ? Object.fromEntries(
+            Object.entries(value)
+              .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+              .map(([key, inner]) => [key, canonical(inner)]),
+          )
+        : value;
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 /** Definition invariants apply to every update, including version restore. */
 export function nativeDefinitionChangeAllowed(
@@ -260,14 +342,25 @@ export function nativeDefinitionChangeAllowed(
   now = Date.now(),
 ) {
   if (before.type !== after.type) return false;
+  // A closed widget stays closed.
+  if (nativeWidgetClosed(before, now) && !nativeWidgetClosed(after, now)) return false;
   if (before.type === "poll" && after.type === "poll") {
     if (hasResponses && before.voters !== "named" && after.voters === "named") return false;
-    if (nativeWidgetClosed(before, now) && !nativeWidgetClosed(after, now)) return false;
     return (
       !hasResponses ||
-      (before.title === after.title && JSON.stringify(before.choices) === JSON.stringify(after.choices))
+      (before.title === after.title && before.multiple === after.multiple && same(before.choices, after.choices))
     );
   }
+  if (before.type === "schedule" && after.type === "schedule") {
+    if (hasResponses && before.voters !== "named" && after.voters === "named") return false;
+    return !hasResponses || same(before.slots, after.slots);
+  }
+  // Answers given privately never become public, and the questions stay what was answered.
+  if (before.type === "form" && after.type === "form")
+    return (
+      !hasResponses ||
+      ((before.answers === after.answers || after.answers === "author") && same(before.fields, after.fields))
+    );
   if (before.type === "checklist" && after.type === "checklist") return before.mode === after.mode;
   // What was decided stays what was asked.
   if (before.type === "approval" && after.type === "approval")

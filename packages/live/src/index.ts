@@ -96,7 +96,6 @@ export {
   type WidgetExampleKind,
   type WidgetExampleOptions,
 } from "./widget-examples";
-export { widgetAuthoringGuidance, WIDGET_GUIDANCE_VERSION, WIDGET_AUTHORING_PROFILE } from "./widget-guidance";
 export { CUSTOM_WIDGET_STARTER } from "./widget-starter";
 
 export { mutateWidgetData, widgetPolicyHash, WidgetDataError } from "./postgres-participation";

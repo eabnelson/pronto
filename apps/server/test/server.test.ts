@@ -1330,6 +1330,24 @@ describe("notifications", () => {
   });
 });
 
+describe("the change count", () => {
+  test("moves when anyone changes the feed, an agent included, and stays put for reads", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    // A first read may set the workspace up; after that, reading changes nothing.
+    await s.handle(alex, "cloud.state.read", { mode: "latest" });
+    await s.handle(sam, "cloud.state.read", { mode: "latest" });
+    const before = await s.changeMark();
+    await s.handle(alex, "cloud.state.read", { mode: "latest" });
+    await s.handle(alex, "cloud.notification.list", {}).catch(() => null);
+    expect(await s.changeMark()).toBe(before);
+    await s.handle(scout, "cloud.post.create", { clientId: crypto.randomUUID(), text: "Found it." });
+    const after = await s.changeMark();
+    expect(after).not.toBe(before);
+    await s.handle(sam, "cloud.state.read", { mode: "latest" });
+    expect(await s.changeMark()).toBe(after);
+  });
+});
+
 describe("widgets in Posts", () => {
   type Snapshot = import("@zo-feed/contracts").NativeWidgetSnapshot;
   const read = (s: Server, caller: Caller, extra: Record<string, unknown> = {}) =>
@@ -1411,6 +1429,139 @@ describe("widgets in Posts", () => {
           s.handle(jo, "cloud.widget.respond", {
             widgetId: widget.id,
             mutation: { operation: "vote", choiceId: "pho" },
+          }),
+        )
+      ).message,
+    ).toContain("closed");
+  });
+
+  test("a poll that takes several choices counts each pick, and picks replace a person's earlier ones", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "Snacks?", {
+      widgets: [{ ...poll, multiple: true, choices: [...poll.choices, { id: "pizza", label: "Pizza" }] }],
+    });
+    const id = widgetOf(await read(s, alex), asked.id).id;
+    const choose = (caller: Caller, choiceIds: string[]) =>
+      s.handle(caller, "cloud.widget.respond", {
+        widgetId: id,
+        mutation: { operation: "choose", choiceIds },
+      }) as Promise<{
+        widget: Snapshot;
+        summary: string;
+      }>;
+    await choose(sam, ["tacos", "pho"]);
+    await choose(jo, ["pho"]);
+    let mine = (await choose(sam, ["pho", "pizza"])).widget;
+    expect(mine.ownResponses?.sort()).toEqual(["pho", "pizza"]);
+    expect(mine.counts).toEqual({ pho: 2, pizza: 1 });
+    expect(mine.responseCount).toBe(2);
+    // A plain vote on it picks just that one.
+    mine = (
+      (await s.handle(sam, "cloud.widget.respond", {
+        widgetId: id,
+        mutation: { operation: "vote", choiceId: "tacos" },
+      })) as { widget: Snapshot }
+    ).widget;
+    expect(mine.ownResponses).toEqual(["tacos"]);
+    const { summary } = await choose(jo, []);
+    expect(summary).toContain("several choices each");
+    expect(summary).toContain("Tacos, choice id tacos: 1 (Sam Okafor)");
+    expect(widgetOf(await read(s, alex), asked.id).nativeWidget!.counts).toEqual({ tacos: 1 });
+  });
+
+  test("find a time: people pick what works, and picking the time closes it", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "When can we meet?", {
+      widgets: [
+        {
+          type: "schedule",
+          timeZone: "America/New_York",
+          slots: [
+            { id: "mon", startsAt: "2026-12-14T15:00:00Z", endsAt: "2026-12-14T16:00:00Z" },
+            { id: "tue", startsAt: "2026-12-15T15:00:00Z" },
+          ],
+        },
+      ],
+    });
+    const widget = widgetOf(await read(s, alex), asked.id);
+    expect(widget.name).toBe("When can we meet?");
+    const pick = (caller: Caller, choiceIds: string[]) =>
+      s.handle(caller, "cloud.widget.respond", { widgetId: widget.id, mutation: { operation: "choose", choiceIds } });
+    await pick(sam, ["mon", "tue"]);
+    await pick(jo, ["tue"]);
+    expect((await refusal(pick(jo, ["wed"]))).message).toContain("isn't one of the choices");
+    const seen = widgetOf(await read(s, alex), asked.id).nativeWidget!;
+    expect(seen.counts).toEqual({ mon: 1, tue: 2 });
+    expect(seen.participants?.length).toBe(3);
+    await s.handle(alex, "cloud.widget.update", {
+      artifactId: widget.id,
+      definition: { ...seen.definition, chosen: "tue" },
+    });
+    expect((await refusal(pick(sam, ["mon"]))).message).toContain("closed");
+    const listed = (await s.handle(scout, "cloud.widget.list", { postId: asked.id })) as {
+      widgets: { summary: string; open: boolean }[];
+    };
+    expect(listed.widgets[0]!.open).toBe(false);
+    expect(listed.widgets[0]!.summary).toMatch(/Tue, Dec 15.{1,4}10:00 AM EST/);
+    expect(listed.widgets[0]!.summary).toContain("2 (Sam Okafor, Jo Lindqvist), the time picked");
+  });
+
+  test("questions answered in words, read by everyone or only whoever asked", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "Tell me about the trip", {
+      widgets: [
+        {
+          type: "form",
+          answers: "author",
+          fields: [
+            { id: "diet", label: "Dietary needs", required: true },
+            { id: "notes", label: "Anything else", kind: "long" },
+          ],
+        },
+      ],
+    });
+    const id = widgetOf(await read(s, alex), asked.id).id;
+    const submit = (caller: Caller, answers: Record<string, string>) =>
+      s.handle(caller, "cloud.widget.respond", {
+        widgetId: id,
+        mutation: { operation: "submit", answers },
+      }) as Promise<{
+        widget: Snapshot;
+        summary: string;
+      }>;
+    expect((await refusal(submit(sam, { notes: "Window seat" }))).message).toContain('Answer "Dietary needs"');
+    const own = await submit(sam, { diet: "Vegetarian", notes: "Window seat" });
+    expect(own.widget.ownAnswers).toEqual({ diet: "Vegetarian", notes: "Window seat" });
+    expect(own.widget.responses).toBeUndefined();
+    await submit(jo, { diet: "None" });
+    // Only whoever asked reads everyone's answers.
+    const author = widgetOf(await read(s, alex), asked.id).nativeWidget!;
+    expect(author.responseCount).toBe(2);
+    expect(author.responses?.map((r) => [r.name, r.answers.diet]).sort()).toEqual([
+      ["Jo Lindqvist", "None"],
+      ["Sam Okafor", "Vegetarian"],
+    ]);
+    const other = (await s.handle(scout, "cloud.widget.list", { postId: asked.id })) as {
+      widgets: { summary: string }[];
+    };
+    expect(other.widgets[0]!.summary).toContain("only whoever asked reads the answers");
+    expect(other.widgets[0]!.summary).not.toContain("Vegetarian");
+    // All blank takes the answers back.
+    expect((await submit(jo, { diet: "" })).widget.ownAnswers).toEqual({});
+  });
+
+  test("an approval past its closing time takes no decision", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const asked = await say(s, alex, "Sign off?", {
+      widgets: [{ type: "approval", title: "Budget", closesAt: "2020-01-01T00:00:00Z" }],
+    });
+    const id = widgetOf(await read(s, alex), asked.id).id;
+    expect(
+      (
+        await refusal(
+          s.handle(sam, "cloud.widget.respond", {
+            widgetId: id,
+            mutation: { operation: "decide", decision: "approved" },
           }),
         )
       ).message,

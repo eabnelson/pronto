@@ -6,9 +6,10 @@ import "server-only";
  * that: what changed is read through the usual actions, as the person.
  *
  * The hub lives in this process. It hears every change made through this
- * app; a change made straight on the workspace's server (an agent posting by
- * itself) or through another copy of this app is not heard here, and the
- * apps' slower checks pick those up.
+ * copy of the app at once. For the rest (an agent posting by itself, or a
+ * person reached through another copy of this app) it watches the workspace
+ * server's change count while anyone here is listening, and passes a hint on
+ * when the count moves.
  */
 export type LiveHint = { type: "feed" };
 type Listener = (hint: LiveHint) => void;
@@ -34,6 +35,69 @@ export function subscribe(workspaceId: string, listener: Listener): () => void {
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) hub.delete(workspaceId);
+  };
+}
+
+/** How often a watched workspace's change count is read while someone here is listening. */
+export const WATCH_MS = 2_000;
+
+type Watch = {
+  host: string;
+  /** Sign-ins of people listening here, newest last: the count is read as one of them. */
+  tokens: Map<symbol, string>;
+  mark: string | null;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+const watched = ((globals as { zoFeedWatch?: Map<string, Watch> }).zoFeedWatch ??= new Map());
+
+/**
+ * Watches a workspace's change count for as long as the returned stop is not
+ * called, reading it as the person whose sign-in `idToken` is. Several
+ * listeners share one watch; it stops when the last one goes.
+ */
+export function watch(workspaceId: string, host: string, idToken: string): () => void {
+  const key = Symbol(workspaceId);
+  let entry = watched.get(workspaceId);
+  if (!entry || entry.host !== host) {
+    if (entry?.timer) clearTimeout(entry.timer);
+    entry = { host, tokens: new Map(), mark: null, timer: null };
+    watched.set(workspaceId, entry);
+  }
+  const current = entry;
+  current.tokens.set(key, idToken);
+  const tick = async () => {
+    current.timer = null;
+    const token = [...current.tokens.values()].at(-1);
+    if (!token || watched.get(workspaceId) !== current) return;
+    try {
+      const response = await fetch(`https://${current.host}/changes`, {
+        headers: { authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (response.status === 401) {
+        // That sign-in has ended; its stream will be opened again with a fresh one.
+        for (const [id, value] of current.tokens) if (value === token) current.tokens.delete(id);
+      } else if (response.ok) {
+        const { mark } = (await response.json()) as { mark?: unknown };
+        if (typeof mark === "string") {
+          if (current.mark !== null && mark !== current.mark) publish(workspaceId);
+          current.mark = mark;
+        }
+      }
+    } catch {
+      // A slow or missing answer is tried again on the next tick.
+    }
+    if (current.tokens.size && watched.get(workspaceId) === current) current.timer = setTimeout(tick, WATCH_MS);
+  };
+  if (!current.timer && current.tokens.size === 1) void tick();
+  return () => {
+    current.tokens.delete(key);
+    if (current.tokens.size === 0) {
+      if (current.timer) clearTimeout(current.timer);
+      current.timer = null;
+      if (watched.get(workspaceId) === current) watched.delete(workspaceId);
+    }
   };
 }
 

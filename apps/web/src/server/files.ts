@@ -73,6 +73,58 @@ export async function storeUpload(
   }
 }
 
+/**
+ * Passes one piece of a big upload on to the store. The store's upload
+ * address takes a file in order, a piece at a time, and answers 308 until
+ * the last one is in. A whole-file checksum needs every piece, so pieces go
+ * without one.
+ */
+export async function storeUploadPiece(
+  session: Session | null,
+  workspaceId: string,
+  uploadIntentId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  range: { first: number; last: number; total: number },
+): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
+  const reply = await act(session, workspaceId, { actionId: "cloud.upload.target", input: { uploadIntentId } });
+  const target = dataOf<{ uploadUrl?: string; size?: number }>(reply);
+  if (!target)
+    return {
+      ok: false,
+      status: reply.status === 200 ? 502 : reply.status,
+      message: "That upload is unavailable. Attach the file again.",
+    };
+  if (target.size !== range.total)
+    return { ok: false, status: 400, message: "The file changed while it was uploading. Attach it again." };
+  if (LOCAL) {
+    const { files } = await local();
+    return files.putPiece(String(target.uploadUrl).replace(/^local-upload:/, ""), bytes, range)
+      ? { ok: true }
+      : { ok: false, status: 400, message: "That upload is unavailable. Attach the file again." };
+  }
+  const address = storeAddress(target.uploadUrl);
+  if (!address) return { ok: false, status: 502, message: "The workspace's server gave no place for the file." };
+  try {
+    const sent = await fetch(address, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-range": `bytes ${range.first}-${range.last}/${range.total}`,
+      },
+      body: bytes,
+      cache: "no-store",
+      redirect: "manual",
+      signal: AbortSignal.timeout(120_000),
+    });
+    const last = range.last + 1 === range.total;
+    return (last ? sent.ok : sent.status === 308 || sent.ok)
+      ? { ok: true }
+      : { ok: false, status: 502, message: "The file store did not take the file." };
+  } catch {
+    return { ok: false, status: 502, message: "The file store did not answer. Try again." };
+  }
+}
+
 export type FileDetails = {
   id: string;
   name: string;

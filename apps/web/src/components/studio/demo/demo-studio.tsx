@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import { StudioApp } from "../studio-app";
 import { StudioClientProvider } from "../studio-client";
 import { createDemoClient } from "./client";
-import { testFlightUrl } from "@/src/shared/testflight";
 
 export function DemoStudio({ now }: { now: number }) {
   const [demo] = useState(() => createDemoClient(now));
@@ -14,7 +13,6 @@ export function DemoStudio({ now }: { now: number }) {
       const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
       if (!(anchor instanceof HTMLAnchorElement)) return;
       const url = new URL(anchor.href, location.href);
-      if (url.href === testFlightUrl) return;
       if (
         url.protocol === "blob:" ||
         (url.origin === location.origin &&

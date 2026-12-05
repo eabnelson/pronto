@@ -1,5 +1,5 @@
-import { subscribe } from "@/src/server/live";
-import { readSession } from "@/src/server/session";
+import { subscribe, watch } from "@/src/server/live";
+import { freshSession } from "@/src/server/session";
 import { LOCAL, LOCAL_SESSION } from "@/src/server/workspace";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +14,7 @@ const KEEPALIVE_MS = 25_000;
  * actions; a hint carries nothing else.
  */
 export async function GET(request: Request) {
-  const session = LOCAL ? null : await readSession();
+  const session = LOCAL ? null : await freshSession();
   if (!LOCAL && !session) return new Response("Sign in with Zo again.", { status: 401 });
   const workspaces = LOCAL
     ? LOCAL_SESSION.workspaces.map((workspace) => workspace.id)
@@ -33,8 +33,16 @@ export async function GET(request: Request) {
         }
       };
       const stops = workspaces.map((id) => subscribe(id, (hint) => send(`data: ${JSON.stringify(hint)}\n\n`)));
+      // Changes made elsewhere, by agents or through another copy of this app, are heard by watching each server.
+      if (session)
+        for (const workspace of session.workspaces)
+          if (workspace.host) stops.push(watch(workspace.id, workspace.host, session.idToken));
       const keepalive = setInterval(() => send(": here\n\n"), KEEPALIVE_MS);
-      const end = setTimeout(() => close(), STREAM_MS);
+      // The stream ends before its sign-in does, so the app reconnects with a fresh one and the watch keeps reading.
+      const life = session
+        ? Math.max(60_000, Math.min(STREAM_MS, session.tokensExpireAt - Date.now() - 30_000))
+        : STREAM_MS;
+      const end = setTimeout(() => close(), life);
       close = () => {
         if (!open) return;
         open = false;

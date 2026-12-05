@@ -12,7 +12,14 @@ export function pendingFileId(file: File) {
   }
   return `pending-file:${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`;
 }
-const KIND: Record<string, string> = { poll: "poll", checklist: "list", event: "event", approval: "approval" };
+const KIND: Record<string, string> = {
+  poll: "poll",
+  checklist: "list",
+  event: "event",
+  approval: "approval",
+  schedule: "time finder",
+  form: "questions",
+};
 /** Existing content stays editable without a second layout workflow. */
 export function PostPartsEditor({
   parts,

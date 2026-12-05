@@ -28,11 +28,12 @@ import {
 } from "@zo-feed/contracts";
 import type { AgentRunner } from "./agents";
 import { z } from "zod";
-import { SqlError, type Db, type Statement } from "./db";
+import { markChanges, SqlError, type Db, type Statement } from "./db";
 import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
 import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
 import { findTag, vocabularyOf, type TagSource, type Vocabulary } from "./tags";
 import {
+  pickPrefix,
   placeWidgets,
   refusal,
   snapshotOf,
@@ -329,7 +330,8 @@ export function createServer(deps: {
   /** The Zo workspace's tags. Without it the feed has no tags. */
   tags?: TagSource;
 }) {
-  const { db, directory, config, agents, groups, files } = deps;
+  const { directory, config, agents, groups, files } = deps;
+  const db = markChanges(deps.db);
   const tagSource = deps.tags;
   const tagsTtlMs = config.tagsTtlMs ?? TAGS_TTL_MS;
 
@@ -788,7 +790,7 @@ export function createServer(deps: {
   function widgetAttachment(ctx: Context, widget: WidgetRow, refs: readonly StoredRef[] | null): CloudAttachment {
     return {
       id: widget.id,
-      name: widgetTitle(widget.definition),
+      name: widgetTitle(widget.definition, widget.post_text),
       kind: "native_widget",
       url: "",
       versionId: versionIdOf(widget),
@@ -1843,7 +1845,7 @@ export function createServer(deps: {
           input: { artifactId: "<artifact id>", address: true },
         },
         "cloud.post.create (with widgets)": {
-          does: 'Asks people something they answer with a tap: `widgets` puts polls, lists, events and approvals under the text, in order. A poll: {type: "poll", title, choices: [{id, label}], results: "always" | "after_voting", voters: "named" | "totals", closesAt}. A list: {type: "checklist", title, mode: "shared" | "personal", adding: "author" | "anyone", items: [{id, label}]}. An event: {type: "event", title, startsAt (ISO time with offset), timeZone (IANA name, default UTC), endsAt, location, link, guestList: "named"}. An approval: {type: "approval", title, details}: whoever the Post tags decides, or any Editor of the Space when it tags no one, and when you asked it you are sent the decision. Ids are yours to pick; they only need to differ within the widget.',
+          does: 'Asks people something they answer with a tap: `widgets` puts polls, lists, events and approvals under the text, in order. A poll: {type: "poll", title, choices: [{id, label}], multiple: true to let each person pick several, results: "always" | "after_voting", voters: "named" | "totals", closesAt}. A list: {type: "checklist", title, mode: "shared" | "personal", adding: "author" | "anyone", items: [{id, label}]}. An event: {type: "event", title, startsAt (ISO time with offset), timeZone (IANA name, default UTC), endsAt, location, link, guestList: "named"}. An approval: {type: "approval", title, details, closesAt}: whoever the Post tags decides, or any Editor of the Space when it tags no one, and when you asked it you are sent the decision. Find a time: {type: "schedule", title, timeZone, slots: [{id, startsAt, endsAt}] (2 to 20), closesAt}: each person picks every time that works; settle on one with cloud.widget.update setting chosen to a slot id, which closes it. Questions: {type: "form", title, fields: [{id, label, kind: "short" | "long", required}] (1 to 10), answers: "everyone" | "author" (who reads the answers), closesAt}. closesAt is an ISO time after which no answers are taken. Ids are yours to pick; they only need to differ within the widget.',
           input: {
             text: "Where should the offsite be? @alex_rivera",
             destinationId: "<space id>",
@@ -1866,11 +1868,11 @@ export function createServer(deps: {
           input: { spaceId: "<space id>", open: true },
         },
         "cloud.widget.respond": {
-          does: 'Answers a widget as you: {operation: "vote", choiceId} (null takes a vote back), {operation: "rsvp", response: "going" | "maybe" | "not_going"}, {operation: "check", itemId, completed}, {operation: "add", itemId, label} on a list anyone may add to, or {operation: "decide", decision: "approved" | "declined", note} on an approval that is yours to decide.',
+          does: 'Answers a widget as you: {operation: "vote", choiceId} (null takes a vote back), {operation: "rsvp", response: "going" | "maybe" | "not_going"}, {operation: "choose", choiceIds: [...]} on a poll that takes several choices or a "find a time" (every time that works; [] takes them back), {operation: "submit", answers: {<question id>: "<answer>"}} on questions (all blank takes them back), {operation: "check", itemId, completed}, {operation: "add", itemId, label} on a list anyone may add to, or {operation: "decide", decision: "approved" | "declined", note} on an approval that is yours to decide.',
           input: { widgetId: "<widget id>", mutation: { operation: "vote", choiceId: "lisbon" } },
         },
         "cloud.widget.update": {
-          does: "Changes what your widget asks, or closes it (`closed: true` on a poll, event or approval). Once someone has answered, a poll's question and choices and an approval's request stay as they were.",
+          does: "Changes what your widget asks, or closes it (`closed: true` on a poll, event, approval, find a time or questions; on a find a time, `chosen: <slot id>` settles the time and closes it). Once someone has answered, a poll's question and choices, a find a time's times, a form's questions and an approval's request stay as they were.",
           input: {
             artifactId: "<widget id>",
             definition: { type: "poll", title: "Offsite city", choices: [], closed: true },
@@ -1972,7 +1974,29 @@ export function createServer(deps: {
     const d = row.definition;
     const before = (row.answers ?? []).find((answer) => answer.owner === "*" && answer.key === "decision");
     const statements: Statement[] = [];
-    if (mutation.operation === "vote") statements.push(set(me, "vote", mutation.choiceId));
+    const prefix = pickPrefix(d);
+    // Picks replace the person's earlier ones whole: one row per choice, so others' picks are never touched.
+    const pick = (ids: readonly string[]) => {
+      statements.push({
+        sql: `delete from widget_answer where widget_id = $1 and owner = $2 and starts_with(key, $3)`,
+        params: [row.id, me, prefix],
+      });
+      for (const id of ids) statements.push(set(me, `${prefix}${id}`, "1"));
+    };
+    if (mutation.operation === "vote" && prefix) pick(mutation.choiceId ? [mutation.choiceId] : []);
+    else if (mutation.operation === "choose") {
+      if (prefix) pick(mutation.choiceIds);
+      else statements.push(set(me, "vote", mutation.choiceIds[0] ?? null));
+    } else if (mutation.operation === "submit") {
+      statements.push({
+        sql: `delete from widget_answer where widget_id = $1 and owner = $2 and starts_with(key, 'field:')`,
+        params: [row.id, me],
+      });
+      const blank = Object.values(mutation.answers).every((value) => !value.trim());
+      if (!blank)
+        for (const [id, value] of Object.entries(mutation.answers))
+          if (value.trim()) statements.push(set(me, `field:${id}`, value.trim()));
+    } else if (mutation.operation === "vote") statements.push(set(me, "vote", mutation.choiceId));
     else if (mutation.operation === "rsvp") statements.push(set(me, "rsvp", mutation.response));
     else if (mutation.operation === "check")
       statements.push(
@@ -1998,7 +2022,8 @@ export function createServer(deps: {
           mutation.itemId,
         ],
       });
-    else statements.push(set("*", "decision", mutation.decision, mutation.decision ? mutation.note : ""));
+    else if (mutation.operation === "decide")
+      statements.push(set("*", "decision", mutation.decision, mutation.decision ? mutation.note : ""));
     statements.push({ sql: `update widget set revision = revision + 1 where id = $1`, params: [row.id] });
     await db.run(statements);
     const after = await oneWidget(ctx, row.id);
@@ -3155,7 +3180,15 @@ export function createServer(deps: {
     }
   }
 
-  return { handle };
+  /** The workspace's change count: it moves whenever anything in the feed changes, whoever changed it. */
+  async function changeMark(): Promise<string> {
+    const [mark] = (await deps.db.run([
+      { sql: `select to_json(last_value::text || ':' || is_called::text)::text as data from change_mark` },
+    ])) as [string];
+    return mark;
+  }
+
+  return { handle, changeMark };
 }
 
 export type Server = ReturnType<typeof createServer>;

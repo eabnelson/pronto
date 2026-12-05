@@ -2663,6 +2663,11 @@
 @media (max-width: 700px) {
   .mobileSettings {
     display: inline-flex;
+    position: relative;
+  }
+  .mobileSettings .navDot {
+    top: 6px;
+    right: 6px;
   }
   .mobileSettings .navLabel {
     display: none;
@@ -5633,7 +5638,7 @@ button.deviceAgentLink:focus-visible strong {
   background: var(--widget-control-selection);
   color: var(--link);
 }
-.nativeChoice[aria-checked="true"] .nativeChoiceLabel {
+.nativeChoice[data-done] .nativeChoiceLabel {
   text-decoration: line-through;
 }
 .nativeChoiceLabel {
@@ -6194,6 +6199,72 @@ button.deviceAgentLink:focus-visible strong {
   background: var(--raised);
   color: var(--text);
   font: inherit;
+}
+.nativeAdd > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.nativeForm {
+  display: grid;
+  gap: 10px;
+}
+.nativeForm label {
+  display: grid;
+  gap: 4px;
+  font-weight: 500;
+}
+.nativeForm input,
+.nativeForm textarea {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--widget-control-radius, 10px);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
+.nativeFormActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nativeAnswers {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.nativeAnswers dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+.nativeAnswers dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.nativeResponses summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.nativeResponses ul {
+  display: grid;
+  gap: 12px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.nativeResponses li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+.nativeResponses li p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .nativeDetails {
   white-space: pre-wrap;

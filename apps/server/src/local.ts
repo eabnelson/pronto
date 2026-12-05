@@ -130,10 +130,12 @@ export function localAgents(
  */
 export type LocalFiles = FileStore & {
   put(uploadId: string, bytes: Uint8Array): boolean;
+  /** One piece of a big upload, which must come in order, as the store takes them. */
+  putPiece(uploadId: string, bytes: Uint8Array, range: { first: number; last: number; total: number }): boolean;
   bytes(fileId: string): Uint8Array | null;
 };
 export function localFiles(): LocalFiles {
-  const uploads = new Map<string, { size: number; bytes: Uint8Array | null }>();
+  const uploads = new Map<string, { size: number; bytes: Uint8Array | null; pieces?: Uint8Array[]; got?: number }>();
   const kept = new Map<string, Uint8Array>();
   return {
     async prepare(file) {
@@ -160,6 +162,19 @@ export function localFiles(): LocalFiles {
       const upload = uploads.get(uploadId);
       if (!upload || upload.size !== bytes.length) return false;
       upload.bytes = bytes;
+      return true;
+    },
+    putPiece(uploadId, bytes, range) {
+      const upload = uploads.get(uploadId);
+      if (!upload || upload.size !== range.total || (upload.got ?? 0) !== range.first) return false;
+      upload.pieces = [...(upload.pieces ?? []), bytes];
+      upload.got = range.last + 1;
+      if (upload.got === upload.size) {
+        const whole = new Uint8Array(upload.size);
+        let at = 0;
+        for (const piece of upload.pieces) whole.set(piece, (at += piece.length) - piece.length);
+        upload.bytes = whole;
+      }
       return true;
     },
     bytes: (fileId) => kept.get(fileId) ?? null,

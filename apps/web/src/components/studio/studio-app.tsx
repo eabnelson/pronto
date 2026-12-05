@@ -29,6 +29,8 @@ const WIDGET_CHOICES: readonly (readonly [NativeWidgetDefinition["type"], string
   ["checklist", "List", "check"],
   ["event", "Event", "calendar"],
   ["approval", "Approval", "verified"],
+  ["schedule", "Find a time", "clock"],
+  ["form", "Questions", "question"],
 ];
 import {
   cloudTagStudioHint,
@@ -1714,9 +1716,16 @@ export function StudioApp({
       openInOtherStudio(ids[0]);
       return;
     }
+    // Read at once, here; the server catches up behind the page.
+    setState((current) => ({
+      ...current,
+      notifications: current.notifications.map((n) => (ids.includes(n.id) ? { ...n, read: true } : n)),
+    }));
+    setToasts((current) => current.filter((item) => !item.notificationIds?.some((id) => ids.includes(id))));
+    void Promise.all(ids.map((notificationId) => actions("studio.notification.read", { notificationId }))).catch(
+      () => {},
+    );
     void run("notification.open", async () => {
-      for (const notificationId of ids) await actions("studio.notification.read", { notificationId });
-      setToasts((current) => current.filter((item) => !item.notificationIds?.some((id) => ids.includes(id))));
       if (target.kind === "post") {
         const post =
           state.posts.find((p) => p.id === target.postId) ??
@@ -2496,6 +2505,7 @@ export function StudioApp({
                         )}
                       <SettingsMenu
                         mobile
+                        dot={!!onUpdate}
                         theme={theme}
                         onTheme={writeTheme}
                         onSettings={() => navigate("settings")}

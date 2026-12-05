@@ -1558,8 +1558,6 @@ export function createDemoClient(now = Date.now()) {
           return response({
             user: { id: "demo-owner", emailVerified: true, phoneNumber: "+12015550123", phoneNumberVerified: true },
           });
-        if (url.pathname === "/api/widgets/guidance")
-          return response({ nativeWidgets: { enabled: true, conversionEnabled: false } });
         if (url.pathname === "/api/studio/link-preview") {
           const target = text(record(JSON.parse(typeof init?.body === "string" ? init.body : "{}")).url);
           const href = (value: string) => {
