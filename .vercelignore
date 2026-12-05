@@ -1,0 +1,13 @@
+# What a deploy from this folder leaves out. Vercel builds the web app only; the browser
+# build of the Rune app (apps/web/public/app, made by scripts/build-canvas.sh) is uploaded
+# as built, because Vercel's build has no Rust toolchain.
+/target
+/.cargo
+/crates
+/apps/mac
+/apps/ios
+/apps/canvas
+/docs
+**/node_modules
+**/.next
+.env*
