@@ -1047,6 +1047,7 @@ describe("files in Posts", () => {
     name: string,
     mimeType: string,
     content = "file bytes",
+    extra: Record<string, unknown> = {},
   ) {
     const data = bytes(content);
     const prepared = (await s.handle(caller, "artifact.upload.prepare", {
@@ -1059,10 +1060,87 @@ describe("files in Posts", () => {
     expect(files.put(target.uploadUrl.replace("local-upload:", ""), data)).toBe(true);
     const saved = (await s.handle(caller, "artifact.upload.complete", {
       resourceId: spaceId,
-      payload: { uploadIntentId: prepared.uploadIntentId, name, kind: "uploaded_file" },
+      payload: { uploadIntentId: prepared.uploadIntentId, name, kind: "uploaded_file", ...extra },
     })) as { artifactId: string };
     return saved.artifactId;
   }
+
+  /** Reserves and sends a file without saving it, as the apps do with a photo's display copy. */
+  async function sendOnly(
+    s: Server,
+    files: LocalFiles,
+    caller: Caller,
+    spaceId: string,
+    mimeType: string,
+    content: string,
+  ) {
+    const data = bytes(content);
+    const prepared = (await s.handle(caller, "artifact.upload.prepare", {
+      resourceId: spaceId,
+      payload: { size: data.length, mimeType },
+    })) as { uploadIntentId: string };
+    const target = (await s.handle(caller, "cloud.upload.target", { uploadIntentId: prepared.uploadIntentId })) as {
+      uploadUrl: string;
+    };
+    files.put(target.uploadUrl.replace("local-upload:", ""), data);
+    return prepared.uploadIntentId;
+  }
+
+  test("a photo keeps its size, a placeholder and a smaller copy the feed shows", async () => {
+    const { server: s, files } = await createLocalServer({ everywhere: EVERYONE });
+    const home = ((await s.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
+    const small = await sendOnly(s, files, alex, home, "image/webp", "small copy");
+    const placeholder = "data:image/webp;base64,UklGRg==";
+    const photo = await upload(s, files, alex, home, "Beach.jpg", "image/jpeg", "full photo", {
+      media: { width: 4032, height: 3024, placeholder },
+      preview: { uploadIntentId: small },
+    });
+    const made = (await s.handle(alex, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "",
+      artifactIds: [photo],
+    })) as { id: string };
+    const [shown] = ((await s.handle(sam, "cloud.post.read", { postId: made.id })) as CloudPost).artifacts;
+    expect(shown!.presentation).toEqual({ version: 1, shape: "auto", width: 4032, height: 3024 });
+    expect(shown!.placeholder).toBe(placeholder);
+    expect(shown!.image?.variants).toEqual([
+      { width: 1080, url: `/artifacts/${photo}?v=preview` },
+      { width: 4032, url: `/artifacts/${photo}` },
+    ]);
+    const copy = (await s.handle(sam, "cloud.artifact.read", {
+      artifactId: photo,
+      address: true,
+      variant: "preview",
+    })) as {
+      id: string;
+      name: string;
+      mimeType: string;
+      address: string;
+    };
+    expect([copy.id, copy.name, copy.mimeType]).toEqual([photo, "Beach.jpg", "image/webp"]);
+    expect(new TextDecoder().decode(files.bytes(copy.address.replace("local-file:", ""))!)).toBe("small copy");
+    // The copy goes nowhere on its own: it is no file of the Post.
+    expect(((await s.handle(sam, "cloud.post.read", { postId: made.id })) as CloudPost).artifacts).toHaveLength(1);
+  });
+
+  test("a video gets a poster and its length", async () => {
+    const { server: s, files } = await createLocalServer({ everywhere: EVERYONE });
+    const home = ((await s.handle(alex, "cloud.bootstrap")) as FeedState).homeId;
+    const frame = await sendOnly(s, files, alex, home, "image/jpeg", "first frame");
+    const video = await upload(s, files, alex, home, "Demo.mp4", "video/mp4", "movie", {
+      media: { width: 1920, height: 1080, durationMs: 12_500 },
+      preview: { uploadIntentId: frame },
+    });
+    const made = (await s.handle(alex, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "",
+      artifactIds: [video],
+    })) as { id: string };
+    const [shown] = ((await s.handle(sam, "cloud.post.read", { postId: made.id })) as CloudPost).artifacts;
+    expect(shown!.poster).toBe(`/artifacts/${video}?v=preview`);
+    expect(shown!.durationMs).toBe(12_500);
+    expect(shown!.image).toBeUndefined();
+  });
 
   test("a Post carries uploaded files, and the Media and Files tabs find it", async () => {
     const { server: s, files } = await createLocalServer({ everywhere: EVERYONE });

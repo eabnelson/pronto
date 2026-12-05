@@ -1452,6 +1452,12 @@ export interface CloudAttachment {
   presentationRevision?: number;
   /** Resized copies when this is a photo the CDN can serve; absent otherwise. */
   image?: CloudImageSources | null;
+  /** A tiny blurred copy of a photo or video frame, as a data URL, shown while it loads. */
+  placeholder?: string | null;
+  /** A video's still frame, shown before it plays. */
+  poster?: string | null;
+  /** A video's length. */
+  durationMs?: number | null;
   avatarUrl?: string | null;
   linkUrl?: string | null;
   mimeType?: string | null;

@@ -68,9 +68,16 @@ export function MediaViewer({
         }}
       >
         {item.mimeType?.startsWith("video/") ? (
-          <MediaVideo key={item.id} url={item.url} name={item.name} />
+          <MediaVideo key={item.id} url={item.url} name={item.name} poster={item.poster} />
         ) : (
-          <CloudImage key={item.id} src={item.url} image={item.image} sizes="100vw" alt={item.name} />
+          <CloudImage
+            key={item.id}
+            src={item.url}
+            image={item.image}
+            sizes="100vw"
+            alt={item.name}
+            placeholder={item.placeholder}
+          />
         )}
       </div>
       {index > 0 && (
@@ -98,7 +105,7 @@ export function MediaViewer({
   );
 }
 
-function MediaVideo({ url, name }: { url: string; name: string }) {
+function MediaVideo({ url, name, poster }: { url: string; name: string; poster?: string | null | undefined }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const video = ref.current;
@@ -116,6 +123,7 @@ function MediaVideo({ url, name }: { url: string; name: string }) {
     <video
       ref={ref}
       src={url}
+      poster={poster ?? undefined}
       aria-label={name}
       playsInline
       onClick={() => {

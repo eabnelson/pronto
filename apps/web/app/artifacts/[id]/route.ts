@@ -8,15 +8,18 @@ export const dynamic = "force-dynamic";
  * A Post's file, for a signed-in person who may see the Post. The workspace's
  * server decides that and says where the bytes are; they pass through here so
  * the page never holds an address into the store. `?download=1` hands the
- * file over instead of showing it.
+ * file over instead of showing it, and `?v=preview` serves its display copy.
  */
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
   const session = LOCAL ? null : await freshSession();
   if (!LOCAL && !session) return new Response("Sign in with Zo again.", { status: 401 });
-  const found = await findFile(session, id, { range: request.headers.get("range") });
+  const asked = new URL(request.url).searchParams;
+  // `?v=preview` is the display copy the feed shows: a smaller photo, or a video's still frame.
+  const variant = asked.get("v") === "preview" ? "preview" : undefined;
+  const found = await findFile(session, id, { range: request.headers.get("range") }, variant);
   if (!found?.content) return new Response("This file is unavailable.", { status: 404 });
-  const headers = fileHeaders(found.details, new URL(request.url).searchParams.get("download") === "1");
+  const headers = fileHeaders(found.details, asked.get("download") === "1");
   // A body the store sent compressed arrives here unpacked, so its stated length would be wrong.
   const packed = found.content.headers.has("content-encoding");
   for (const name of ["content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {

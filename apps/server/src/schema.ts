@@ -261,6 +261,17 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
         check (type in ('poll', 'checklist', 'event', 'approval', 'schedule', 'form'))`,
     ],
   },
+  {
+    name: "0012-media-previews",
+    statements: [
+      // A photo or video's size, length and tiny placeholder, measured by the app that uploaded it.
+      `alter table file add column media jsonb`,
+      // A smaller copy the feed shows instead: a resized photo, or a video's first frame. It follows its
+      // original; once the original is gone it is loose and swept like any other unposted file.
+      `alter table file add column preview_of text references file(id) on delete set null`,
+      `create index file_preview on file (preview_of) where preview_of is not null`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

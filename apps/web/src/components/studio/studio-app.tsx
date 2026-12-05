@@ -20,6 +20,7 @@ import {
 import { NativeWidgetCoordinator } from "./ui/native-widget-coordinator";
 import { PostPartsEditor, pendingFileId } from "./ui/post-parts-editor";
 import { nativeProblem, tidyNative } from "./ui/native-widget-editor";
+import { mediaPreview } from "./ui/media-preview";
 import type { NativeWidgetDefinition } from "@zo-feed/contracts";
 
 /** What the composer's + menu offers to put in a Post besides files and tags. */
@@ -1566,6 +1567,8 @@ export function StudioApp({
       onProgress?.(index, uploadFraction(sizes, index, 0));
       const file = await uploadableFile(picked);
       if (file.size > 50 * 1024 * 1024) throw new Error("Choose files smaller than 50 MB.");
+      // Measured and copied while the original uploads; a file this browser can't read goes up without it.
+      const previewing = /^(image|video)\//u.test(file.type) ? mediaPreview(file) : Promise.resolve(null);
       const buffer = await file.arrayBuffer();
       const digest = await crypto.subtle.digest("SHA-256", buffer);
       const sha256 = Array.from(new Uint8Array(digest))
@@ -1603,6 +1606,10 @@ export function StudioApp({
         (sent) => onProgress?.(index, uploadFraction(sizes, index, sent)),
       );
       if (status < 200 || status >= 300) throw new Error("Upload interrupted. Please try again.");
+      const preview = await previewing;
+      const copyId = preview?.copy
+        ? await uploadCopy(preview.copy, destination, options).catch(() => undefined)
+        : undefined;
       const done = await inTime(
         actions(
           "artifact.upload.complete",
@@ -1612,6 +1619,8 @@ export function StudioApp({
               uploadIntentId: p.uploadIntentId,
               name: file.name,
               kind: "uploaded_file",
+              ...(preview ? { media: preview.media } : {}),
+              ...(copyId ? { preview: { uploadIntentId: copyId } } : {}),
             },
           },
           undefined,
@@ -1623,6 +1632,27 @@ export function StudioApp({
       }
     }
     return ids;
+  }
+  /** Sends a photo's display copy or a video's frame, returning its upload for the original to keep. */
+  async function uploadCopy(copy: Blob, destination: CloudActor, options: { readonly forMessage?: boolean }) {
+    const prepared = await inTime(
+      actions(
+        "artifact.upload.prepare",
+        {
+          resourceId: destination.spaceId,
+          payload: { size: copy.size, mimeType: copy.type, ...(options.forMessage ? { forMessage: true } : {}) },
+        },
+        undefined,
+        studioOf(destination.id),
+      ),
+    );
+    const p = prepared.data as { uploadUrl: string; uploadIntentId: string; requiredHeaders: Record<string, string> };
+    const headers = Object.fromEntries(
+      Object.entries(p.requiredHeaders).filter(([name]) => name.toLowerCase() !== "content-length"),
+    );
+    const status = await client.upload(p.uploadUrl, "PUT", headers, copy, () => {});
+    if (status < 200 || status >= 300) throw new Error("The display copy didn't upload.");
+    return p.uploadIntentId;
   }
   /** Where an activity entry's person, space or item opens, if this viewer can open it. */
   function activitySubject(activity: CloudActivity): (() => void) | undefined {

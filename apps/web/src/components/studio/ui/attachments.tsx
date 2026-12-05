@@ -1,5 +1,5 @@
 "use client";
-import { CloudImage } from "./cloud-image";
+import { CloudImage, placeholderStyle } from "./cloud-image";
 import { NativeWidget } from "./native-widget";
 import { WidgetHost } from "./widget-host";
 import { InlineVideo } from "./inline-video";
@@ -55,6 +55,7 @@ export function AttachmentGallery({
           loading="lazy"
           className={s.galleryMedia}
           style={frame}
+          placeholder={a.placeholder}
         />
       );
       return (
@@ -66,7 +67,15 @@ export function AttachmentGallery({
     if (a.mimeType?.startsWith("video/"))
       return (
         <div key={a.id} className={s.inlineVideo}>
-          <InlineVideo className={s.galleryMedia} src={a.url} aria-label={a.name} preload="metadata" style={frame} />
+          {/* With a still frame to show, nothing of the video loads until someone plays it. */}
+          <InlineVideo
+            className={s.galleryMedia}
+            src={a.url}
+            aria-label={a.name}
+            poster={a.poster ?? undefined}
+            preload={a.poster ? "none" : "metadata"}
+            style={{ ...frame, ...placeholderStyle(a.placeholder) }}
+          />
           <button className={s.mediaExpand} onClick={() => openMedia(a)} aria-label={`Open ${a.name} fullscreen`}>
             <Icon name="expand" size={18} />
           </button>

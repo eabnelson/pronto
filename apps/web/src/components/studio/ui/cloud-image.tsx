@@ -19,6 +19,7 @@ export function CloudImage({
   className,
   loading,
   style,
+  placeholder,
 }: {
   src: string;
   image?: CloudImageSources | null | undefined;
@@ -30,10 +31,15 @@ export function CloudImage({
   className?: string | undefined;
   loading?: "lazy" | "eager";
   style?: CSSProperties;
+  /** A tiny blurred copy shown behind the image until it arrives. */
+  placeholder?: string | null | undefined;
 }) {
   const held = useHeldSources(image);
   const [failed, setFailed] = useState<string | null>(null);
-  const variants = held?.variants.filter((v) => maxWidth === undefined || v.width <= maxWidth) ?? [];
+  const fitting = held?.variants.filter((v) => maxWidth === undefined || v.width <= maxWidth) ?? [];
+  // When every copy is wider than asked, the smallest still beats the original.
+  const variants = fitting.length || !held?.variants.length ? fitting : held.variants.slice(0, 1);
+  const [loaded, setLoaded] = useState(false);
   const srcSet = cloudImageSrcSet(variants.length ? { expiresAt: held!.expiresAt, variants } : null);
   const usable = srcSet !== undefined && failed !== srcSet;
   return (
@@ -45,8 +51,9 @@ export function CloudImage({
       alt={alt}
       className={className}
       loading={loading}
-      style={style}
+      style={placeholder && !loaded ? { ...style, ...placeholderStyle(placeholder) } : style}
       decoding="async"
+      onLoad={() => setLoaded(true)}
       onError={() => {
         if (usable) setFailed(srcSet);
       }}
@@ -81,4 +88,11 @@ function useHeldSources(image: CloudImageSources | null | undefined): CloudImage
 
 function objectOf(image: CloudImageSources): string {
   return image.variants.map((v) => v.url.split("?")[0]).join(" ");
+}
+
+/** A blurred stand-in, stretched over the frame a photo or video will fill. */
+export function placeholderStyle(placeholder: string | null | undefined): CSSProperties {
+  return placeholder?.startsWith("data:image/")
+    ? { backgroundImage: `url("${placeholder}")`, backgroundSize: "cover", backgroundPosition: "center" }
+    : {};
 }

@@ -163,9 +163,37 @@ const carriedTags = (refs: readonly StoredRef[]) => [
 type StoredTag = StoredRef & { kind: "mention"; handle: string; label: string; actorKind: CloudActor["kind"] };
 const isTag = (ref: StoredRef): ref is StoredTag => ref.kind === "mention" && typeof ref.handle === "string";
 /** A file a Post carries, as the feed shows it. */
-type FileRow = { id: string; name: string; mime_type: string; size: number };
+type FileMedia = { width: number; height: number; durationMs?: number; placeholder?: string };
+type FileRow = {
+  id: string;
+  name: string;
+  mime_type: string;
+  size: number;
+  media?: FileMedia | null;
+  preview_id?: string | null;
+};
 
 const SPACE_TTL_MS = 15_000;
+/** The widest display copy an app makes of a photo; the feed is never laid out wider. */
+const PREVIEW_WIDTH = 1080;
+const fileMediaSchema = z
+  .object({
+    width: z.number().int().min(1).max(100_000),
+    height: z.number().int().min(1).max(100_000),
+    durationMs: z
+      .number()
+      .int()
+      .min(0)
+      .max(24 * 3_600_000)
+      .optional(),
+    // A few hundred bytes: a blurred stand-in shown while the photo loads.
+    placeholder: z
+      .string()
+      .max(4000)
+      .regex(/^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/u)
+      .optional(),
+  })
+  .strict();
 /** How long an agent has to answer before its turn is given up on. */
 const TURN_DEADLINE_SECONDS = 10 * 60;
 /** How often a read looks for unanswered turns when this instance knows of none. */
@@ -227,7 +255,8 @@ const postJson = (row: string, viewer: string) => `json_build_object(
   'likes', (select count(*) from post_like l where l.post_id = ${row}.id),
   'liked', exists (select 1 from post_like l where l.post_id = ${row}.id and l.actor_id = ${viewer}),
   'replies', (select count(*) from post r where r.parent_id = ${row}.id),
-  'files', (select json_agg(json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size)
+  'files', (select json_agg(json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size, 'media', f.media,
+              'preview_id', (select pv.id from file pv where pv.preview_of = f.id and pv.store_file_id is not null limit 1))
             order by f.position, f.id) from file f where f.post_id = ${row}.id),
   'widgets', ${widgetsJson(row)},
   'turns', (select json_agg(json_build_object('agent_id', t.agent_id, 'status', t.status, 'reason', t.reason) order by t.created_at)
@@ -804,14 +833,41 @@ export function createServer(deps: {
   }
 
   /** A Post's file as the screens show it. The app's own server fetches the bytes for whoever may see the Post. */
-  const attachment = (file: FileRow): CloudAttachment => ({
-    id: file.id,
-    name: file.name,
-    kind: "uploaded_file",
-    url: `/artifacts/${encodeURIComponent(file.id)}`,
-    versionId: null,
-    mimeType: file.mime_type,
-  });
+  const attachment = (file: FileRow): CloudAttachment => {
+    const url = `/artifacts/${encodeURIComponent(file.id)}`;
+    const media = file.media;
+    const preview = file.preview_id ? `${url}?v=preview` : null;
+    const video = file.mime_type.startsWith("video/");
+    return {
+      id: file.id,
+      name: file.name,
+      kind: "uploaded_file",
+      url,
+      versionId: null,
+      mimeType: file.mime_type,
+      ...(media
+        ? {
+            presentation: { version: 1, shape: "auto", width: media.width, height: media.height },
+            placeholder: media.placeholder ?? null,
+            durationMs: media.durationMs ?? null,
+          }
+        : {}),
+      // The display copy never changes, so it is offered as the one size the feed needs.
+      ...(preview && !video && media
+        ? {
+            image: {
+              expiresAt: "9999-12-31T00:00:00.000Z",
+              // The original too, for a full-screen view wider than the copy.
+              variants: [
+                { width: Math.min(media.width, PREVIEW_WIDTH), url: preview },
+                ...(media.width > PREVIEW_WIDTH ? [{ width: media.width, url }] : []),
+              ],
+            },
+          }
+        : {}),
+      ...(preview && video ? { poster: preview } : {}),
+    };
+  };
 
   function baseState(ctx: Context): Omit<FeedState, "posts" | "nextCursor" | "topics"> {
     return {
@@ -2348,6 +2404,10 @@ export function createServer(deps: {
       uploadIntentId: z.string().min(1).max(160),
       name: z.string().trim().min(1).max(200),
       kind: z.string().max(40).optional(),
+      /** A photo or video's measurements, from the app that uploaded it. */
+      media: fileMediaSchema.optional(),
+      /** A smaller copy for the feed, uploaded like any file: a resized photo or a video's first frame. */
+      preview: z.object({ uploadIntentId: z.string().min(1).max(160) }).optional(),
     }),
   });
   type StoredFile = FileRow & {
@@ -2358,7 +2418,8 @@ export function createServer(deps: {
   };
   const STORED_FILE = `json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size,
     'created_by', f.created_by, 'store_upload_id', f.store_upload_id, 'upload_url', f.upload_url,
-    'store_file_id', f.store_file_id)::text as data`;
+    'store_file_id', f.store_file_id, 'media', f.media,
+    'preview_id', (select pv.id from file pv where pv.preview_of = f.id and pv.store_file_id is not null limit 1))::text as data`;
 
   /** Reserves room for one file headed for a Post in a Space the caller can post to. */
   async function prepareUpload(ctx: Context, raw: Record<string, unknown>) {
@@ -2442,7 +2503,46 @@ export function createServer(deps: {
         },
       ]);
     }
+    const visual = /^(image|video)\//u.test(file.mime_type);
+    if (visual && input.payload.media)
+      await db.run([
+        {
+          sql: `update file set media = $2::jsonb where id = $1`,
+          params: [file.id, JSON.stringify(input.payload.media)],
+        },
+      ]);
+    if (visual && input.payload.preview) await keepPreview(ctx, file.id, input.payload.preview.uploadIntentId);
     return { artifactId: file.id, name, mimeType: file.mime_type, size: Number(file.size) };
+  }
+
+  /**
+   * Saves a display copy and ties it to its original. Only an image its uploader just sent
+   * qualifies; a copy that can't be kept is left loose and swept, and the original still posts.
+   */
+  async function keepPreview(ctx: Context, originalId: string, previewId: string) {
+    if (!files || previewId === originalId) return;
+    const [preview] = (await db.run([
+      {
+        sql: `select ${STORED_FILE} from file f
+              where f.id = $1 and f.created_by = $2 and f.post_id is null and f.preview_of is null
+                and f.mime_type in ('image/webp', 'image/jpeg', 'image/png')`,
+        params: [previewId, ctx.caller.id],
+      },
+    ])) as [StoredFile | null];
+    if (!preview) return;
+    try {
+      const saved = preview.store_file_id
+        ? { fileId: preview.store_file_id }
+        : await files.save(preview.store_upload_id);
+      await db.run([
+        {
+          sql: `update file set store_file_id = $2, name = 'preview', upload_url = null, preview_of = $3 where id = $1`,
+          params: [preview.id, saved.fileId, originalId],
+        },
+      ]);
+    } catch (error) {
+      if (!(error instanceof UploadNotFinished)) throw error;
+    }
   }
 
   /**
@@ -2451,7 +2551,14 @@ export function createServer(deps: {
    * no Post carries yet is its uploader's alone.
    */
   async function readFile(ctx: Context, raw: Record<string, unknown>) {
-    const input = z.object({ artifactId: z.string().min(1).max(160), address: z.boolean().optional() }).parse(raw);
+    const input = z
+      .object({
+        artifactId: z.string().min(1).max(160),
+        address: z.boolean().optional(),
+        // The display copy instead of the original, when there is one.
+        variant: z.enum(["preview"]).optional(),
+      })
+      .parse(raw);
     const [file] = (await db.run([
       {
         sql: `select ${STORED_FILE} from file f left join post p on p.id = f.post_id
@@ -2461,6 +2568,21 @@ export function createServer(deps: {
       },
     ])) as [StoredFile | null];
     if (!file?.store_file_id) throw actionNotFound("That file is unavailable.");
+    if (input.variant === "preview") {
+      const [preview] = (await db.run([
+        {
+          sql: `select ${STORED_FILE} from file f where f.preview_of = $1 and f.store_file_id is not null limit 1`,
+          params: [file.id],
+        },
+      ])) as [StoredFile | null];
+      if (!preview?.store_file_id) throw actionNotFound("That file has no smaller copy.");
+      return {
+        ...attachment({ ...preview, name: file.name }),
+        id: file.id,
+        size: Number(preview.size),
+        ...(input.address && files ? { address: await files.address(preview.store_file_id) } : {}),
+      };
+    }
     return {
       ...attachment(file),
       size: Number(file.size),
@@ -2480,7 +2602,8 @@ export function createServer(deps: {
         {
           sql: `select coalesce(json_agg(json_build_object('id', id, 'store_file_id', store_file_id)), '[]')::text as data
                 from (select id, store_file_id from file
-                      where post_id is null and (attached_at is not null or created_at < now() - interval '1 day')
+                      where post_id is null and preview_of is null
+                        and (attached_at is not null or created_at < now() - interval '1 day')
                       order by created_at limit $1::int) loose`,
           params: [limit],
         },

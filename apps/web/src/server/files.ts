@@ -143,6 +143,7 @@ export async function findFile(
   session: Session | null,
   artifactId: string,
   bytes?: { range: string | null },
+  variant?: "preview",
 ): Promise<{ details: FileDetails; content: Response | null } | null> {
   const workspaces = LOCAL
     ? LOCAL_SESSION.workspaces.map((workspace) => workspace.id)
@@ -151,7 +152,7 @@ export async function findFile(
     const found = dataOf<FileDetails & { address?: string }>(
       await act(session, workspaceId, {
         actionId: "cloud.artifact.read",
-        input: { artifactId, ...(bytes ? { address: true } : {}) },
+        input: { artifactId, ...(bytes ? { address: true } : {}), ...(variant ? { variant } : {}) },
       }),
     );
     if (!found) continue;
@@ -186,8 +187,9 @@ export function fileHeaders(details: FileDetails, download: boolean): Headers {
     "content-type": shown ? (mime === "text/plain" ? "text/plain; charset=utf-8" : mime) : "application/octet-stream",
     "content-disposition": `${shown ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(details.name || "file")}`,
     "x-content-type-options": "nosniff",
-    // A file is one person's copy of something they were allowed to see: kept by their browser, never by a shared cache.
-    "cache-control": "private, max-age=86400",
+    // A file is one person's copy of something they were allowed to see: kept by their browser, never by a
+    // shared cache. Its bytes never change under the same address, so the browser keeps it as long as it likes.
+    "cache-control": "private, max-age=31536000, immutable",
   });
   if (mime !== "application/pdf") headers.set("content-security-policy", "default-src 'none'; sandbox");
   return headers;
