@@ -2617,34 +2617,43 @@ export function StudioApp({
                           </Menu>
                         </>
                       )}
-                      {view !== "spaces" && (view !== "people" || nav.location.personId) && (
-                        <Menu
-                          className={view === "home" ? `${s.iconButton} ${s.feedPageMenu}` : s.iconButton}
-                          label="Page options"
-                          items={[
-                            ...(state.actors.some((a) => a.canPost)
-                              ? [{ label: "New post", icon: "plus" as const, onSelect: () => compose() }]
-                              : []),
-                            {
-                              label: "Search",
-                              icon: "search",
-                              onSelect: () => navigate("search"),
-                            },
-                            ...(view === "activity"
-                              ? [
-                                  {
-                                    label: "Mark all read",
-                                    icon: "check" as const,
-                                    onSelect: () =>
-                                      void run("notification.readAll", async () => {
-                                        await actions("studio.notification.read");
-                                        await refresh();
-                                      }),
-                                  },
-                                ]
-                              : []),
-                          ]}
+                      {/* On a Space, the bell: what this Space tells you about is your own choice, whatever you are in it. */}
+                      {view === "profile" && activeActor?.kind === "space" && state.notificationSettings ? (
+                        <SpaceNotificationMenu
+                          level={spaceLevel(activeActor.id)}
+                          onChoose={(level) => chooseSpaceLevel(activeActor.id, level)}
                         />
+                      ) : (
+                        view !== "spaces" &&
+                        (view !== "people" || nav.location.personId) && (
+                          <Menu
+                            className={view === "home" ? `${s.iconButton} ${s.feedPageMenu}` : s.iconButton}
+                            label="Page options"
+                            items={[
+                              ...(state.actors.some((a) => a.canPost)
+                                ? [{ label: "New post", icon: "plus" as const, onSelect: () => compose() }]
+                                : []),
+                              {
+                                label: "Search",
+                                icon: "search",
+                                onSelect: () => navigate("search"),
+                              },
+                              ...(view === "activity"
+                                ? [
+                                    {
+                                      label: "Mark all read",
+                                      icon: "check" as const,
+                                      onSelect: () =>
+                                        void run("notification.readAll", async () => {
+                                          await actions("studio.notification.read");
+                                          await refresh();
+                                        }),
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                          />
+                        )
                       )}
                     </header>
                     {shownErrors.map(({ key, message }) => (
@@ -2807,13 +2816,6 @@ export function StudioApp({
                             actions={
                               <>
                                 {/* A person or agent's profile is theirs in Zo; a Space is edited by whoever made it, or an owner. */}
-                                {/* What this Space tells you about is your own choice, whatever you are in it. */}
-                                {activeActor.kind === "space" && state.notificationSettings && (
-                                  <SpaceNotificationMenu
-                                    level={spaceLevel(activeActor.id)}
-                                    onChoose={(level) => chooseSpaceLevel(activeActor.id, level)}
-                                  />
-                                )}
                                 {managesActor && (
                                   <>
                                     <Button onClick={() => setSpaceEditor(activeActor)}>Edit</Button>

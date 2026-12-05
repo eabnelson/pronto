@@ -4,7 +4,7 @@ import { Icon } from "./icons";
 import { Menu } from "./ui/menu";
 import s from "./studio-app.module.css";
 
-/** What a Space notifies you about: all new posts, tags and replies, or nothing. */
+/** What a Space notifies you about: all new posts, tags and replies, or nothing. A bell in the page header. */
 export function SpaceNotificationMenu({
   level,
   onChoose,
@@ -14,9 +14,10 @@ export function SpaceNotificationMenu({
 }) {
   return (
     <Menu
-      label="Space notifications"
+      label={`Space notifications: ${{ all: "all new posts", default: "tags and replies", off: "off" }[level]}`}
       title="Notify me about"
-      className={s.button}
+      align="end"
+      className={s.iconButton}
       items={[
         {
           label: "All new posts",
@@ -38,8 +39,7 @@ export function SpaceNotificationMenu({
         },
       ]}
     >
-      <Icon name="bell" size={18} />
-      {{ all: "All posts", default: "Notifications", off: "Muted" }[level]}
+      <Icon name={level === "off" ? "bellOff" : "bell"} size={20} />
     </Menu>
   );
 }
