@@ -2943,13 +2943,11 @@ export function StudioApp({
                                       : "Nothing has been posted here yet."
                                     : view === "profile" && profileTab === "media"
                                       ? "Photos and videos posted here show up in this tab."
-                                      : view === "profile" && profileTab === "widgets"
-                                        ? "Polls, lists, events and approvals posted here show up in this tab, with everyone’s answers."
-                                        : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
-                                          ? "Zo Feed doesn’t show these yet."
-                                          : writableSpaces.length
-                                            ? "Share a thought, a question or an update with your workspace."
-                                            : "You haven’t been added to a Space yet. A workspace owner, or whoever made a Space, can add you as a Viewer or an Editor."
+                                      : view === "profile" && profileTab !== "posts" && profileTab !== "replies"
+                                        ? "Zo Feed doesn’t show these yet."
+                                        : writableSpaces.length
+                                          ? "Share a thought, a question or an update with your workspace."
+                                          : "You haven’t been added to a Space yet. A workspace owner, or whoever made a Space, can add you as a Viewer or an Editor."
                               }
                             >
                               {view !== "liked" &&
