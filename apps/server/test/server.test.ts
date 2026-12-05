@@ -1174,6 +1174,18 @@ describe("notifications", () => {
   const told = async (s: Server, caller: Caller) =>
     (await read(s, caller)).notifications.map((n) => ({ kind: n.kind, title: n.title, body: n.body, read: n.read }));
 
+  test("a notification quotes plain words, not the marks that format them", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const first = await say(s, alex, "What is the plan?");
+    await say(
+      s,
+      sam,
+      "## Plan\n1. **Core flows:** test `sign-up` end to end\n2. Read [the guide](https://example.test/guide)",
+      { parentId: first.id },
+    );
+    expect((await told(s, alex))[0]!.body).toBe("Plan 1. Core flows: test sign-up end to end 2. Read the guide");
+  });
+
   test("a person is told once when a Post tags them or answers theirs, and never by their own", async () => {
     const { server: s } = await createLocalServer({ everywhere: EVERYONE });
     const first = await say(s, alex, "Can @sam_okafor look at the budget? cc @alex_rivera");

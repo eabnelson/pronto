@@ -821,7 +821,11 @@ export function createServer(deps: {
     }
   }
 
-  /** A Post's words as a notification quotes them: names for who it tags, on one line. */
+  /**
+   * A Post's words as a notification quotes them: names for who it tags, on one
+   * line, without the marks that set words bold, as code, as a heading or as a
+   * link, which a Post shows as formatting and a notification would show raw.
+   */
   function excerptOf(ctx: Context, text: string, refs: readonly StoredRef[]) {
     const names = new Map(
       refs
@@ -832,6 +836,11 @@ export function createServer(deps: {
       .replace(/@([A-Za-z0-9_]{1,40})/gu, (whole, handle: string) =>
         names.has(handle) ? `@${names.get(handle)}` : whole,
       )
+      .replace(/```[a-z]*/giu, "")
+      .replace(/!?\[([^\]]+)\]\([^)\s]+\)/gu, "$1")
+      .replace(/\*\*(?=\S)(.+?)\*\*/gu, "$1")
+      .replace(/`([^`]+)`/gu, "$1")
+      .replace(/^\s{0,3}(?:#{1,6}|>)\s+/gmu, "")
       .replace(/\s+/gu, " ")
       .trim()
       .slice(0, 200);
