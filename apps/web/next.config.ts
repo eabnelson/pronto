@@ -23,7 +23,6 @@ const config: NextConfig = {
         source: "/",
         has: [{ type: "cookie" as const, key: "zf_session.0" }],
         missing: [
-          { type: "query" as const, key: "legacy" },
           { type: "query" as const, key: "setup" },
           { type: "query" as const, key: "signin" },
         ],
@@ -33,10 +32,7 @@ const config: NextConfig = {
         ? [
             {
               source: "/",
-              missing: [
-                { type: "query" as const, key: "legacy" },
-                { type: "query" as const, key: "setup" },
-              ],
+              missing: [{ type: "query" as const, key: "setup" }],
               destination: "/api/canvas",
             },
           ]
@@ -47,9 +43,19 @@ const config: NextConfig = {
   async redirects() {
     return [
       {
+        source: "/demo",
+        destination: "/app/index.html?sample=1",
+        permanent: false,
+      },
+      {
         source: "/app",
         missing: [{ type: "query", key: "sample" }],
         destination: "/",
+        permanent: false,
+      },
+      {
+        source: "/demo",
+        destination: "/app/index.html?sample=1",
         permanent: false,
       },
       {

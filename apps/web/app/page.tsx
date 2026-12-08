@@ -23,9 +23,8 @@ export default async function Page({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const params = await searchParams;
-  const legacy = params.legacy === "1";
   const signin = typeof params.signin === "string" ? params.signin : null;
-  if (!LOCAL && !legacy) {
+  if (!LOCAL) {
     const session = await readSession();
     if (!session) {
       return <Landing problem={signin ? (SIGN_IN_PROBLEMS[signin] ?? SIGN_IN_PROBLEMS.failed ?? null) : null} />;

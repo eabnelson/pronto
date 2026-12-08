@@ -1,11 +1,9 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { CloudFeedState } from "@zo-feed/contracts";
 import { ProntoLogo } from "./pronto/pronto-logo";
 import { ProntoMark } from "./pronto/pronto-mark";
 import startupStyles from "./pronto/pronto-startup.module.css";
 import { Landing } from "./studio/landing";
-import { StudioApp } from "./studio/studio-app";
 import { useTheme } from "./studio/theme";
 import s from "./feed-app.module.css";
 
@@ -17,7 +15,7 @@ type Stage =
   | { kind: "signed-out" }
   | { kind: "no-workspace"; person: string; workspaces: Workspace[] }
   | { kind: "setup"; workspace: Workspace; step: SetupStep; problem?: string }
-  | { kind: "ready"; workspace: Workspace; initial: CloudFeedState; digest: string | undefined }
+  | { kind: "ready"; workspace: Workspace }
   | { kind: "failed"; message: string };
 
 /** The pieces of a setup, in order, as the setup screen names them. */
@@ -69,82 +67,7 @@ const SIGN_IN_PROBLEMS: Record<string, string> = {
 
 const remembered = () => kept.read(CHOICE);
 
-/** One update at a time per workspace across this browser's tabs; a stale claim is taken over. */
-const updatingKey = (workspaceId: string) => `zo-feed:updating:${workspaceId}`;
-const UPDATE_CLAIM_MS = 15 * 60_000;
-
-/**
- * Brings a workspace's server up to the one this app carries, the same steps
- * as setup, with nothing shown. Answers how it ended; "busy" means another
- * tab is already doing it.
- */
-async function updateQuietly(workspaceId: string, wanted: () => boolean): Promise<"ready" | "failed" | "busy"> {
-  const claim = updatingKey(workspaceId);
-  const held = Number(kept.read(claim) ?? 0);
-  if (Date.now() - held < UPDATE_CLAIM_MS) return "busy";
-  kept.write(claim, String(Date.now()));
-  const key = setupKey(workspaceId);
-  let cursor = kept.read(key);
-  let misses = 0;
-  try {
-    while (wanted()) {
-      let answer: SetupAnswer;
-      try {
-        const response = await fetch("/api/setup", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-studio-four-content": "1" },
-          body: JSON.stringify({ workspaceId, cursor }),
-        });
-        answer = (await response.json()) as SetupAnswer;
-        misses = 0;
-      } catch {
-        if (++misses < 6) {
-          await new Promise((resolve) => setTimeout(resolve, 5000));
-          continue;
-        }
-        return "failed";
-      }
-      if (answer.state === "working") {
-        cursor = answer.cursor;
-        kept.write(key, cursor);
-        kept.write(claim, String(Date.now()));
-        await new Promise((resolve) => setTimeout(resolve, answer.waitMs));
-        continue;
-      }
-      kept.write(key, answer.state === "failed" ? answer.cursor : null);
-      return answer.state === "ready" ? "ready" : "failed";
-    }
-    // The page closed part way: the next owner visit carries on from the kept cursor.
-    return "failed";
-  } finally {
-    kept.write(claim, null);
-  }
-}
-
-async function bootstrap(workspaceId: string) {
-  const response = await fetch("/api/studio/actions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "x-studio-four-content": "1" },
-    body: JSON.stringify({
-      actionId: "studio.state.read",
-      studioId: workspaceId,
-      input: { mode: "latest", postFilter: "all" },
-      idempotencyKey: crypto.randomUUID(),
-    }),
-  });
-  const result = (await response.json()) as {
-    ok?: boolean;
-    digest?: string;
-    value?: { data?: CloudFeedState };
-    message?: string;
-    error?: { code?: string };
-  };
-  if (!result.ok || !result.value?.data)
-    throw Object.assign(new Error(result.message ?? "The feed could not be loaded."), { code: result.error?.code });
-  return { initial: result.value.data, digest: result.digest };
-}
-
-/** Signs in with Zo, picks a workspace that has Zo Feed, and shows its feed. */
+/** Handles first-time workspace setup when a signed-in user does not yet have a ready server, then opens the Rust app at `/`. */
 export function FeedApp() {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const [problem, setProblem] = useState<string | null>(null);
@@ -160,15 +83,7 @@ export function FeedApp() {
       const chosen = ready.find((workspace) => workspace.id === remembered()) ?? ready[0];
       if (!chosen)
         return setStage({ kind: "no-workspace", person: session.person.name, workspaces: session.workspaces });
-      try {
-        setStage({ kind: "ready", workspace: chosen, ...(await bootstrap(chosen.id)) });
-      } catch (error) {
-        if ((error as { code?: string }).code === "signed_out") return setStage({ kind: "signed-out" });
-        // The server this sign-in remembers may be gone or moved: look for it again once, which
-        // offers to set Zo Feed up when the workspace no longer has it.
-        if (!look) return void start(true);
-        throw error;
-      }
+      setStage({ kind: "ready", workspace: chosen });
     } catch (error) {
       setStage({ kind: "failed", message: error instanceof Error ? error.message : "Pronto could not start." });
     }
@@ -240,7 +155,6 @@ export function FeedApp() {
       setConfirmReset(null);
       const key = setupKey(workspace.id);
       kept.write(key, null);
-      kept.write(updatingKey(workspace.id), null);
       const freshWorkspace: Workspace = { ...workspace, installed: false };
       setStage({ kind: "setup", workspace: freshWorkspace, step: "prepare" });
       try {
@@ -280,28 +194,6 @@ export function FeedApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmReset]);
 
-  // An owner whose workspace runs an older server than this app carries updates it without being asked,
-  // in the background, while the feed stays open. Only if that fails is the update offered by hand.
-  const [update, setUpdate] = useState<Workspace | null>(null);
-  const readyWorkspace = stage.kind === "ready" ? stage.workspace : null;
-  useEffect(() => {
-    // Each time a feed opens, including after an update, ask again.
-    setUpdate(null);
-    if (!readyWorkspace) return;
-    let live = true;
-    fetch(`/api/setup?workspace=${encodeURIComponent(readyWorkspace.id)}`, { cache: "no-store" })
-      .then((response) => response.json() as Promise<{ update?: boolean }>)
-      .then(async (answer) => {
-        if (!live || answer.update !== true) return;
-        const done = await updateQuietly(readyWorkspace.id, () => live && mounted.current);
-        if (live && done === "failed") setUpdate(readyWorkspace);
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [readyWorkspace]);
-
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const signin = params.get("signin");
@@ -314,18 +206,16 @@ export function FeedApp() {
   }, [start]);
 
   const { light } = useTheme({ syncDocument: false });
-  const useLegacy =
-    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("legacy") === "1";
 
   useEffect(() => {
-    if (stage.kind === "ready" && !useLegacy) {
+    if (stage.kind === "ready") {
       window.location.replace("/");
     }
-  }, [stage.kind, useLegacy]);
+  }, [stage.kind]);
 
   if (stage.kind === "signed-out") return <Landing problem={problem} />;
 
-  if (stage.kind === "loading" || (stage.kind === "ready" && !useLegacy)) {
+  if (stage.kind === "loading" || stage.kind === "ready") {
     return (
       <div
         className={startupStyles.splash}
@@ -337,17 +227,6 @@ export function FeedApp() {
           <ProntoMark size={80} />
         </div>
       </div>
-    );
-  }
-
-  if (stage.kind === "ready") {
-    return (
-      <StudioApp
-        initial={stage.initial}
-        initialDigest={stage.digest}
-        initialInput={{ mode: "latest", postFilter: "all" }}
-        onUpdate={update ? () => void setUp({ ...update, installed: true }) : undefined}
-      />
     );
   }
 
