@@ -1,0 +1,21 @@
+{
+  "name": "@zo-feed/channels",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "pronto-channel": "./src/cli.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.3",
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.1.1"
+  }
+}

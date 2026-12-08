@@ -175,20 +175,36 @@ export function parseOpenGraph(
   };
 }
 
+function isTikTok(url: URL): boolean {
+  const host = url.hostname.replace(/^(www|m|vm|vt)\./, "").toLowerCase();
+  return host === "tiktok.com";
+}
+
 /** Only fixed provider endpoints; embed HTML is converted to text, never executed. */
 async function providerPreview(url: URL, signal: AbortSignal) {
   const video = youtubeVideoId(url),
-    post = xPost(url);
-  if (!video && !post) return;
-  const endpoint = new URL(video ? "https://www.youtube.com/oembed" : "https://publish.twitter.com/oembed");
+    post = xPost(url),
+    tiktok = isTikTok(url);
+  if (!video && !post && !tiktok) return;
+  const endpoint = new URL(
+    video
+      ? "https://www.youtube.com/oembed"
+      : tiktok
+        ? "https://www.tiktok.com/oembed"
+        : "https://publish.twitter.com/oembed",
+  );
   endpoint.searchParams.set(
     "url",
     video
       ? `https://www.youtube.com/watch?v=${video}`
-      : `https://twitter.com/${post!.handle ?? "i/web"}/status/${post!.id}`,
+      : tiktok
+        ? url.href
+        : `https://twitter.com/${post!.handle ?? "i/web"}/status/${post!.id}`,
   );
-  endpoint.searchParams.set("format", "json");
-  endpoint.searchParams.set("omit_script", "true");
+  if (!tiktok) {
+    endpoint.searchParams.set("format", "json");
+    endpoint.searchParams.set("omit_script", "true");
+  }
   const result = await readPublic(endpoint.href, "json", AbortSignal.any([signal, AbortSignal.timeout(3000)]));
   const data = JSON.parse(result.bytes.toString("utf8")) as Record<string, unknown>;
   const author = typeof data.author_name === "string" ? decode(data.author_name).slice(0, 100) : undefined;
@@ -196,6 +212,20 @@ async function providerPreview(url: URL, signal: AbortSignal) {
     return {
       title: decode(data.title).slice(0, 300),
       author,
+      imageUrl: typeof data.thumbnail_url === "string" ? publicPreviewUrl(data.thumbnail_url).href : undefined,
+    };
+  if (tiktok && (typeof data.title === "string" || author))
+    return {
+      title:
+        typeof data.title === "string" && data.title.trim()
+          ? decode(data.title).slice(0, 300)
+          : author
+            ? `TikTok by ${author}`
+            : "TikTok video",
+      siteName: "TikTok",
+      kind: "video" as const,
+      author,
+      actionLabel: "Watch video",
       imageUrl: typeof data.thumbnail_url === "string" ? publicPreviewUrl(data.thumbnail_url).href : undefined,
     };
   if (post && typeof data.html === "string") {

@@ -5,13 +5,25 @@ import type { NativeRequest } from "./native-sign-in";
 import { writePendingSignIn } from "./session";
 import { CALLBACK_PATH, CLIENT_ID, ORIGIN, ZO_AUTH, ZO_RESOURCE } from "./zo";
 
+function safeNextPath(value: string | null): string | undefined {
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return undefined;
+  return value;
+}
+
 /** Sends the browser to Zo's approval page: authorization code with PKCE, back to `CALLBACK_PATH`. */
 export async function beginSignIn(here: URL, native?: NativeRequest): Promise<NextResponse> {
   const origin = ORIGIN ?? here.origin;
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const redirect = `${origin}${CALLBACK_PATH}`;
-  await writePendingSignIn({ state, verifier, redirect, ...(native ? { native } : {}) });
+  const next = native ? undefined : safeNextPath(here.searchParams.get("next"));
+  await writePendingSignIn({
+    state,
+    verifier,
+    redirect,
+    ...(next ? { next } : {}),
+    ...(native ? { native } : {}),
+  });
   const url = new URL("/zo-system-api/oauth/authorize", ZO_AUTH);
   url.search = new URLSearchParams({
     response_type: "code",

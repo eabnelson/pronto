@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Builds, signs, validates, and uploads Pronto for iOS (apps/ios) to App Store Connect TestFlight.
+#
+# Usage:
+#   scripts/ios-testflight                  # build, validate, and upload next build number
+#   scripts/ios-testflight --no-upload      # build, sign, and validate only
+#   scripts/ios-testflight --build 2005     # override CFBundleVersion
+#
+# Environment overrides (or put them in ~/.appstoreconnect/pronto-release.env):
+#   PRONTO_RELEASE_ENV    Optional env file sourced before defaults
+#   ZO_FEED_URL           Origin baked into the app (default: https://pronto.ooo)
+#   BUNDLE_ID             App Store bundle identifier (required)
+#   ASC_APP_ID            App Store Connect app ID (required)
+#   ASC_CONFIG            Env file with ASC_KEY_ID and ASC_ISSUER_ID
+#   PROVISIONING_PROFILE  Path to App Store Distribution .mobileprovision
+#   SIGN_KEYCHAIN         Path to keychain containing the Apple Distribution identity
+#   SIGN_IDENTITY         Codesign identity SHA-1 or common name
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+PRONTO_RELEASE_ENV="${PRONTO_RELEASE_ENV:-$HOME/.appstoreconnect/pronto-release.env}"
+if [ -f "$PRONTO_RELEASE_ENV" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$PRONTO_RELEASE_ENV"
+  set +a
+fi
+
+UPLOAD=1
+BUILD_NUMBER=""
+MARKETING_VERSION="${MARKETING_VERSION:-0.1.0}"
+BUNDLE_ID="${BUNDLE_ID:-}"
+ASC_APP_ID="${ASC_APP_ID:-}"
+ORIGIN="${ZO_FEED_URL:-https://pronto.ooo}"
+
+[ -n "$BUNDLE_ID" ] || { echo "Set BUNDLE_ID (or provide $PRONTO_RELEASE_ENV)." >&2; exit 1; }
+[ -n "$ASC_APP_ID" ] || { echo "Set ASC_APP_ID (or provide $PRONTO_RELEASE_ENV)." >&2; exit 1; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-upload) UPLOAD=0 ;;
+    --build) shift; BUILD_NUMBER="$1" ;;
+    --version) shift; MARKETING_VERSION="$1" ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+# Prefer release Xcode over Xcode-beta so App Store Connect accepts the SDK version.
+if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+fi
+
+ASC_CONFIG="${ASC_CONFIG:-$HOME/.appstoreconnect/asc.env}"
+if [ -f "$ASC_CONFIG" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ASC_CONFIG"
+  set +a
+fi
+
+if [ -z "${ASC_KEY_ID:-}" ] || [ -z "${ASC_ISSUER_ID:-}" ]; then
+  echo "Set ASC_KEY_ID and ASC_ISSUER_ID (or provide $ASC_CONFIG)." >&2
+  exit 1
+fi
+ASC_KEY_PATH="${ASC_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8}"
+[ -f "$ASC_KEY_PATH" ] || { echo "Missing App Store Connect key: $ASC_KEY_PATH" >&2; exit 1; }
+
+# Locate the Apple Distribution keychain and signing identity.
+SIGN_KEYCHAIN="${SIGN_KEYCHAIN:-}"
+KEYCHAIN_PASS_FILE="${KEYCHAIN_PASS_FILE:-}"
+if [ -n "$SIGN_KEYCHAIN" ] && [ -f "$SIGN_KEYCHAIN" ] && [ -n "$KEYCHAIN_PASS_FILE" ] && [ -f "$KEYCHAIN_PASS_FILE" ]; then
+  security unlock-keychain -p "$(cat "$KEYCHAIN_PASS_FILE")" "$SIGN_KEYCHAIN"
+fi
+
+if [ -z "${SIGN_IDENTITY:-}" ]; then
+  if [ -n "$SIGN_KEYCHAIN" ] && [ -f "$SIGN_KEYCHAIN" ]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning "$SIGN_KEYCHAIN" | awk '/Apple Distribution/{print $2; exit}')"
+  else
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning | awk '/Apple Distribution/{print $2; exit}')"
+  fi
+fi
+[ -n "${SIGN_IDENTITY:-}" ] || { echo "No Apple Distribution signing identity found." >&2; exit 1; }
+
+# Locate a valid App Store Distribution provisioning profile for BUNDLE_ID.
+if [ -z "${PROVISIONING_PROFILE:-}" ]; then
+  for dir in \
+    "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
+    "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+    [ -d "$dir" ] || continue
+    for f in "$dir"/*.mobileprovision; do
+      [ -f "$f" ] || continue
+      xml="$(security cms -D -i "$f" 2>/dev/null || true)"
+      [ -n "$xml" ] || continue
+      appid="$(printf '%s' "$xml" | plutil -extract Entitlements.application-identifier raw -o - - 2>/dev/null || true)"
+      beta="$(printf '%s' "$xml" | plutil -extract Entitlements.beta-reports-active raw -o - - 2>/dev/null || true)"
+      if [[ "$appid" == *".${BUNDLE_ID}" ]] && [ "$beta" = "true" ]; then
+        PROVISIONING_PROFILE="$f"
+        break 2
+      fi
+    done
+  done
+fi
+[ -n "${PROVISIONING_PROFILE:-}" ] && [ -f "$PROVISIONING_PROFILE" ] || {
+  echo "No App Store Distribution provisioning profile found for $BUNDLE_ID." >&2
+  exit 1
+}
+
+# Query App Store Connect for the next available build number when not specified.
+if [ -z "$BUILD_NUMBER" ]; then
+  BUILD_NUMBER="$(cd "$ROOT/apps/web" && ASC_KEY_ID="$ASC_KEY_ID" ASC_ISSUER_ID="$ASC_ISSUER_ID" ASC_KEY_PATH="$ASC_KEY_PATH" ASC_APP_ID="$ASC_APP_ID" bun -e '
+    import { readFileSync } from "node:fs";
+    import { SignJWT, importPKCS8 } from "jose";
+    const key = await importPKCS8(readFileSync(process.env.ASC_KEY_PATH!, "utf8"), "ES256");
+    const jwt = await new SignJWT({})
+      .setProtectedHeader({ alg: "ES256", kid: process.env.ASC_KEY_ID!, typ: "JWT" })
+      .setIssuer(process.env.ASC_ISSUER_ID!)
+      .setAudience("appstoreconnect-v1")
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(key);
+    const res = await fetch(`https://api.appstoreconnect.apple.com/v1/builds?filter[app]=${process.env.ASC_APP_ID}&sort=-uploadedDate&limit=20`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    });
+    const data = await res.json();
+    if (!res.ok) { console.error(JSON.stringify(data)); process.exit(1); }
+    const nums = (data.data ?? []).map((b: any) => Number.parseInt(b.attributes?.version ?? "0", 10)).filter(Number.isFinite);
+    const max = nums.length ? Math.max(...nums) : 0;
+    console.log(String(max + 1));
+  ')"
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/pronto-testflight.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+# Build clean concrete App Store entitlements matching the provisioning profile.
+# Never copy wildcard patterns (e.g. TEAM.*) or com.apple.token from the profile's allowlist,
+# because iOS AMFI kills binaries signed with wildcard keychain-access-groups at launch.
+PROFILE_PLIST="$WORK/profile.plist"
+security cms -D -i "$PROVISIONING_PROFILE" > "$PROFILE_PLIST"
+APP_IDENTIFIER="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "$PROFILE_PLIST")"
+TEAM_IDENTIFIER="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.team-identifier" "$PROFILE_PLIST")"
+ENTITLEMENTS="$WORK/entitlements.plist"
+cat >"$ENTITLEMENTS" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>${APP_IDENTIFIER}</string>
+    <key>beta-reports-active</key>
+    <true/>
+    <key>com.apple.developer.team-identifier</key>
+    <string>${TEAM_IDENTIFIER}</string>
+    <key>get-task-allow</key>
+    <false/>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>${APP_IDENTIFIER}</string>
+    </array>
+</dict>
+</plist>
+EOF
+
+IPA_OUT="$ROOT/target/ios/testflight/Pronto-${MARKETING_VERSION}-${BUILD_NUMBER}.ipa"
+mkdir -p "$(dirname "$IPA_OUT")"
+
+echo "Building Pronto ${MARKETING_VERSION} (${BUILD_NUMBER}) for ${BUNDLE_ID} -> ${ORIGIN}..."
+KEYCHAIN_ARGS=()
+if [ -f "$SIGN_KEYCHAIN" ]; then
+  KEYCHAIN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+fi
+
+ZO_FEED_URL="$ORIGIN" "$ROOT/scripts/ios-app" "$ROOT/apps/ios" \
+  --target device \
+  --release \
+  --name Pronto \
+  --display-name Pronto \
+  --bundle-id "$BUNDLE_ID" \
+  --version "$MARKETING_VERSION" \
+  --build-number "$BUILD_NUMBER" \
+  --deployment-target 16.0 \
+  --icon "$ROOT/apps/ios/Assets.xcassets" \
+  --provisioning-profile "$PROVISIONING_PROFILE" \
+  --entitlements "$ENTITLEMENTS" \
+  --sign "$SIGN_IDENTITY" \
+  "${KEYCHAIN_ARGS[@]}" \
+  --no-share-extension \
+  --ipa \
+  --ipa-out "$IPA_OUT"
+
+echo "Validating $IPA_OUT with App Store Connect..."
+API_PRIVATE_KEYS_DIR="$(dirname "$ASC_KEY_PATH")" \
+  xcrun altool --validate-app \
+    -f "$IPA_OUT" \
+    -t ios \
+    --apiKey "$ASC_KEY_ID" \
+    --apiIssuer "$ASC_ISSUER_ID"
+
+if [ "$UPLOAD" -eq 1 ]; then
+  echo "Uploading $IPA_OUT to App Store Connect TestFlight..."
+  API_PRIVATE_KEYS_DIR="$(dirname "$ASC_KEY_PATH")" \
+    xcrun altool --upload-app \
+      -f "$IPA_OUT" \
+      -t ios \
+      --apiKey "$ASC_KEY_ID" \
+      --apiIssuer "$ASC_ISSUER_ID"
+  echo "Uploaded Pronto ${MARKETING_VERSION} (${BUILD_NUMBER}) — publishing to external TestFlight group..."
+  ASC_KEY_ID="$ASC_KEY_ID" ASC_ISSUER_ID="$ASC_ISSUER_ID" ASC_KEY_PATH="$ASC_KEY_PATH" ASC_APP_ID="$ASC_APP_ID" \
+    bun run "$ROOT/scripts/ios-testflight-publish.ts" "$BUILD_NUMBER"
+else
+  echo "Validation succeeded (--no-upload): $IPA_OUT"
+fi

@@ -67,6 +67,8 @@ export type PendingSignIn = {
   state: string;
   verifier: string;
   redirect: string;
+  /** Optional safe same-origin path (e.g. `/app`) to return to after browser sign-in. */
+  next?: string;
   /** Set when the Mac or iPhone app asked for this sign-in; it goes to the app, not this browser's cookie. */
   native?: NativeRequest;
 };

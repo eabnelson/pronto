@@ -1,5 +1,5 @@
 export const PRONTO_ORIGIN = "https://pronto.ooo";
-export const PRONTO_DISPLAY_NAME = "Zo Feed";
+export const PRONTO_DISPLAY_NAME = "Pronto";
 export const PRONTO_TAGLINE = "Your personal feed";
 export const PRONTO_DESCRIPTION = "Your personal feed for your projects, plans, and the people in your life.";
 

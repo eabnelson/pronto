@@ -25,8 +25,17 @@ pub struct Theme {
     pub badge: Color,
     /// The verified mark and a chosen poll answer.
     pub accent: Color,
+    /// Subtle pill fill behind @mentions and #tags.
+    pub mention_bg: Color,
+    pub mention_hover: Color,
+    /// Semantic tones for approvals, status pills and destructive buttons.
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
     /// A row under the pointer in a list (Activity).
     pub hover: Color,
+    /// Backdrop behind dialogs and drawers.
+    pub scrim: Color,
     pub kit: Kit,
     pub ty: Type,
     pub size: Sizes,
@@ -137,9 +146,9 @@ impl Theme {
                 tracking: -0.4,
                 ..with(22.0, 28.0, 700.0)
             },
-            section: with(13.0, 18.0, 600.0),
+            section: with(14.0, 19.0, 600.0),
             nav: with(15.0, 32.0, 400.0),
-            badge: with(9.0, 14.0, 700.0),
+            badge: with(11.5, 14.0, 700.0),
             tiny: with(11.0, 16.0, 400.0),
         };
         kit.ty.body = body;
@@ -157,20 +166,30 @@ impl Theme {
             liked: color("#ff3040"),
             badge: color("#e5484d"),
             accent: color("#0095f6"),
+            mention_bg: Theme::mix(link, if dark { 0.14 } else { 0.10 }, canvas),
+            mention_hover: Theme::mix(link, if dark { 0.24 } else { 0.17 }, canvas),
+            success: color(if dark { "#22c55e" } else { "#15803d" }),
+            warning: color(if dark { "#f59e0b" } else { "#b45309" }),
+            danger: color(if dark { "#f87171" } else { "#dc2626" }),
             hover: if dark {
                 Color::WHITE.alpha(0.08)
             } else {
                 Color::BLACK.alpha(0.04)
             },
+            scrim: Color::BLACK.alpha(if dark { 0.62 } else { 0.42 }),
             kit,
             ty,
             size: Sizes {
                 column: 640.0,
-                sidebar: 230.0,
-                rail: 68.0,
+                sidebar: 360.0,
+                rail: 72.0,
                 avatar: 36.0,
                 gutter: 24.0,
-                header: 72.0,
+                header: if cfg!(target_arch = "wasm32") {
+                    56.0
+                } else {
+                    72.0
+                },
                 recent: 340.0,
                 wide_from: 701.0,
                 recent_from: 1152.0,

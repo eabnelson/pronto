@@ -1,23 +1,93 @@
-//! Pictures (avatars) by address. In the browser the cache fetches them; natively they are
-//! downloaded here and handed to the cache, which decodes them off the UI thread.
+//! Pictures (avatars and Post media) by address. In the browser the cache fetches them;
+//! natively they are downloaded here (sending the app's Bearer token only to its own origin
+//! for relative `/…` paths) and handed to the cache, which decodes them off the UI thread.
+
+use feed_model::{Actor, Post};
 
 use crate::State;
 
-/// Asks for every picture the feed shows that isn't asked for yet.
+/// Asks for every picture the feed or open thread shows that isn't asked for yet.
 pub fn want(s: &mut State) {
-    let Some(feed) = &s.feed else { return };
-    let mut wanted: Vec<String> = feed
-        .actors
-        .iter()
-        .chain(&feed.agents)
-        .chain(std::iter::once(&feed.me))
-        .chain(feed.posts.iter().map(|p| &p.author))
-        .filter_map(|a| match crate::avatar::badge(a.avatar_url.as_deref()) {
-            crate::avatar::Badge::Picture(url) => Some(url.to_owned()),
-            _ => None,
-        })
-        .filter(|url| !s.photos_asked.contains(url))
-        .collect();
+    let mut wanted: Vec<String> = Vec::new();
+    let collect_actor = |a: &Actor, out: &mut Vec<String>| {
+        if let crate::avatar::Badge::Picture(url) = crate::avatar::badge(a.avatar_url.as_deref()) {
+            out.push(url.to_owned());
+        }
+    };
+    let collect_post = |p: &Post, out: &mut Vec<String>| {
+        collect_actor(&p.author, out);
+        for a in p.attachments() {
+            if (a.is_image() || a.poster.is_some()) && !a.url.is_empty() {
+                if let Some(poster) = &a.poster
+                    && !poster.is_empty()
+                {
+                    out.push(poster.clone());
+                } else if a.is_image() {
+                    out.push(a.url.clone());
+                }
+            }
+        }
+        for w in p.widgets() {
+            for person in &w.participants {
+                if let crate::avatar::Badge::Picture(url) =
+                    crate::avatar::badge(person.avatar_url.as_deref())
+                {
+                    out.push(url.to_owned());
+                }
+            }
+            if let Some(dec) = &w.decision
+                && let crate::avatar::Badge::Picture(url) =
+                    crate::avatar::badge(dec.by.avatar_url.as_deref())
+            {
+                out.push(url.to_owned());
+            }
+        }
+    };
+    if let Some(feed) = &s.feed {
+        for a in feed
+            .actors
+            .iter()
+            .chain(&feed.agents)
+            .chain(std::iter::once(&feed.me))
+        {
+            collect_actor(a, &mut wanted);
+        }
+        for p in feed.posts.iter().chain(&feed.post_parents) {
+            collect_post(p, &mut wanted);
+        }
+        for n in &feed.notifications {
+            if let Some(a) = &n.actor {
+                collect_actor(a, &mut wanted);
+            }
+            if let Some(a) = &n.visual_actor {
+                collect_actor(a, &mut wanted);
+            }
+        }
+    }
+    if let Some(thread) = &s.loaded_thread {
+        collect_post(&thread.root, &mut wanted);
+        collect_post(&thread.post, &mut wanted);
+        for r in &thread.replies {
+            collect_post(r, &mut wanted);
+        }
+    }
+    for state in s.link_previews.values() {
+        if let crate::LinkPreviewState::Ready(preview) = state
+            && let Some(img) = &preview.image
+            && !img.is_empty()
+        {
+            wanted.push(img.clone());
+        }
+    }
+    for icon in [
+        "/agent-icons/gemini.png",
+        "/agent-icons/claude.png",
+        "/agent-icons/codex.png",
+        "/agent-icons/muse.png",
+    ] {
+        wanted.push(icon.to_owned());
+    }
+    wanted.retain(|url| !s.photos_asked.contains(url));
     wanted.sort();
     wanted.dedup();
     for url in wanted {
@@ -25,9 +95,32 @@ pub fn want(s: &mut State) {
     }
 }
 
+fn bundled_agent_icon(url: &str) -> Option<&'static [u8]> {
+    match url {
+        "/agent-icons/gemini.png" => Some(include_bytes!(
+            "../../../apps/web/public/agent-icons/gemini.png"
+        )),
+        "/agent-icons/claude.png" => Some(include_bytes!(
+            "../../../apps/web/public/agent-icons/claude.png"
+        )),
+        "/agent-icons/codex.png" => Some(include_bytes!(
+            "../../../apps/web/public/agent-icons/codex.png"
+        )),
+        "/agent-icons/muse.png" => Some(include_bytes!(
+            "../../../apps/web/public/agent-icons/muse.png"
+        )),
+        _ => None,
+    }
+}
+
 fn request(s: &mut State, url: String) {
     let Some(cache) = &s.images else { return };
     s.photos_asked.insert(url.clone());
+    if let Some(bytes) = bundled_agent_icon(&url) {
+        let image = cache.load(bytes.to_vec());
+        s.photos.insert(url, image);
+        return;
+    }
     if let Some(data) = url.strip_prefix("data:") {
         if let Some(bytes) = data
             .split_once(";base64,")
@@ -40,15 +133,16 @@ fn request(s: &mut State, url: String) {
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let image = cache.url(&url, 84.0, 2.0);
+        let size = if url.starts_with('/') { 1080.0 } else { 160.0 };
+        let image = cache.url(&url, size, 2.0);
         s.photos.insert(url, image);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let Some(net) = &s.net else { return };
-        // Until it lands, the avatar draws its letter.
         let handle = net.handle.clone();
-        feed_client::fetch_bytes(&url.clone(), move |bytes| {
+        let server = net.server.clone();
+        feed_client::fetch_bytes_with_server(Some(&server), &url.clone(), move |bytes| {
             let Ok(bytes) = bytes else { return };
             handle.update(move |s, _| {
                 if let Some(cache) = &s.images {

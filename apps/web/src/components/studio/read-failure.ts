@@ -7,7 +7,7 @@
  */
 export class ServerUnreachableError extends Error {
   override readonly name = "ServerUnreachableError";
-  constructor(message = "Zo Feed can't be reached right now.") {
+  constructor(message = "Pronto can't be reached right now.") {
     super(message);
   }
 }

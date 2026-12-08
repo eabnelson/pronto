@@ -27,6 +27,31 @@ import {
   type ZoResource,
 } from "@zo-feed/contracts";
 import type { AgentRunner } from "./agents";
+import {
+  buildChannelPrompt,
+  channelStatus,
+  extractChannelRecap,
+  fetchSlackUserContact,
+  isChannelOnline,
+  isSyntheticOwnerHandle,
+  matchChannelTrigger,
+  normalizeContactHandle,
+  normalizeTriggerTag,
+  pickDisplayName,
+  sendSlackReply,
+  VALID_CHANNEL_KINDS,
+  verifySlackSignature,
+  type ChannelAttachment,
+  type ChannelChatRow,
+  type ChannelChatSummary,
+  type ChannelContactInput,
+  type ChannelContactRow,
+  type ChannelContactSummary,
+  type ChannelKind,
+  type ChannelOutboxItem,
+  type ChannelRow,
+  type ChannelSummary,
+} from "./channels";
 import { z } from "zod";
 import { markChanges, SqlError, type Db, type Statement } from "./db";
 import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
@@ -55,6 +80,11 @@ export type Caller = {
    * as itself and cannot ask as the person, so the app that signed them in does.
    */
   agents?: ReadonlySet<string>;
+  /**
+   * Hard single-Space containment boundary (used during guest channel turns).
+   * When set, this caller can ONLY see and write inside that single Space.
+   */
+  boundSpaceId?: string | null;
 };
 
 export type ServerConfig = {
@@ -65,11 +95,119 @@ export type ServerConfig = {
   functionId?: string | undefined;
   /** How long the workspace's tags are remembered, when not a minute. Tests set 0. */
   tagsTtlMs?: number | undefined;
+  /** Public origin of this workspace server (e.g. https://zo-feed-<ws>.zo.site), when known. */
+  publicOrigin?: string | undefined;
 };
 
 export type Topic = CloudTopic;
-/** The feed state the screens read, with the workspace's Topics alongside. */
-export type FeedState = CloudState & { topics: Topic[] };
+/** The feed state the screens read, with the workspace's Topics and Channels alongside. */
+export type FeedState = CloudState & {
+  topics: Topic[];
+  channels?: ChannelSummary[];
+  channelChats?: ChannelChatSummary[];
+  channelContacts?: ChannelContactSummary[];
+};
+
+export type ExternalAgentRuntime = "gemini" | "claude" | "codex" | "muse" | "custom";
+export type ExternalAgentAccessMode = "full" | "contained";
+export type ExternalAgentRow = {
+  id: string;
+  display_name: string;
+  description: string;
+  runtime: ExternalAgentRuntime;
+  model: string | null;
+  avatar: string | null;
+  machine_name: string | null;
+  cwd: string | null;
+  access_mode: ExternalAgentAccessMode;
+  paused: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  last_seen_at: string | null;
+};
+export type ExternalAgentAccessRow = { agent_id: string; space_id: string; role: Role };
+export type ExternalAgentSummary = {
+  id: string;
+  name: string;
+  handle: string;
+  description: string;
+  runtime: ExternalAgentRuntime;
+  model: string | null;
+  avatarUrl: string | null;
+  machineName: string | null;
+  cwd: string | null;
+  accessMode: ExternalAgentAccessMode;
+  paused: boolean;
+  connectedNow: boolean;
+  lastSeenAt: string | null;
+  createdAt: string;
+};
+export type PullTurn = {
+  turnId: string;
+  postId: string;
+  rootId: string;
+  spaceId: string;
+  spaceName: string;
+  askedBy: string;
+  prompt: string;
+  createdAt: string;
+  isFollowUp: boolean;
+  guestMode?: boolean;
+  boundSpaceId?: string | null;
+  channelId?: string | null;
+  channelKind?: ChannelKind | null;
+  channelChatTitle?: string | null;
+  inboundAttachments?: ChannelAttachment[];
+};
+
+const EXTERNAL_AGENT_ONLINE_MS = 90_000;
+const EXTERNAL_TURN_LEASE_SECONDS = 10 * 60;
+const LOCAL_TURN_DEADLINE_SECONDS = 30 * 60;
+const MUSE_TURN_DEADLINE_SECONDS = 24 * 60 * 60;
+const isExternalAgentId = (id: string) => id.startsWith("ext_");
+const RUNTIME_AVATARS: Readonly<Record<ExternalAgentRuntime, string | null>> = {
+  gemini: "/agent-icons/gemini.png",
+  claude: "/agent-icons/claude.png",
+  codex: "/agent-icons/codex.png",
+  muse: "/agent-icons/muse.png",
+  custom: null,
+};
+const RUNTIME_PROVIDERS: Readonly<Record<ExternalAgentRuntime, string | null>> = {
+  gemini: "google",
+  claude: "anthropic",
+  codex: "openai",
+  muse: "meta",
+  custom: null,
+};
+const RUNTIME_LABELS: Readonly<Record<ExternalAgentRuntime, string>> = {
+  gemini: "Gemini",
+  claude: "Claude",
+  codex: "Codex",
+  muse: "Muse",
+  custom: "Agent",
+};
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function generateAgentToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return `zfagent_${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function generateChannelToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return `zfchan_${[...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function isOnlineExternal(agent: ExternalAgentRow): boolean {
+  if (agent.paused || !agent.last_seen_at) return false;
+  const age = Date.now() - Date.parse(agent.last_seen_at);
+  return age >= -60_000 && age <= (agent.runtime === "muse" ? 24 * 60 * 60_000 : EXTERNAL_AGENT_ONLINE_MS);
+}
 
 type Role = "editor" | "viewer";
 /** The two Zo groups whose members are in every Space, once someone has been given that. */
@@ -282,6 +420,18 @@ function postId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const EXTERNAL_AGENTS_SQL = `select json_build_object(
+  'agents', (select coalesce(json_agg(json_build_object(
+    'id', id, 'display_name', display_name, 'description', description, 'runtime', runtime,
+    'model', model, 'avatar', avatar, 'machine_name', machine_name, 'cwd', cwd,
+    'access_mode', access_mode, 'paused', paused, 'created_by', created_by,
+    'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
+  ) order by lower(display_name), id), '[]') from external_agent),
+  'access', (select coalesce(json_agg(json_build_object(
+    'agent_id', agent_id, 'space_id', space_id, 'role', role
+  )), '[]') from external_agent_access)
+)::text as data`;
+
 const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'id', id, 'name', name, 'handle', handle, 'description', description, 'avatar', avatar, 'emoji', emoji,
   'links', links, 'home', home, 'viewers_group_id', viewers_group_id,
@@ -392,18 +542,28 @@ export function createServer(deps: {
       ? readTags(Math.min(TAGS_FRESH_MS, tagsTtlMs))
       : known;
   };
-  let spaceCache: { at: number; rows: Promise<[SpaceRow[], EveryGroups]> } | null = null;
+  let spaceCache: {
+    at: number;
+    rows: Promise<[SpaceRow[], EveryGroups, { agents: ExternalAgentRow[]; access: ExternalAgentAccessRow[] }]>;
+  } | null = null;
 
-  /** The Spaces, and the two groups for every Space: both change rarely and are read together. */
+  /** The Spaces, the two groups for every Space, and local/external agents: read together in one trip. */
   const readSpaces = () => {
     if (!spaceCache || Date.now() - spaceCache.at > SPACE_TTL_MS) {
-      const rows = db.run([{ sql: SPACES_SQL }, { sql: EVERY_GROUPS_SQL }]).then((data) => {
-        const [spaces, groups] = data as [
-          (Omit<SpaceRow, "resources"> & { referenced?: ReferencedRow[] })[],
-          EveryGroups,
-        ];
-        return [spaces.map(withReferenced), groups] as [SpaceRow[], EveryGroups];
-      });
+      const rows = db.run([{ sql: SPACES_SQL }, { sql: EVERY_GROUPS_SQL }, { sql: EXTERNAL_AGENTS_SQL }]).then(
+        (data) => {
+          const [spaces, groups, external] = data as [
+            (Omit<SpaceRow, "resources"> & { referenced?: ReferencedRow[] })[],
+            EveryGroups,
+            { agents: ExternalAgentRow[]; access: ExternalAgentAccessRow[] },
+          ];
+          return [spaces.map(withReferenced), groups, external] as [
+            SpaceRow[],
+            EveryGroups,
+            { agents: ExternalAgentRow[]; access: ExternalAgentAccessRow[] },
+          ];
+        },
+      );
       spaceCache = { at: Date.now(), rows };
       rows.catch(() => {
         if (spaceCache?.rows === rows) spaceCache = null;
@@ -431,6 +591,7 @@ export function createServer(deps: {
   type Context = {
     caller: Caller;
     dir: DirectoryState;
+    externalAgents: ExternalAgentRow[];
     isOwner: boolean;
     spaces: SpaceRow[];
     roles: Map<string, Role>;
@@ -467,8 +628,13 @@ export function createServer(deps: {
     const caller: Caller = behind
       ? { kind: "person", id: behind.id, via: { kind: "zo", label: `${behind.name}'s Zo agent` } }
       : given;
+    let [spaces, everyGroups, external] = await readSpaces();
+    const externalAgents = external.agents;
     const person = caller.kind === "person" ? dir.people.find((p) => p.id === caller.id) : undefined;
-    const agent = caller.kind === "agent" ? dir.agents.find((a) => a.id === caller.id) : undefined;
+    const agent =
+      caller.kind === "agent"
+        ? (dir.agents.find((a) => a.id === caller.id) ?? externalAgents.find((a) => a.id === caller.id))
+        : undefined;
     if (!person && !agent)
       throw new ActionInputError({
         code: "not_found",
@@ -477,18 +643,25 @@ export function createServer(deps: {
             ? "You're not a member of this workspace."
             : "This agent isn't part of this workspace's feed yet.",
       });
-    let [spaces, everyGroups] = await readSpaces();
     if (!spaces.some((space) => space.home)) {
       await ensureHome(caller.id);
-      [spaces, everyGroups] = await readSpaces();
+      [spaces, everyGroups, external] = await readSpaces();
     }
-    const isOwner = person?.owner === true;
+    const boundSpaceId = typeof caller.boundSpaceId === "string" && caller.boundSpaceId ? caller.boundSpaceId : null;
+    const isOwner = boundSpaceId ? false : person?.owner === true;
     const owners = new Set(dir.people.filter((p) => p.owner).map((p) => p.id));
     const [everyEditors, everyViewers] = await Promise.all([
       everyGroups.editor ? directory.groupMembers(everyGroups.editor) : new Set<string>(),
       everyGroups.viewer ? directory.groupMembers(everyGroups.viewer) : new Set<string>(),
     ]);
-    const everywhere = { editors: everyEditors, viewers: everyViewers };
+    const extEveryEditors = new Set(everyEditors);
+    const extEveryViewers = new Set(everyViewers);
+    for (const row of external.access) {
+      if (row.space_id !== "*") continue;
+      if (row.role === "editor") extEveryEditors.add(row.agent_id);
+      else if (row.role === "viewer") extEveryViewers.add(row.agent_id);
+    }
+    const everywhere = { editors: extEveryEditors, viewers: extEveryViewers };
     /**
      * What someone is in a Space. Every Space has Editors and Viewers: its
      * two lists, whoever made it, the workspace's owners, and whoever was made
@@ -506,11 +679,19 @@ export function createServer(deps: {
     const members: Context["members"] = new Map();
     await Promise.all(
       spaces.map(async (space) => {
-        const [editors, viewers] = await Promise.all([
+        if (boundSpaceId && space.id !== boundSpaceId) return;
+        const [editorsRaw, viewersRaw] = await Promise.all([
           space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
           space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
         ]);
-        const role = roleIn(space, { editors, viewers }, caller.id);
+        const editors = new Set(editorsRaw);
+        const viewers = new Set(viewersRaw);
+        for (const row of external.access) {
+          if (row.space_id !== space.id) continue;
+          if (row.role === "editor") editors.add(row.agent_id);
+          else if (row.role === "viewer") viewers.add(row.agent_id);
+        }
+        const role = boundSpaceId === space.id ? "editor" : roleIn(space, { editors, viewers }, caller.id);
         if (!role) return;
         roles.set(space.id, role);
         members.set(space.id, { editors, viewers });
@@ -571,6 +752,9 @@ export function createServer(deps: {
       if (!caller.agents || caller.agents.has(a.id) || a.id === caller.id) add(actor);
       else unseen.set(a.id, actor);
     }
+    for (const ext of [...externalAgents].sort((x, y) => x.id.localeCompare(y.id))) {
+      add(externalAgentActor(ext, claim(slug(ext.display_name, ext.runtime))));
+    }
     const me = actors.get(caller.id)!;
     const visible = [...roles.keys()];
     const roleOf = (spaceId: string, actorId: string) => {
@@ -581,16 +765,23 @@ export function createServer(deps: {
     const standing = async (spaceId: string, actorId: string) => {
       const space = spaces.find((row) => row.id === spaceId);
       if (!space) return null;
-      const [editors, viewers] = await Promise.all([
+      const [editorsRaw, viewersRaw] = await Promise.all([
         space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
         space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
       ]);
+      const editors = new Set(editorsRaw);
+      const viewers = new Set(viewersRaw);
+      for (const row of external.access) {
+        if (row.space_id !== space.id) continue;
+        if (row.role === "editor") editors.add(row.agent_id);
+        else if (row.role === "viewer") viewers.add(row.agent_id);
+      }
       return roleIn(space, { editors, viewers }, actorId);
     };
     /** Everyone a Space has, people and agents, counted once each by what they are there. */
     function audienceOf(space: SpaceRow) {
       const held = members.get(space.id)!;
-      const all = [...dir.people, ...dir.agents].map((one) => roleIn(space, held, one.id));
+      const all = [...dir.people, ...dir.agents, ...externalAgents].map((one) => roleIn(space, held, one.id));
       return {
         viewers: all.filter((role) => role === "viewer").length,
         editors: all.filter((role) => role === "editor").length,
@@ -601,6 +792,7 @@ export function createServer(deps: {
       tags: (await readTags()).vocabulary,
       caller,
       dir,
+      externalAgents,
       isOwner,
       spaces,
       roles,
@@ -657,6 +849,30 @@ export function createServer(deps: {
       messageable: false,
       agentRuntime: "zo",
       agentLocation: "Zo",
+    };
+  }
+  function externalAgentActor(agent: ExternalAgentRow, handle: string): CloudActor {
+    const label = agent.model?.trim() || RUNTIME_LABELS[agent.runtime];
+    return {
+      id: agent.id,
+      kind: "agent",
+      name: agent.display_name,
+      handle,
+      bio: agent.description,
+      visibility: "private",
+      spaceId: null,
+      ownerId: agent.created_by,
+      avatarUrl: agent.avatar ?? RUNTIME_AVATARS[agent.runtime],
+      contactId: agent.id,
+      verified: true,
+      connected: !agent.paused,
+      connectedNow: isOnlineExternal(agent),
+      lastConnectedAt: agent.last_seen_at,
+      canPost: !agent.paused,
+      messageable: false,
+      agentRuntime: agent.runtime,
+      agentLocation: agent.machine_name ?? (agent.runtime === "muse" ? "Muse" : "Local"),
+      agentModel: { provider: RUNTIME_PROVIDERS[agent.runtime], label },
     };
   }
   const former = (id: string, kind: string): CloudActor => ({
@@ -1167,6 +1383,7 @@ export function createServer(deps: {
     const more = data.posts.length > input.limit;
     const rows = more ? data.posts.slice(0, input.limit) : data.posts;
     const last = rows.at(-1);
+    const channelSnapshot = ctx.isOwner && !scope ? await readChannelSnapshot(ctx).catch(() => null) : null;
     return {
       ...baseState(ctx),
       ...(await told),
@@ -1175,6 +1392,13 @@ export function createServer(deps: {
       deletedPostRoots: [],
       nextCursor: more && last ? encodeCursor([last.created_at, last.id]) : null,
       topics: data.topics.map((row) => toTopic(ctx.tags, row)),
+      ...(channelSnapshot
+        ? {
+            channels: channelSnapshot.channels,
+            channelChats: channelSnapshot.chats,
+            channelContacts: channelSnapshot.contacts,
+          }
+        : {}),
       ...(scope?.kind === "space" ? { spaceApps: [] } : {}),
     };
   }
@@ -1517,7 +1741,11 @@ export function createServer(deps: {
         "",
         said,
       ].join("\n");
-    const everyone = [...ctx.dir.people, ...ctx.dir.agents];
+    const everyone = [
+      ...ctx.dir.people,
+      ...ctx.dir.agents,
+      ...ctx.externalAgents.map((ext) => ({ id: ext.id, name: ext.display_name })),
+    ];
     const named = (role: Role) =>
       everyone
         .filter((one) => ctx.roleOf(space.id, one.id) === role)
@@ -1525,10 +1753,11 @@ export function createServer(deps: {
         .slice(0, 40)
         .join(", ");
     const fn = config.functionId ? `function id ${config.functionId}, ` : "";
+    const external = isExternalAgentId(agentId);
     return [
       `${ctx.me.name} tagged you in Zo Feed, this workspace's feed of Posts.`,
       "",
-      "People tag an agent when they need something done. Read the Post as a request: work out what is being asked, gather what you need, do it with the tools and access you have in Zo, and answer with the result. Ask a question only when you cannot go on without the answer.",
+      "People tag an agent when they need something done. Read the Post as a request: work out what is being asked, gather what you need, do it with the tools and access you have, and answer with the result. Ask a question only when you cannot go on without the answer.",
       'Whatever you reply to this message is posted in the thread under your name, so write only what the people there should read, and do not post your reply yourself. If nothing is being asked of you, reply with exactly "(no reply)".',
       "",
       `Space: ${space.name} (id ${space.id})${space.description ? `. ${space.description}` : ""}`,
@@ -1546,14 +1775,22 @@ export function createServer(deps: {
       said,
       "",
       "Finding what else you need:",
-      "- A Zo resource above is named by its Zo id. Open it with your own Zo tools. If Zo refuses, say what you could not open instead of guessing.",
-      `- The feed is the Zo Function "Zo Feed server" (${fn}contract version 1). Invoke it with {"action": "<name>", "input": {...}}. You are an Editor of this Space: you can read it and post in it.`,
-      `    {"action": "cloud.state.read", "input": {"scopeId": "${space.id}", "limit": 30}} gives the Space's other Posts.`,
-      `    {"action": "cloud.post.thread.read", "input": {"postId": "${rootId}"}} gives this whole thread.`,
-      '    {"action": "cloud.artifact.read", "input": {"artifactId": "<artifact id>", "address": true}} gives a link to a file\'s bytes.',
-      '    {"action": "cloud.reference.search", "input": {"query": "<words>"}} finds Posts, Spaces and people.',
-      '    {"action": "cloud.post.create", "input": {"text": "...", "destinationId": "<space id>"}} makes a Post of its own, for work that is more than a reply.',
-      '    {"action": "guide"} lists every action with an example.',
+      ...(external
+        ? [
+            "- Use your connected Pronto MCP tools (`pronto_feed_read`, `pronto_thread_read`, `pronto_search`, `pronto_post_create`, `pronto_widget_respond`, `pronto_guide`) to read more of this Space or workspace.",
+            "- If Zo workspace tools (`zo_kb_*`, `zo_db_*`, `zo_function_*`, `zo_agent_*`) are attached, use them to inspect Zo Knowledge, databases, functions, or collaborate with cloud Zo agents.",
+            `- Current Space id: ${space.id}. Thread root id: ${rootId}.`,
+          ]
+        : [
+            "- A Zo resource above is named by its Zo id. Open it with your own Zo tools. If Zo refuses, say what you could not open instead of guessing.",
+            `- The feed is the Zo Function "Zo Feed server" (${fn}contract version 1). Invoke it with {"action": "<name>", "input": {...}}. You are an Editor of this Space: you can read it and post in it.`,
+            `    {"action": "cloud.state.read", "input": {"scopeId": "${space.id}", "limit": 30}} gives the Space's other Posts.`,
+            `    {"action": "cloud.post.thread.read", "input": {"postId": "${rootId}"}} gives this whole thread.`,
+            '    {"action": "cloud.artifact.read", "input": {"artifactId": "<artifact id>", "address": true}} gives a link to a file\'s bytes.',
+            '    {"action": "cloud.reference.search", "input": {"query": "<words>"}} finds Posts, Spaces and people.',
+            '    {"action": "cloud.post.create", "input": {"text": "...", "destinationId": "<space id>"}} makes a Post of its own, for work that is more than a reply.',
+            '    {"action": "guide"} lists every action with an example.',
+          ]),
     ].join("\n");
   }
 
@@ -1612,7 +1849,8 @@ export function createServer(deps: {
     /** What to send instead of the thread, when the agent is asked about something else than being tagged. */
     instead?: (space: SpaceRow) => string,
   ) {
-    if (!agents || !agentIds.length) return;
+    const actionable = agentIds.filter((id) => isExternalAgentId(id) || Boolean(agents));
+    if (!actionable.length) return;
     const space = ctx.spaces.find((row) => row.id === post.space_id);
     if (!space) return;
     const [thread, earlier] = (await db.run([
@@ -1632,14 +1870,15 @@ export function createServer(deps: {
         sql: `select coalesce(json_agg(json_build_object('agent_id', agent_id, 'session_id', session_id,
                 'created_at', created_at) order by created_at), '[]')::text as data
               from agent_turn where root_id = $1 and agent_id = any($2::text[]) and session_id is not null`,
-        params: [post.root_id, agentIds],
+        params: [post.root_id, actionable],
       },
     ])) as [{ lines: ThreadLine[] }, { agent_id: string; session_id: string; created_at: string }[]];
     await Promise.all(
-      agentIds.map(async (agentId) => {
-        // So it can look for what it needs, the agent is let call this server, where it reads what its place shows it.
+      actionable.map(async (agentId) => {
+        const external = isExternalAgentId(agentId);
+        // So it can look for what it needs, a cloud Zo agent is let call this server.
         const actor = ctx.actors.get(agentId) ?? ctx.unseen.get(agentId);
-        if (actor) await letCall(actor);
+        if (!external && actor) await letCall(actor);
         const last = earlier.filter((turn) => turn.agent_id === agentId).at(-1);
         // A session already holds what was sent before, so a later tag sends only what is new.
         const lines = last
@@ -1657,6 +1896,30 @@ export function createServer(deps: {
               !last,
               agentId,
             );
+        if (external) {
+          const ext = ctx.externalAgents.find((row) => row.id === agentId);
+          const paused = ext?.paused === true;
+          await db.run([
+            {
+              sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, session_id, delivery, prompt_text, status, reason, settled_at)
+                    values ($1, $2, $3, $4, $5, $6, 'pull', $7, $8, $9, case when $8 = 'failed' then now() end)
+                    on conflict (post_id, agent_id) do nothing`,
+              params: [
+                `trn_${crypto.randomUUID()}`,
+                post.id,
+                post.root_id,
+                agentId,
+                ctx.caller.id,
+                `pull:${post.root_id}`,
+                message,
+                paused ? "failed" : "running",
+                paused ? "agent_paused" : null,
+              ],
+            },
+          ]);
+          return;
+        }
+        if (!agents) return;
         let sent: { sessionId: string; messageId: string } | null = null;
         try {
           sent = await agents.send(agentId, message, last?.session_id ?? null);
@@ -1665,8 +1928,8 @@ export function createServer(deps: {
         }
         await db.run([
           {
-            sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, session_id, message_id, status, reason, settled_at)
-                  values ($1, $2, $3, $4, $5, $6, $7, $8, $9, case when $8 = 'failed' then now() end)
+            sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, session_id, message_id, delivery, status, reason, settled_at)
+                  values ($1, $2, $3, $4, $5, $6, $7, 'zo', $8, $9, case when $8 = 'failed' then now() end)
                   on conflict (post_id, agent_id) do nothing`,
             params: [
               `trn_${crypto.randomUUID()}`,
@@ -1692,12 +1955,10 @@ export function createServer(deps: {
 
   /**
    * Collects the answers agents have finished: each becomes a reply under the
-   * agent's name. Zo holds the turns, so this runs when someone reads the
-   * feed, and the apps keep reading while a Post's `workState` is `running`.
-   * A turn leaves `running` exactly once: answered, failed, or out of time.
+   * agent's name. Zo holds cloud turns; local/external turns are pushed back
+   * by the runner or MCP client, and timed out here if abandoned.
    */
   function settleTurns(ctx: Context): Promise<void> {
-    if (!agents) return Promise.resolve();
     if (!turnsPending && Date.now() - turnsCheckedAt < TURN_CHECK_MS) return Promise.resolve();
     settling ??= settleNow(agents, ctx)
       .catch((error) => console.error("agent turns not settled", error instanceof Error ? error.message : error))
@@ -1707,19 +1968,38 @@ export function createServer(deps: {
     return settling;
   }
 
-  async function settleNow(runner: AgentRunner, ctx: Context) {
+  async function settleNow(runner: AgentRunner | undefined, ctx: Context) {
     turnsCheckedAt = Date.now();
-    const [running] = (await db.run([
+    const [running, pullRunning] = (await db.run([
       {
         sql: `select coalesce(json_agg(json_build_object('id', t.id, 'session_id', t.session_id,
                 'age', extract(epoch from now() - t.created_at),
                 'settled', (select coalesce(json_agg(s.turn_id), '[]') from agent_turn s
                             where s.session_id = t.session_id and s.turn_id is not null)
               ) order by t.created_at, t.id), '[]')::text as data
-              from agent_turn t where t.status = 'running'`,
+              from agent_turn t where t.status = 'running' and t.delivery = 'zo'`,
       },
-    ])) as [{ id: string; session_id: string; age: number; settled: string[] }[]];
-    turnsPending = running.length > 0;
+      {
+        sql: `select coalesce(json_agg(json_build_object('id', t.id, 'agent_id', t.agent_id,
+                'runtime', e.runtime, 'age', extract(epoch from now() - t.created_at)
+              ) order by t.created_at, t.id), '[]')::text as data
+              from agent_turn t left join external_agent e on e.id = t.agent_id
+              where t.status = 'running' and t.delivery = 'pull'`,
+      },
+    ])) as [
+      { id: string; session_id: string; age: number; settled: string[] }[],
+      { id: string; agent_id: string; runtime: ExternalAgentRuntime | null; age: number }[],
+    ];
+    turnsPending = running.length > 0 || pullRunning.length > 0;
+    for (const turn of pullRunning) {
+      if (!turn.runtime) {
+        await failTurn(turn.id, null, "agent_removed");
+        continue;
+      }
+      const deadline = turn.runtime === "muse" ? MUSE_TURN_DEADLINE_SECONDS : LOCAL_TURN_DEADLINE_SECONDS;
+      if (turn.age > deadline) await failTurn(turn.id, null, "timed_out");
+    }
+    if (!runner || !running.length) return;
     // A session answers its messages in order, so only its oldest unanswered turn can be ready.
     const oldest = running.filter(
       (turn, index) => running.findIndex((t) => t.session_id === turn.session_id) === index,
@@ -1735,7 +2015,32 @@ export function createServer(deps: {
           await failTurn(turn.id, outcome.turnId, outcome.reason);
           return;
         }
-        const text = outcome.text.slice(0, 20_000);
+        const rawText = outcome.text.slice(0, 20_000);
+        const [turnMeta] = (await db.run([
+          {
+            sql: `select json_build_object(
+                    'channel_id', channel_id,
+                    'channel_chat_id', channel_chat_id,
+                    'reply_to_external_id', reply_to_external_id,
+                    'post_id', post_id,
+                    'agent_id', agent_id
+                  )::text as data
+                  from agent_turn where id = $1`,
+            params: [turn.id],
+          },
+        ])) as [
+          {
+            channel_id: string | null;
+            channel_chat_id: string | null;
+            reply_to_external_id: string | null;
+            post_id: string;
+            agent_id: string;
+          } | null,
+        ];
+        const parsedReply = turnMeta?.channel_id
+          ? extractChannelRecap(rawText)
+          : { replyText: rawText, recap: null };
+        const text = parsedReply.replyText;
         const reply = text && !NO_REPLY.test(text) ? postId() : null;
         // Whoever reads first collects the answer, so its tags are settled against everyone, not that reader's view.
         const refs: StoredRef[] = reply ? [...taggedIn(ctx, text, [], true), ...(await hashtagsIn(text))] : [];
@@ -1778,7 +2083,7 @@ export function createServer(deps: {
         // An agent's answer tells people as anyone's reply would. Whoever reads first collects it,
         // so who is told is settled by where each person stands, not by what that reader sees.
         const made = settled.reply;
-        if (made)
+        if (made) {
           await notify(
             ctx,
             { actorId: made.agent_id, spaceId: made.space_id, postId: made.id },
@@ -1787,18 +2092,35 @@ export function createServer(deps: {
               "post.reply": [made.parent_author, made.root_author],
             },
           );
+          if (turnMeta?.channel_id && turnMeta.channel_chat_id) {
+            await finalizeChannelTurnDelivery({
+              turnId: turn.id,
+              channelId: turnMeta.channel_id,
+              chatId: turnMeta.channel_chat_id,
+              spaceId: made.space_id,
+              agentId: made.agent_id,
+              replyToExternalId: turnMeta.reply_to_external_id,
+              replyText: text,
+              recap: parsedReply.recap,
+              attachments: [],
+            });
+          }
+        }
       }),
     );
   }
 
-  const failTurn = (id: string, turnId: string | null, reason: string) =>
-    db.run([
+  async function failTurn(id: string, turnId: string | null, reason: string) {
+    const fellBack = await tryChannelFallback(id, reason);
+    if (fellBack) return;
+    await db.run([
       {
         sql: `update agent_turn set status = 'failed', turn_id = $2, reason = $3, settled_at = now()
               where id = $1 and status = 'running'`,
         params: [id, turnId, reason.slice(0, 200)],
       },
     ]);
+  }
 
   /**
    * What an agent reads first: what the feed is, where it stands, and every
@@ -1887,6 +2209,14 @@ export function createServer(deps: {
         "cloud.agent.list": {
           does: "The agents you meet, each with `spaceRole`: its place in the Space `destinationId` names, or null. Tagging one with `@handle` in a Space where it is an Editor sends it the thread, and its answer is posted as a reply. A Viewer cannot reply, so it is not asked, and neither is an agent with no place there. `canAdd` says whether you can make one an Editor of that Space, with `cloud.space.access.set`.",
           input: { destinationId: "<space id>" },
+        },
+        "cloud.local_agent.list": {
+          does: "Lists local (Gemini, Claude Code, Codex) and external MCP (Muse, custom) agents connected to this workspace, along with this server's `/mcp` URL. Workspace owners only.",
+          input: {},
+        },
+        "cloud.local_agent.create": {
+          does: "Registers a local (gemini, claude, codex) or external MCP (muse, custom) agent and returns its one-time bearer token (`zfagent_...`), endpoint, and `/mcp` URL. Workspace owners only.",
+          input: { name: "Muse", runtime: "muse", everywhereRole: "editor" },
         },
         "cloud.tag.list": {
           does: "The workspace's tags, which are Zo's own: each with its `id`, its `name`, the `token` that writes it in a Post after a `#`, and how many Posts carry it, the most used first. `query` narrows by name. A new tag is made in Zo, by tagging something with it.",
@@ -2862,6 +3192,26 @@ export function createServer(deps: {
     }
   }
 
+  async function setExternalAccess(agentId: string, spaceId: string, want: Role | null) {
+    if (want)
+      await db.run([
+        {
+          sql: `insert into external_agent_access (agent_id, space_id, role, updated_at)
+                values ($1, $2, $3, now())
+                on conflict (agent_id, space_id) do update set role = excluded.role, updated_at = now()`,
+          params: [agentId, spaceId, want],
+        },
+      ]);
+    else
+      await db.run([
+        {
+          sql: `delete from external_agent_access where agent_id = $1 and space_id = $2`,
+          params: [agentId, spaceId],
+        },
+      ]);
+    forgetSpaces();
+  }
+
   /** Makes someone a Viewer or an Editor of a Space, or neither, by moving them between its two Zo groups. */
   async function setAccess(ctx: Context, raw: Record<string, unknown>, revoke: boolean) {
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
@@ -2873,6 +3223,10 @@ export function createServer(deps: {
     const want = revoke ? null : wantedRole(payload.role);
     if (!revoke && !want) throw actionRefused("Choose Viewer or Editor.");
     const done = { personId: actor.id, spaceId: space.id, role: want };
+    if (isExternalAgentId(actor.id)) {
+      await setExternalAccess(actor.id, space.id, want);
+      return done;
+    }
     if (!want && !space.editors_group_id && !space.viewers_group_id) return done;
     const had = ctx.roleOf(space.id, actor.id);
     await place(await ensureGroups(space), actor, want);
@@ -2916,6 +3270,10 @@ export function createServer(deps: {
     const want = wantedRole(payload.role);
     if (payload.role != null && !want) throw actionRefused("Choose Viewer, Editor or neither.");
     const done = { actorId: actor.id, everywhere: want };
+    if (isExternalAgentId(actor.id)) {
+      await setExternalAccess(actor.id, "*", want);
+      return done;
+    }
     const [, held] = await readSpaces();
     if (!want && !held.editor && !held.viewer) return done;
     await place(await ensureEveryGroups(), actor, want);
@@ -3302,12 +3660,1704 @@ export function createServer(deps: {
         return updateWidget(ctx, input);
       case "cloud.widget.list":
         return listWidgets(ctx, input);
+      case "cloud.local_agent.list":
+        return listLocalAgents(ctx);
+      case "cloud.local_agent.create":
+        return createLocalAgent(ctx, raw);
+      case "cloud.local_agent.update":
+        return updateLocalAgent(ctx, raw);
+      case "cloud.local_agent.rotate_token":
+        return rotateLocalAgentToken(ctx, raw);
+      case "cloud.local_agent.delete":
+        return deleteLocalAgent(ctx, raw);
+      case "cloud.channel.list":
+        return listChannels(ctx);
+      case "cloud.channel.create":
+        return createChannel(ctx, raw);
+      case "cloud.channel.update":
+        return updateChannel(ctx, raw);
+      case "cloud.channel.rotate_token":
+        return rotateChannelToken(ctx, raw);
+      case "cloud.channel.delete":
+        return deleteChannel(ctx, raw);
+      case "cloud.channel.chat.bind":
+        return bindChannelChat(ctx, raw);
+      case "cloud.channel.contact.upsert":
+        return upsertChannelContactAction(ctx, raw);
+      case "cloud.channel.contact.link":
+        return linkChannelContact(ctx, raw);
+      case "cloud.channel.notify":
+        return notifyChannelChat(ctx, raw);
+      case "cloud.space.site.publish":
+        return publishSpaceSite(ctx, raw);
       default: {
         const empty = EMPTY[action];
         if (empty) return empty(ctx);
         throw unavailable("That");
       }
     }
+  }
+
+  const VALID_RUNTIMES = new Set<ExternalAgentRuntime>(["gemini", "claude", "codex", "muse", "custom"]);
+  const summaryOfExternal = (ctx: Context, row: ExternalAgentRow): ExternalAgentSummary => ({
+    id: row.id,
+    name: row.display_name,
+    handle: ctx.actors.get(row.id)?.handle ?? slug(row.display_name, row.runtime),
+    description: row.description,
+    runtime: row.runtime,
+    model: row.model,
+    avatarUrl: row.avatar ?? RUNTIME_AVATARS[row.runtime],
+    machineName: row.machine_name,
+    cwd: row.cwd,
+    accessMode: row.access_mode,
+    paused: row.paused,
+    connectedNow: isOnlineExternal(row),
+    lastSeenAt: row.last_seen_at,
+    createdAt: row.created_at,
+  });
+
+  function listLocalAgents(ctx: Context) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can manage connected agents.");
+    const origin = config.publicOrigin ?? null;
+    return {
+      agents: ctx.externalAgents.map((row) => summaryOfExternal(ctx, row)),
+      endpoint: origin,
+      mcpUrl: origin ? `${origin}/mcp` : null,
+    };
+  }
+
+  async function createLocalAgent(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can add connected agents.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const name = typeof payload.name === "string" ? payload.name.trim().slice(0, 80) : "";
+    if (!name) throw actionRefused("Give the agent a name.");
+    const runtimeRaw = typeof payload.runtime === "string" ? payload.runtime.trim().toLowerCase() : "custom";
+    const runtime: ExternalAgentRuntime = VALID_RUNTIMES.has(runtimeRaw as ExternalAgentRuntime)
+      ? (runtimeRaw as ExternalAgentRuntime)
+      : "custom";
+    const description = typeof payload.description === "string" ? payload.description.trim().slice(0, 400) : "";
+    const model = typeof payload.model === "string" && payload.model.trim() ? payload.model.trim().slice(0, 120) : null;
+    const machineName =
+      typeof payload.machineName === "string" && payload.machineName.trim()
+        ? payload.machineName.trim().slice(0, 120)
+        : null;
+    const cwd = typeof payload.cwd === "string" && payload.cwd.trim() ? payload.cwd.trim().slice(0, 500) : null;
+    const accessMode: ExternalAgentAccessMode = payload.accessMode === "contained" ? "contained" : "full";
+    const avatar =
+      typeof payload.avatar === "string" && payload.avatar.trim()
+        ? payload.avatar.trim().slice(0, 2000)
+        : RUNTIME_AVATARS[runtime];
+    const everywhereRole: Role | null =
+      payload.everywhereRole === null
+        ? null
+        : payload.everywhereRole === "viewer"
+          ? "viewer"
+          : "editor";
+
+    const id = `ext_${crypto.randomUUID()}`;
+    const token = generateAgentToken();
+    const tokenHash = await sha256Hex(token);
+    const statements: Statement[] = [
+      {
+        sql: `insert into external_agent (id, display_name, description, runtime, model, avatar, machine_name, cwd, access_mode, token_hash, created_by)
+              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        params: [id, name, description, runtime, model, avatar, machineName, cwd, accessMode, tokenHash, ctx.caller.id],
+      },
+    ];
+    if (everywhereRole)
+      statements.push({
+        sql: `insert into external_agent_access (agent_id, space_id, role) values ($1, '*', $2)`,
+        params: [id, everywhereRole],
+      });
+    await db.run(statements);
+    forgetSpaces();
+    const fresh = await context(ctx.caller);
+    const created = fresh.externalAgents.find((row) => row.id === id)!;
+    const origin = config.publicOrigin ?? null;
+    return {
+      agent: summaryOfExternal(fresh, created),
+      token,
+      endpoint: origin,
+      mcpUrl: origin ? `${origin}/mcp` : null,
+    };
+  }
+
+  async function updateLocalAgent(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can update connected agents.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
+    const existing = ctx.externalAgents.find((row) => row.id === agentId);
+    if (!existing) throw actionNotFound("That connected agent was not found.");
+    const name =
+      typeof payload.name === "string" && payload.name.trim()
+        ? payload.name.trim().slice(0, 80)
+        : existing.display_name;
+    const description =
+      typeof payload.description === "string" ? payload.description.trim().slice(0, 400) : existing.description;
+    const model =
+      payload.model === null
+        ? null
+        : typeof payload.model === "string"
+          ? payload.model.trim().slice(0, 120) || null
+          : existing.model;
+    const machineName =
+      payload.machineName === null
+        ? null
+        : typeof payload.machineName === "string"
+          ? payload.machineName.trim().slice(0, 120) || null
+          : existing.machine_name;
+    const cwd =
+      payload.cwd === null
+        ? null
+        : typeof payload.cwd === "string"
+          ? payload.cwd.trim().slice(0, 500) || null
+          : existing.cwd;
+    const accessMode: ExternalAgentAccessMode =
+      payload.accessMode === "contained" || payload.accessMode === "full" ? payload.accessMode : existing.access_mode;
+    const paused = typeof payload.paused === "boolean" ? payload.paused : existing.paused;
+    const avatar =
+      payload.avatar === null
+        ? RUNTIME_AVATARS[existing.runtime]
+        : typeof payload.avatar === "string" && payload.avatar.trim()
+          ? payload.avatar.trim().slice(0, 2000)
+          : existing.avatar;
+    await db.run([
+      {
+        sql: `update external_agent
+              set display_name = $2, description = $3, model = $4, machine_name = $5,
+                  cwd = $6, access_mode = $7, paused = $8, avatar = $9, updated_at = now()
+              where id = $1`,
+        params: [agentId, name, description, model, machineName, cwd, accessMode, paused, avatar],
+      },
+    ]);
+    forgetSpaces();
+    const fresh = await context(ctx.caller);
+    const updated = fresh.externalAgents.find((row) => row.id === agentId)!;
+    return { agent: summaryOfExternal(fresh, updated) };
+  }
+
+  async function rotateLocalAgentToken(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can rotate agent tokens.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
+    const existing = ctx.externalAgents.find((row) => row.id === agentId);
+    if (!existing) throw actionNotFound("That connected agent was not found.");
+    const token = generateAgentToken();
+    const tokenHash = await sha256Hex(token);
+    await db.run([
+      { sql: `update external_agent set token_hash = $2, updated_at = now() where id = $1`, params: [agentId, tokenHash] },
+    ]);
+    const origin = config.publicOrigin ?? null;
+    return {
+      agent: summaryOfExternal(ctx, existing),
+      token,
+      endpoint: origin,
+      mcpUrl: origin ? `${origin}/mcp` : null,
+    };
+  }
+
+  async function deleteLocalAgent(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can remove connected agents.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
+    const existing = ctx.externalAgents.find((row) => row.id === agentId);
+    if (!existing) throw actionNotFound("That connected agent was not found.");
+    await db.run([
+      {
+        sql: `update agent_turn set status = 'failed', reason = 'agent_removed', settled_at = now()
+              where agent_id = $1 and status = 'running'`,
+        params: [agentId],
+      },
+      { sql: `delete from external_agent where id = $1`, params: [agentId] },
+    ]);
+    forgetSpaces();
+    return { deleted: true, agentId };
+  }
+
+  /** Resolves an external/local agent bearer token (`zfagent_...`) to its row, or null. */
+  async function authenticateExternalAgent(token: string): Promise<ExternalAgentRow | null> {
+    if (!token.startsWith("zfagent_") || token.length < 32) return null;
+    const tokenHash = await sha256Hex(token);
+    const [row] = (await deps.db.run([
+      {
+        sql: `select json_build_object(
+                'id', id, 'display_name', display_name, 'description', description, 'runtime', runtime,
+                'model', model, 'avatar', avatar, 'machine_name', machine_name, 'cwd', cwd,
+                'access_mode', access_mode, 'paused', paused, 'created_by', created_by,
+                'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
+              )::text as data
+              from external_agent where token_hash = $1`,
+        params: [tokenHash],
+      },
+    ])) as [ExternalAgentRow | null];
+    return row ?? null;
+  }
+
+  /**
+   * Heartbeats a connected agent and returns (optionally claiming) its oldest pending pull turn per thread.
+   * Uses `deps.db` for heartbeat writes so idle polls do not bump the feed's `change_mark`.
+   */
+  async function pollExternalAgent(
+    agentId: string,
+    report: { machineName?: string | null; model?: string | null; cwd?: string | null; claim?: boolean } = {},
+  ): Promise<{ agent: ExternalAgentRow; turns: PullTurn[] } | null> {
+    const machine =
+      typeof report.machineName === "string" && report.machineName.trim()
+        ? report.machineName.trim().slice(0, 120)
+        : null;
+    const model =
+      typeof report.model === "string" && report.model.trim() ? report.model.trim().slice(0, 120) : null;
+    const cwd = typeof report.cwd === "string" && report.cwd.trim() ? report.cwd.trim().slice(0, 500) : null;
+    const [agent] = (await deps.db.run([
+      {
+        sql: `update external_agent
+              set last_seen_at = now(),
+                  machine_name = coalesce(machine_name, $2),
+                  model = coalesce(model, $3),
+                  cwd = coalesce(cwd, $4)
+              where id = $1
+              returning json_build_object(
+                'id', id, 'display_name', display_name, 'description', description, 'runtime', runtime,
+                'model', model, 'avatar', avatar, 'machine_name', machine_name, 'cwd', cwd,
+                'access_mode', access_mode, 'paused', paused, 'created_by', created_by,
+                'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
+              )::text as data`,
+        params: [agentId, machine, model, cwd],
+      },
+    ])) as [ExternalAgentRow | null];
+    if (!agent) return null;
+    forgetSpaces();
+    if (agent.paused) return { agent, turns: [] };
+
+    const shouldClaim = report.claim !== false;
+    const [rows] = (await deps.db.run([
+      {
+        sql: `select coalesce(json_agg(row_data order by created_at, id), '[]')::text as data
+              from (
+                select distinct on (t.root_id)
+                  t.id, t.created_at,
+                  json_build_object(
+                    'turnId', t.id,
+                    'postId', t.post_id,
+                    'rootId', t.root_id,
+                    'spaceId', p.space_id,
+                    'spaceName', s.name,
+                    'askedBy', t.asked_by,
+                    'prompt', coalesce(t.prompt_text, p.text),
+                    'createdAt', t.created_at,
+                    'guestMode', coalesce(t.guest_mode, false),
+                    'boundSpaceId', t.bound_space_id,
+                    'channelId', t.channel_id,
+                    'channelKind', ch.kind,
+                    'channelChatTitle', cc.title,
+                    'inboundAttachments', coalesce(t.inbound_attachments, '[]'::jsonb),
+                    'isFollowUp', exists(
+                      select 1 from agent_turn prev
+                      where prev.root_id = t.root_id and prev.agent_id = t.agent_id
+                        and prev.id <> t.id and prev.status = 'answered'
+                    )
+                  ) as row_data
+                from agent_turn t
+                join post p on p.id = t.post_id
+                join space s on s.id = p.space_id
+                left join channel ch on ch.id = t.channel_id
+                left join channel_chat cc on cc.id = t.channel_chat_id
+                where t.agent_id = $1 and t.status = 'running' and t.delivery = 'pull'
+                  and (t.claimed_at is null or t.claimed_at < now() - ($2 || ' seconds')::interval)
+                order by t.root_id, t.created_at, t.id
+              ) picked`,
+        params: [agentId, String(EXTERNAL_TURN_LEASE_SECONDS)],
+      },
+    ])) as [PullTurn[]];
+    const turns = rows ?? [];
+    if (shouldClaim && turns.length) {
+      await deps.db.run([
+        {
+          sql: `update agent_turn set claimed_at = now(), claimed_by = $2
+                where id = any($1::text[]) and agent_id = $3 and status = 'running'`,
+          params: [turns.map((turn) => turn.turnId), machine ?? agent.machine_name ?? agentId, agentId],
+        },
+      ]);
+    }
+    return { agent, turns };
+  }
+
+  /** Settles a pull-delivered turn: posts the agent's reply into the thread (or marks failed / fails over). */
+  async function completeExternalAgentTurn(
+    agentId: string,
+    input: {
+      turnId: string;
+      status: "answered" | "failed";
+      text?: string;
+      reason?: string;
+      recap?: string;
+      attachments?: ChannelAttachment[];
+    },
+  ): Promise<{ ok: boolean; postId: string | null }> {
+    const turnId = typeof input.turnId === "string" ? input.turnId : "";
+    if (!turnId) throw actionRefused("Missing turnId.");
+    const caller: Caller = { kind: "agent", id: agentId, via: { kind: "agent", label: null } };
+    const ctx = await context(caller);
+    if (input.status === "failed") {
+      const reason = typeof input.reason === "string" && input.reason.trim() ? input.reason.trim() : "failed";
+      const fellBack = await tryChannelFallback(turnId, reason);
+      if (fellBack) return { ok: true, postId: null };
+      await db.run([
+        {
+          sql: `update agent_turn set status = 'failed', reason = $3, settled_at = now()
+                where id = $1 and agent_id = $2 and status = 'running' and delivery = 'pull'`,
+          params: [turnId, agentId, reason.slice(0, 200)],
+        },
+      ]);
+      return { ok: true, postId: null };
+    }
+    const [turnMeta] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'channel_id', channel_id,
+                'channel_chat_id', channel_chat_id,
+                'reply_to_external_id', reply_to_external_id
+              )::text as data
+              from agent_turn where id = $1 and agent_id = $2`,
+        params: [turnId, agentId],
+      },
+    ])) as [{ channel_id: string | null; channel_chat_id: string | null; reply_to_external_id: string | null } | null];
+    const rawText = (typeof input.text === "string" ? input.text : "").trim().slice(0, 20_000);
+    const extracted = turnMeta?.channel_id ? extractChannelRecap(rawText) : { replyText: rawText, recap: null };
+    const text = extracted.replyText;
+    const explicitRecap = typeof input.recap === "string" && input.recap.trim() ? input.recap.trim().slice(0, 600) : null;
+    const recap = explicitRecap ?? extracted.recap;
+    const attachments = Array.isArray(input.attachments) ? input.attachments.slice(0, 6) : [];
+    const reply = text && !NO_REPLY.test(text) ? postId() : null;
+    const refs: StoredRef[] = reply ? [...taggedIn(ctx, text, [], true), ...(await hashtagsIn(text))] : [];
+    const ext = ctx.externalAgents.find((row) => row.id === agentId);
+    const [settled] = (await db.run([
+      {
+        sql: `with claimed as (
+                update agent_turn set status = 'answered', turn_id = $1, reply_id = $3, settled_at = now()
+                where id = $1 and agent_id = $2 and status = 'running' and delivery = 'pull'
+                returning post_id, agent_id
+              ), made as (
+                insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
+                select $3, parent.space_id, claimed.agent_id, 'agent', parent.id, parent.root_id, $4, $5::text[], $6::jsonb, $7::jsonb
+                from claimed join post parent on parent.id = claimed.post_id
+                where $3::text is not null
+                returning id, space_id, author_id, parent_id, root_id
+              ) select json_build_object(
+                  'claimed', (select count(*) from claimed),
+                  'reply', (select json_build_object('id', made.id, 'space_id', made.space_id, 'agent_id', made.author_id,
+                              'parent_author', (select author_id from post where id = made.parent_id),
+                              'root_author', (select author_id from post where id = made.root_id)) from made)
+                )::text as data`,
+        params: [
+          turnId,
+          agentId,
+          reply,
+          text,
+          carriedTags(refs),
+          JSON.stringify({ kind: "agent", label: ext?.runtime ?? null }),
+          JSON.stringify(refs),
+        ],
+      },
+    ])) as [
+      {
+        claimed: number;
+        reply: {
+          id: string;
+          space_id: string;
+          agent_id: string;
+          parent_author: string | null;
+          root_author: string | null;
+        } | null;
+      },
+    ];
+    if (!settled.claimed) return { ok: false, postId: null };
+    const made = settled.reply;
+    if (made) {
+      await notify(
+        ctx,
+        { actorId: made.agent_id, spaceId: made.space_id, postId: made.id },
+        {
+          "post.mention": refs.filter((ref) => isTag(ref) && ref.actorKind === "person").map((ref) => ref.id),
+          "post.reply": [made.parent_author, made.root_author],
+        },
+      );
+      if (turnMeta?.channel_id && turnMeta.channel_chat_id) {
+        await finalizeChannelTurnDelivery({
+          turnId,
+          channelId: turnMeta.channel_id,
+          chatId: turnMeta.channel_chat_id,
+          spaceId: made.space_id,
+          agentId: made.agent_id,
+          replyToExternalId: turnMeta.reply_to_external_id,
+          replyText: text,
+          recap,
+          attachments,
+        });
+      }
+    }
+    return { ok: true, postId: made?.id ?? null };
+  }
+
+  // -------------------------------------------------------------------------
+  // Channels (iMessage, WhatsApp, Slack), Contacts, Guest Containment & Sites
+  // -------------------------------------------------------------------------
+
+  async function readChannelSnapshot(ctx: Context): Promise<{
+    channels: ChannelSummary[];
+    chats: ChannelChatSummary[];
+    contacts: ChannelContactSummary[];
+  }> {
+    const [raw] = (await deps.db.run([
+      {
+        sql: `select json_build_object(
+                'channels', (select coalesce(json_agg(json_build_object(
+                  'id', id, 'kind', kind, 'name', name, 'trigger_tag', trigger_tag,
+                  'agent_id', agent_id, 'fallback_agent_id', fallback_agent_id,
+                  'dm_without_tag', dm_without_tag, 'paused', paused, 'host_name', host_name,
+                  'config', config, 'created_by', created_by, 'created_at', created_at,
+                  'updated_at', updated_at, 'last_seen_at', last_seen_at
+                ) order by created_at, id), '[]') from channel),
+                'chats', (select coalesce(json_agg(json_build_object(
+                  'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
+                  'title', title, 'is_group', is_group, 'space_id', space_id,
+                  'has_guests', has_guests, 'participants', participants,
+                  'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
+                  'created_at', created_at, 'updated_at', updated_at
+                ) order by coalesce(last_message_at, created_at) desc, id), '[]') from channel_chat),
+                'contacts', (select coalesce(json_agg(json_build_object(
+                  'id', id, 'channel_kind', channel_kind, 'handle', handle,
+                  'display_name', display_name, 'first_name', first_name, 'last_name', last_name,
+                  'phone', phone, 'email', email, 'avatar_url', avatar_url,
+                  'linked_person_id', linked_person_id, 'metadata', metadata,
+                  'created_at', created_at, 'updated_at', updated_at
+                ) order by lower(display_name), id), '[]') from channel_contact where lower(handle) not in ('me', '__owner__'))
+              )::text as data`,
+      },
+    ])) as [{ channels: ChannelRow[]; chats: ChannelChatRow[]; contacts: ChannelContactRow[] }];
+
+    const agentName = (id: string | null): string | null => {
+      if (!id) return null;
+      return (
+        ctx.actors.get(id)?.name ??
+        ctx.externalAgents.find((a) => a.id === id)?.display_name ??
+        ctx.dir.agents.find((a) => a.id === id)?.name ??
+        id
+      );
+    };
+    const personName = (id: string | null): string | null => {
+      if (!id) return null;
+      return ctx.dir.people.find((p) => p.id === id)?.name ?? ctx.actors.get(id)?.name ?? null;
+    };
+
+    const contactById = new Map<string, ChannelContactSummary>();
+    const contacts: ChannelContactSummary[] = (raw.contacts ?? []).map((c) => {
+      const linkedName = personName(c.linked_person_id);
+      const displayName =
+        linkedName && (c.display_name === c.handle || c.display_name.toLowerCase() === "me")
+          ? linkedName
+          : c.display_name;
+      const summary: ChannelContactSummary = {
+        id: c.id,
+        channelKind: c.channel_kind,
+        handle: c.handle,
+        displayName,
+        firstName: c.first_name,
+        lastName: c.last_name,
+        phone: c.phone,
+        email: c.email,
+        avatarUrl: c.avatar_url,
+        linkedPersonId: c.linked_person_id,
+        linkedPersonName: linkedName,
+      };
+      contactById.set(c.id, summary);
+      return summary;
+    });
+
+    const kindByChannel = new Map<string, ChannelKind>();
+    const chatCountByChannel = new Map<string, number>();
+    for (const ch of raw.channels ?? []) kindByChannel.set(ch.id, ch.kind);
+    for (const chat of raw.chats ?? []) {
+      chatCountByChannel.set(chat.channel_id, (chatCountByChannel.get(chat.channel_id) ?? 0) + 1);
+    }
+
+    const channels: ChannelSummary[] = (raw.channels ?? []).map((ch) => ({
+      id: ch.id,
+      kind: ch.kind,
+      name: ch.name,
+      triggerTag: ch.trigger_tag,
+      agentId: ch.agent_id,
+      agentName: agentName(ch.agent_id) ?? ch.agent_id,
+      fallbackAgentId: ch.fallback_agent_id,
+      fallbackAgentName: agentName(ch.fallback_agent_id),
+      dmWithoutTag: ch.dm_without_tag,
+      paused: ch.paused,
+      hostName: ch.host_name,
+      connectedNow: isChannelOnline(ch),
+      status: channelStatus(ch),
+      lastSeenAt: ch.last_seen_at,
+      chatCount: chatCountByChannel.get(ch.id) ?? 0,
+      teamName: typeof ch.config?.teamName === "string" ? ch.config.teamName : null,
+      whatsappQr: typeof ch.config?.whatsappQr === "string" ? ch.config.whatsappQr : null,
+      createdAt: ch.created_at,
+    }));
+
+    const chats: ChannelChatSummary[] = (raw.chats ?? []).map((chat) => {
+      const space = ctx.spaces.find((sp) => sp.id === chat.space_id);
+      const participantIds = Array.isArray(chat.participants) ? chat.participants : [];
+      return {
+        id: chat.id,
+        channelId: chat.channel_id,
+        channelKind: kindByChannel.get(chat.channel_id) ?? "imessage",
+        externalChatId: chat.external_chat_id,
+        title: chat.title,
+        isGroup: chat.is_group,
+        spaceId: chat.space_id,
+        spaceName: space?.name ?? chat.title,
+        spaceHandle: space?.handle ?? slug(chat.title, "channel"),
+        hasGuests: chat.has_guests,
+        notifyEnabled: chat.notify_enabled,
+        participants: participantIds
+          .map((pid) => contactById.get(pid))
+          .filter((c): c is ChannelContactSummary => Boolean(c)),
+        lastMessageAt: chat.last_message_at,
+      };
+    });
+
+    return { channels, chats, contacts };
+  }
+
+  async function listChannels(ctx: Context) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can manage channels.");
+    const snap = await readChannelSnapshot(ctx);
+    const origin = config.publicOrigin ?? null;
+    return {
+      ...snap,
+      endpoint: origin,
+      slackEventsUrl: origin ? `${origin}/channels/slack/events` : null,
+    };
+  }
+
+  async function createChannel(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can set up channels.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const kindRaw = typeof payload.kind === "string" ? payload.kind.trim().toLowerCase() : "";
+    if (!VALID_CHANNEL_KINDS.has(kindRaw as ChannelKind)) {
+      throw actionRefused("Choose iMessage, WhatsApp, or Slack.");
+    }
+    const kind = kindRaw as ChannelKind;
+    const defaultName = kind === "imessage" ? "iMessage" : kind === "whatsapp" ? "WhatsApp" : "Slack";
+    const name =
+      typeof payload.name === "string" && payload.name.trim() ? payload.name.trim().slice(0, 80) : defaultName;
+    const triggerTag = normalizeTriggerTag(typeof payload.triggerTag === "string" ? payload.triggerTag : "@pronto");
+    const agentId = typeof payload.agentId === "string" ? payload.agentId.trim() : "";
+    if (!agentId) throw actionRefused("Choose an agent for this tag.");
+    const fallbackAgentId =
+      typeof payload.fallbackAgentId === "string" && payload.fallbackAgentId.trim() && payload.fallbackAgentId !== agentId
+        ? payload.fallbackAgentId.trim()
+        : null;
+    const dmWithoutTag = payload.dmWithoutTag === true;
+    const cfg: Record<string, unknown> = {};
+    if (typeof payload.slackBotToken === "string" && payload.slackBotToken.trim()) {
+      cfg.botToken = payload.slackBotToken.trim();
+    }
+    if (typeof payload.slackSigningSecret === "string" && payload.slackSigningSecret.trim()) {
+      cfg.signingSecret = payload.slackSigningSecret.trim();
+    }
+    if (typeof payload.slackTeamName === "string" && payload.slackTeamName.trim()) {
+      cfg.teamName = payload.slackTeamName.trim().slice(0, 120);
+    }
+
+    const id = `chn_${crypto.randomUUID()}`;
+    const token = generateChannelToken();
+    const tokenHash = await sha256Hex(token);
+    await db.run([
+      {
+        sql: `insert into channel (id, kind, name, trigger_tag, agent_id, fallback_agent_id, dm_without_tag, token_hash, config, created_by)
+              values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10)`,
+        params: [id, kind, name, triggerTag, agentId, fallbackAgentId, dmWithoutTag, tokenHash, JSON.stringify(cfg), ctx.caller.id],
+      },
+    ]);
+    const snap = await readChannelSnapshot(ctx);
+    const channel = snap.channels.find((c) => c.id === id)!;
+    const origin = config.publicOrigin ?? null;
+    return {
+      channel,
+      token,
+      endpoint: origin,
+      slackEventsUrl: origin ? `${origin}/channels/slack/events?channel=${encodeURIComponent(id)}` : null,
+    };
+  }
+
+  async function updateChannel(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can update channels.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
+    const [existing] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'id', id, 'kind', kind, 'name', name, 'trigger_tag', trigger_tag,
+                'agent_id', agent_id, 'fallback_agent_id', fallback_agent_id,
+                'dm_without_tag', dm_without_tag, 'paused', paused, 'host_name', host_name,
+                'config', config, 'created_by', created_by, 'created_at', created_at,
+                'updated_at', updated_at, 'last_seen_at', last_seen_at
+              )::text as data from channel where id = $1`,
+        params: [channelId],
+      },
+    ])) as [ChannelRow | null];
+    if (!existing) throw actionNotFound("That channel was not found.");
+    const name =
+      typeof payload.name === "string" && payload.name.trim() ? payload.name.trim().slice(0, 80) : existing.name;
+    const triggerTag =
+      typeof payload.triggerTag === "string" ? normalizeTriggerTag(payload.triggerTag) : existing.trigger_tag;
+    const agentId =
+      typeof payload.agentId === "string" && payload.agentId.trim() ? payload.agentId.trim() : existing.agent_id;
+    const fallbackAgentId =
+      payload.fallbackAgentId === null || payload.fallbackAgentId === ""
+        ? null
+        : typeof payload.fallbackAgentId === "string" && payload.fallbackAgentId.trim() !== agentId
+          ? payload.fallbackAgentId.trim()
+          : existing.fallback_agent_id;
+    const dmWithoutTag = typeof payload.dmWithoutTag === "boolean" ? payload.dmWithoutTag : existing.dm_without_tag;
+    const paused = typeof payload.paused === "boolean" ? payload.paused : existing.paused;
+    const cfg = { ...(existing.config ?? {}) };
+    if (typeof payload.slackBotToken === "string" && payload.slackBotToken.trim()) cfg.botToken = payload.slackBotToken.trim();
+    if (typeof payload.slackSigningSecret === "string" && payload.slackSigningSecret.trim())
+      cfg.signingSecret = payload.slackSigningSecret.trim();
+    if (typeof payload.slackTeamName === "string" && payload.slackTeamName.trim())
+      cfg.teamName = payload.slackTeamName.trim().slice(0, 120);
+
+    await db.run([
+      {
+        sql: `update channel
+              set name = $2, trigger_tag = $3, agent_id = $4, fallback_agent_id = $5,
+                  dm_without_tag = $6, paused = $7, config = $8::jsonb, updated_at = now()
+              where id = $1`,
+        params: [channelId, name, triggerTag, agentId, fallbackAgentId, dmWithoutTag, paused, JSON.stringify(cfg)],
+      },
+    ]);
+    const snap = await readChannelSnapshot(ctx);
+    return { channel: snap.channels.find((c) => c.id === channelId) };
+  }
+
+  async function rotateChannelToken(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can rotate channel tokens.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
+    const token = generateChannelToken();
+    const tokenHash = await sha256Hex(token);
+    await db.run([{ sql: `update channel set token_hash = $2, updated_at = now() where id = $1`, params: [channelId, tokenHash] }]);
+    const origin = config.publicOrigin ?? null;
+    return { channelId, token, endpoint: origin };
+  }
+
+  async function deleteChannel(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can delete channels.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
+    await db.run([{ sql: `delete from channel where id = $1`, params: [channelId] }]);
+    return { deleted: true, channelId };
+  }
+
+  async function upsertChannelContactRow(kind: ChannelKind, input: ChannelContactInput): Promise<ChannelContactRow> {
+    const handle = normalizeContactHandle(kind, input.handle);
+    if (!handle) throw actionRefused("Missing contact handle.");
+    const displayName = pickDisplayName(input, handle);
+    const id = `cct_${crypto.randomUUID()}`;
+    const [row] = (await db.run([
+      {
+        sql: `insert into channel_contact (id, channel_kind, handle, display_name, first_name, last_name, phone, email, avatar_url, linked_person_id)
+              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+              on conflict (channel_kind, handle) do update set
+                display_name = case when excluded.display_name <> excluded.handle then excluded.display_name else channel_contact.display_name end,
+                first_name = coalesce(excluded.first_name, channel_contact.first_name),
+                last_name = coalesce(excluded.last_name, channel_contact.last_name),
+                phone = coalesce(excluded.phone, channel_contact.phone),
+                email = coalesce(excluded.email, channel_contact.email),
+                avatar_url = coalesce(excluded.avatar_url, channel_contact.avatar_url),
+                linked_person_id = coalesce(excluded.linked_person_id, channel_contact.linked_person_id),
+                updated_at = now()
+              returning json_build_object(
+                'id', id, 'channel_kind', channel_kind, 'handle', handle, 'display_name', display_name,
+                'first_name', first_name, 'last_name', last_name, 'phone', phone, 'email', email,
+                'avatar_url', avatar_url, 'linked_person_id', linked_person_id, 'metadata', metadata,
+                'created_at', created_at, 'updated_at', updated_at
+              )::text as data`,
+        params: [
+          id,
+          kind,
+          handle,
+          displayName,
+          input.firstName?.trim() || null,
+          input.lastName?.trim() || null,
+          input.phone?.trim() || null,
+          input.email?.trim() || null,
+          input.avatarUrl?.trim() || null,
+          input.linkedPersonId?.trim() || null,
+        ],
+      },
+    ])) as [ChannelContactRow];
+    return row;
+  }
+
+  async function upsertChannelContactAction(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can manage channel contacts.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const kind = typeof payload.channelKind === "string" ? payload.channelKind.toLowerCase() : "imessage";
+    if (!VALID_CHANNEL_KINDS.has(kind as ChannelKind)) throw actionRefused("Invalid channel kind.");
+    const row = await upsertChannelContactRow(kind as ChannelKind, {
+      handle: String(payload.handle ?? ""),
+      displayName: typeof payload.displayName === "string" ? payload.displayName : null,
+      firstName: typeof payload.firstName === "string" ? payload.firstName : null,
+      lastName: typeof payload.lastName === "string" ? payload.lastName : null,
+      phone: typeof payload.phone === "string" ? payload.phone : null,
+      email: typeof payload.email === "string" ? payload.email : null,
+      avatarUrl: typeof payload.avatarUrl === "string" ? payload.avatarUrl : null,
+      linkedPersonId: typeof payload.linkedPersonId === "string" ? payload.linkedPersonId : null,
+    });
+    return { contact: row };
+  }
+
+  async function linkChannelContact(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can link contacts.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const contactId = typeof payload.contactId === "string" ? payload.contactId : "";
+    const linkedPersonId =
+      typeof payload.personId === "string" && payload.personId.trim() ? payload.personId.trim() : null;
+    if (!contactId) throw actionRefused("Missing contactId.");
+    if (linkedPersonId) {
+      const validPerson =
+        ctx.dir.people.some((p) => p.id === linkedPersonId) ||
+        ctx.actors.get(linkedPersonId)?.kind === "person";
+      if (!validPerson) throw actionRefused("That workspace member was not found.");
+    }
+    await db.run([
+      {
+        sql: `update channel_contact set linked_person_id = $2, updated_at = now() where id = $1`,
+        params: [contactId, linkedPersonId],
+      },
+      // Recompute has_guests on every channel chat containing this contact.
+      {
+        sql: `update channel_chat cc
+              set has_guests = exists (
+                select 1 from jsonb_array_elements_text(cc.participants) pid
+                left join channel_contact c on c.id = pid
+                where c.linked_person_id is null
+              ), updated_at = now()
+              where cc.participants ? $1`,
+        params: [contactId],
+      },
+    ]);
+    return { ok: true, contactId, linkedPersonId };
+  }
+
+  async function bindChannelChat(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can bind channel chats.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
+    const externalChatId = typeof payload.externalChatId === "string" ? payload.externalChatId.trim() : "";
+    const spaceId = typeof payload.spaceId === "string" ? payload.spaceId.trim() : "";
+    if (!channelId || !externalChatId || !spaceId) {
+      throw actionRefused("Provide channelId, externalChatId, and spaceId.");
+    }
+    const [ch] = (await db.run([{ sql: `select kind::text as data from channel where id = $1`, params: [channelId] }])) as [
+      ChannelKind | null,
+    ];
+    if (!ch) throw actionNotFound("Channel not found.");
+    const space = ctx.spaces.find((sp) => sp.id === spaceId);
+    if (!space) throw actionNotFound("Space not found.");
+    const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : space.name;
+    const isGroup = payload.isGroup !== false;
+    const notifyEnabled = payload.notifyEnabled !== false;
+    const rawParticipants = Array.isArray(payload.participants) ? (payload.participants as ChannelContactInput[]) : [];
+    const participantRows: ChannelContactRow[] = [];
+    for (const p of rawParticipants) {
+      if (p && typeof p.handle === "string" && p.handle.trim()) {
+        participantRows.push(await upsertChannelContactRow(ch, p));
+      }
+    }
+    const participantIds = participantRows.map((p) => p.id);
+    const hasGuests =
+      typeof payload.hasGuests === "boolean"
+        ? payload.hasGuests
+        : participantRows.length === 0
+          ? true
+          : participantRows.some((p) => !p.linked_person_id);
+    const chatId = `cch_${crypto.randomUUID()}`;
+    await db.run([
+      {
+        sql: `insert into channel_chat (id, channel_id, external_chat_id, title, is_group, space_id, has_guests, participants, notify_enabled)
+              values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)
+              on conflict (channel_id, external_chat_id) do update set
+                title = excluded.title,
+                is_group = excluded.is_group,
+                space_id = excluded.space_id,
+                has_guests = excluded.has_guests,
+                participants = case when jsonb_array_length(excluded.participants) > 0 then excluded.participants else channel_chat.participants end,
+                notify_enabled = excluded.notify_enabled,
+                updated_at = now()`,
+        params: [chatId, channelId, externalChatId, title, isGroup, spaceId, hasGuests, JSON.stringify(participantIds), notifyEnabled],
+      },
+    ]);
+    const snap = await readChannelSnapshot(ctx);
+    return { chat: snap.chats.find((c) => c.channelId === channelId && c.externalChatId === externalChatId) };
+  }
+
+  /** Enqueues a reply (and optional brief recap Post + attachments) for delivery back to a channel chat. */
+  async function finalizeChannelTurnDelivery(input: {
+    turnId: string;
+    channelId: string;
+    chatId: string;
+    spaceId: string;
+    agentId: string;
+    replyToExternalId: string | null;
+    replyText: string;
+    recap: string | null;
+    attachments: ChannelAttachment[];
+  }) {
+    if (input.recap) {
+      const recapId = postId();
+      await db.run([
+        {
+          sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
+                values ($1, $2, $3, 'agent', null, $1, $4, array['recap']::text[], $5::jsonb, '[]'::jsonb)`,
+          params: [
+            recapId,
+            input.spaceId,
+            input.agentId,
+            `Recap: ${input.recap}`,
+            JSON.stringify({ kind: "channel_recap", label: "Recap" }),
+          ],
+        },
+      ]);
+    }
+    if (!input.replyText.trim() && !input.attachments.length) return;
+    const [ch] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'kind', ch.kind,
+                'config', ch.config,
+                'external_chat_id', cc.external_chat_id
+              )::text as data
+              from channel ch join channel_chat cc on cc.id = $2
+              where ch.id = $1`,
+        params: [input.channelId, input.chatId],
+      },
+    ])) as [{ kind: ChannelKind; config: Record<string, unknown>; external_chat_id: string } | null];
+    if (!ch) return;
+
+    const outboxId = `cob_${crypto.randomUUID()}`;
+    if (ch.kind === "slack" && typeof ch.config?.botToken === "string" && ch.config.botToken.trim()) {
+      const sent = await sendSlackReply(
+        ch.config.botToken.trim(),
+        ch.external_chat_id,
+        input.replyText,
+        input.replyToExternalId,
+        input.attachments,
+      );
+      await db.run([
+        {
+          sql: `insert into channel_outbox (id, channel_id, chat_id, turn_id, reply_to_external_id, text, attachments, status, error, sent_at)
+                values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, case when $8 = 'sent' then now() else null end)`,
+          params: [
+            outboxId,
+            input.channelId,
+            input.chatId,
+            input.turnId,
+            input.replyToExternalId,
+            input.replyText,
+            JSON.stringify(input.attachments),
+            sent.ok ? "sent" : "failed",
+            sent.error ?? null,
+          ],
+        },
+      ]);
+      return;
+    }
+
+    await db.run([
+      {
+        sql: `insert into channel_outbox (id, channel_id, chat_id, turn_id, reply_to_external_id, text, attachments, status)
+              values ($1, $2, $3, $4, $5, $6, $7::jsonb, 'pending')`,
+        params: [
+          outboxId,
+          input.channelId,
+          input.chatId,
+          input.turnId,
+          input.replyToExternalId,
+          input.replyText,
+          JSON.stringify(input.attachments),
+        ],
+      },
+    ]);
+  }
+
+  /** If a channel turn failed and has an unused fallback agent, re-route the turn to that fallback agent. */
+  async function tryChannelFallback(turnId: string, reason: string): Promise<boolean> {
+    const [turn] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'id', id, 'post_id', post_id, 'root_id', root_id, 'asked_by', asked_by,
+                'prompt_text', prompt_text, 'fallback_agent_id', fallback_agent_id,
+                'used_fallback', used_fallback, 'channel_id', channel_id,
+                'channel_chat_id', channel_chat_id, 'guest_mode', guest_mode,
+                'bound_space_id', bound_space_id, 'reply_to_external_id', reply_to_external_id,
+                'sender_contact_id', sender_contact_id, 'inbound_attachments', inbound_attachments
+              )::text as data
+              from agent_turn where id = $1 and status = 'running'`,
+        params: [turnId],
+      },
+    ])) as [
+      {
+        id: string;
+        post_id: string;
+        root_id: string;
+        asked_by: string;
+        prompt_text: string | null;
+        fallback_agent_id: string | null;
+        used_fallback: boolean;
+        channel_id: string | null;
+        channel_chat_id: string | null;
+        guest_mode: boolean;
+        bound_space_id: string | null;
+        reply_to_external_id: string | null;
+        sender_contact_id: string | null;
+        inbound_attachments: ChannelAttachment[];
+      } | null,
+    ];
+    if (!turn || !turn.fallback_agent_id || turn.used_fallback) return false;
+    const fallbackId = turn.fallback_agent_id;
+    const fallbackDelivery = isExternalAgentId(fallbackId) ? "pull" : "zo";
+    let sessionId = `pull:${turn.root_id}:${fallbackId}`;
+    if (fallbackDelivery === "zo") {
+      if (!agents) return false;
+      try {
+        const sent = await agents.send(fallbackId, turn.prompt_text ?? "", null);
+        sessionId = sent.sessionId;
+      } catch {
+        return false;
+      }
+    }
+    const nextTurnId = `trn_${crypto.randomUUID()}`;
+    await db.run([
+      {
+        sql: `update agent_turn set status = 'failed', reason = $2, settled_at = now() where id = $1`,
+        params: [turn.id, `fallback_triggered:${reason}`.slice(0, 200)],
+      },
+      {
+        sql: `insert into agent_turn (
+                id, post_id, root_id, agent_id, asked_by, session_id, status, delivery, prompt_text,
+                channel_id, channel_chat_id, guest_mode, bound_space_id, fallback_agent_id, used_fallback,
+                reply_to_external_id, sender_contact_id, inbound_attachments
+              ) values ($1, $2, $3, $4, $5, $6, 'running', $7, $8, $9, $10, $11, $12, null, true, $13, $14, $15::jsonb)`,
+        params: [
+          nextTurnId,
+          turn.post_id,
+          turn.root_id,
+          fallbackId,
+          turn.asked_by,
+          sessionId,
+          fallbackDelivery,
+          turn.prompt_text,
+          turn.channel_id,
+          turn.channel_chat_id,
+          turn.guest_mode,
+          turn.bound_space_id,
+          turn.reply_to_external_id,
+          turn.sender_contact_id,
+          JSON.stringify(turn.inbound_attachments ?? []),
+        ],
+      },
+    ]);
+    turnsPending = true;
+    return true;
+  }
+
+  async function authenticateChannel(token: string): Promise<ChannelRow | null> {
+    if (!token.startsWith("zfchan_") || token.length < 32) return null;
+    const tokenHash = await sha256Hex(token);
+    const [row] = (await deps.db.run([
+      {
+        sql: `select json_build_object(
+                'id', id, 'kind', kind, 'name', name, 'trigger_tag', trigger_tag,
+                'agent_id', agent_id, 'fallback_agent_id', fallback_agent_id,
+                'dm_without_tag', dm_without_tag, 'paused', paused, 'host_name', host_name,
+                'config', config, 'created_by', created_by, 'created_at', created_at,
+                'updated_at', updated_at, 'last_seen_at', last_seen_at
+              )::text as data
+              from channel where token_hash = $1`,
+        params: [tokenHash],
+      },
+    ])) as [ChannelRow | null];
+    return row ?? null;
+  }
+
+  async function pollChannel(
+    channelId: string,
+    report: {
+      hostName?: string | null;
+      whatsappQr?: string | null;
+      teamName?: string | null;
+      ownerHandles?: ChannelContactInput[] | undefined;
+    } = {},
+  ): Promise<{ channel: ChannelRow; outbox: ChannelOutboxItem[] } | null> {
+    const hostName =
+      typeof report.hostName === "string" && report.hostName.trim() ? report.hostName.trim().slice(0, 120) : null;
+    const configPatch: Record<string, unknown> = {};
+    if (report.whatsappQr !== undefined) configPatch.whatsappQr = report.whatsappQr;
+    if (typeof report.teamName === "string" && report.teamName.trim()) configPatch.teamName = report.teamName.trim();
+    const [channel] = (await deps.db.run([
+      {
+        sql: `update channel
+              set last_seen_at = now(),
+                  host_name = coalesce($2, host_name),
+                  config = config || $3::jsonb
+              where id = $1
+              returning json_build_object(
+                'id', id, 'kind', kind, 'name', name, 'trigger_tag', trigger_tag,
+                'agent_id', agent_id, 'fallback_agent_id', fallback_agent_id,
+                'dm_without_tag', dm_without_tag, 'paused', paused, 'host_name', host_name,
+                'config', config, 'created_by', created_by, 'created_at', created_at,
+                'updated_at', updated_at, 'last_seen_at', last_seen_at
+              )::text as data`,
+        params: [channelId, hostName, JSON.stringify(configPatch)],
+      },
+    ])) as [ChannelRow | null];
+    if (!channel) return null;
+    if (Array.isArray(report.ownerHandles) && report.ownerHandles.length > 0) {
+      const syncedIds: string[] = [];
+      for (const rawOwner of report.ownerHandles.slice(0, 12)) {
+        if (!rawOwner?.handle || isSyntheticOwnerHandle(rawOwner.handle)) continue;
+        try {
+          const up = await upsertChannelContactRow(channel.kind, {
+            ...rawOwner,
+            linkedPersonId: channel.created_by,
+          });
+          syncedIds.push(up.id);
+        } catch {
+          // Ignore malformed owner handle entries.
+        }
+      }
+      if (syncedIds.length > 0) {
+        await db.run(
+          syncedIds.map((cid) => ({
+            sql: `update channel_chat cc
+                  set has_guests = exists (
+                    select 1 from jsonb_array_elements_text(cc.participants) pid
+                    left join channel_contact c on c.id = pid
+                    where c.linked_person_id is null
+                  ), updated_at = now()
+                  where cc.participants ? $1`,
+            params: [cid],
+          })),
+        );
+      }
+    }
+    if (channel.paused) return { channel, outbox: [] };
+    const [items] = (await deps.db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object(
+                'id', o.id,
+                'channelId', o.channel_id,
+                'chatId', o.chat_id,
+                'externalChatId', cc.external_chat_id,
+                'replyToExternalId', o.reply_to_external_id,
+                'text', o.text,
+                'attachments', o.attachments,
+                'createdAt', o.created_at
+              ) order by o.created_at, o.id), '[]')::text as data
+              from channel_outbox o
+              join channel_chat cc on cc.id = o.chat_id
+              where o.channel_id = $1 and o.status = 'pending'`,
+        params: [channelId],
+      },
+    ])) as [ChannelOutboxItem[]];
+    return { channel, outbox: items ?? [] };
+  }
+
+  async function ackChannelOutbox(
+    channelId: string,
+    results: Array<{ id: string; status: "sent" | "failed"; error?: string }>,
+  ): Promise<{ ok: boolean }> {
+    const statements: Statement[] = results
+      .filter((r) => typeof r.id === "string" && r.id)
+      .map((r) => ({
+        sql: `update channel_outbox
+              set status = $3,
+                  error = $4,
+                  sent_at = case when $3 = 'sent' then now() else sent_at end
+              where id = $1 and channel_id = $2`,
+        params: [r.id, channelId, r.status === "failed" ? "failed" : "sent", r.error?.slice(0, 300) ?? null],
+      }));
+    if (statements.length) await db.run(statements);
+    return { ok: true };
+  }
+
+  async function ingestChannelMessage(
+    channelId: string,
+    payload: {
+      externalChatId: string;
+      chatTitle?: string | undefined;
+      isGroup?: boolean | undefined;
+      externalMessageId?: string | undefined;
+      replyToExternalId?: string | undefined;
+      text: string;
+      sender: ChannelContactInput;
+      participants?: ChannelContactInput[] | undefined;
+      recentMessages?: Array<{ sender: string; text: string; at?: string | undefined }> | undefined;
+      attachments?: ChannelAttachment[] | undefined;
+      slackBotUserId?: string | null | undefined;
+    },
+  ): Promise<{ ok: boolean; triggered: boolean; chatId: string; spaceId: string; turnId: string | null; guestMode: boolean }> {
+    const [channel] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'id', id, 'kind', kind, 'name', name, 'trigger_tag', trigger_tag,
+                'agent_id', agent_id, 'fallback_agent_id', fallback_agent_id,
+                'dm_without_tag', dm_without_tag, 'paused', paused, 'host_name', host_name,
+                'config', config, 'created_by', created_by, 'created_at', created_at,
+                'updated_at', updated_at, 'last_seen_at', last_seen_at
+              )::text as data from channel where id = $1`,
+        params: [channelId],
+      },
+    ])) as [ChannelRow | null];
+    if (!channel) throw actionNotFound("Channel not found.");
+
+    if (channel.paused) {
+      return { ok: true, triggered: false, chatId: "", spaceId: "", turnId: null, guestMode: true };
+    }
+
+    const rawParticipants = payload.participants ?? [];
+    const isGroupHint = payload.isGroup ?? rawParticipants.length > 1;
+    const trigger = matchChannelTrigger(
+      payload.text,
+      channel.trigger_tag,
+      isGroupHint,
+      channel.dm_without_tag,
+      payload.slackBotUserId,
+    );
+    if (!trigger.matched) {
+      return { ok: true, triggered: false, chatId: "", spaceId: "", turnId: null, guestMode: true };
+    }
+
+    const ownerCaller: Caller = { kind: "person", id: channel.created_by, via: { kind: "channel", label: channel.kind } };
+    const ctx = await context(ownerCaller);
+    const ownerActorName = ctx.actors.get(channel.created_by)?.name ?? "Owner";
+
+    const senderIsOwner = payload.sender.isOwner === true || isSyntheticOwnerHandle(payload.sender.handle);
+    const senderContact: ChannelContactRow | null = isSyntheticOwnerHandle(payload.sender.handle)
+      ? null
+      : await upsertChannelContactRow(channel.kind, {
+          ...payload.sender,
+          displayName:
+            senderIsOwner && (!payload.sender.displayName || payload.sender.displayName === payload.sender.handle)
+              ? ownerActorName
+              : payload.sender.displayName,
+          linkedPersonId: senderIsOwner ? channel.created_by : payload.sender.linkedPersonId,
+        });
+    const senderLinkedPersonId = senderIsOwner ? channel.created_by : (senderContact?.linked_person_id ?? null);
+    const senderDisplayName = senderContact?.display_name ?? ownerActorName;
+
+    const participantMap = new Map<string, ChannelContactRow>();
+    if (senderContact) participantMap.set(senderContact.id, senderContact);
+    for (const p of rawParticipants) {
+      if (p?.handle && !isSyntheticOwnerHandle(p.handle)) {
+        const up = await upsertChannelContactRow(channel.kind, p);
+        participantMap.set(up.id, up);
+      }
+    }
+    const participantRows = [...participantMap.values()];
+    const participantIds = participantRows.map((p) => p.id);
+    const isGroup = payload.isGroup ?? participantRows.length > 2;
+    const chatTitle =
+      payload.chatTitle?.trim() ||
+      (isGroup ? participantRows.map((p) => p.first_name || p.display_name).join(", ").slice(0, 80) : senderDisplayName);
+
+    // Find existing bound chat (by externalChatId, or a pre-bound placeholder matching title/handle).
+    const [existingChat] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
+                'title', title, 'is_group', is_group, 'space_id', space_id,
+                'has_guests', has_guests, 'participants', participants,
+                'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
+                'created_at', created_at, 'updated_at', updated_at
+              )::text as data
+              from channel_chat
+              where channel_id = $1
+                and (external_chat_id = $2 or (external_chat_id like 'pending:%' and lower(title) = lower($3)))
+              order by (external_chat_id = $2) desc
+              limit 1`,
+        params: [channelId, payload.externalChatId, chatTitle],
+      },
+    ])) as [ChannelChatRow | null];
+
+    let chat: ChannelChatRow;
+    const computedHasGuests = participantRows.some((p) => !p.linked_person_id);
+    if (existingChat) {
+      const mergedIds = [...new Set([...(existingChat.participants ?? []), ...participantIds])];
+      const [updated] = (await db.run([
+        {
+          sql: `update channel_chat
+                set external_chat_id = $2,
+                    title = coalesce(nullif($3, ''), title),
+                    is_group = $4,
+                    has_guests = $5,
+                    participants = $6::jsonb,
+                    last_message_at = now(),
+                    updated_at = now()
+                where id = $1
+                returning json_build_object(
+                  'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
+                  'title', title, 'is_group', is_group, 'space_id', space_id,
+                  'has_guests', has_guests, 'participants', participants,
+                  'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
+                  'created_at', created_at, 'updated_at', updated_at
+                )::text as data`,
+          params: [existingChat.id, payload.externalChatId, chatTitle, isGroup, computedHasGuests, JSON.stringify(mergedIds)],
+        },
+      ])) as [ChannelChatRow];
+      chat = updated;
+    } else {
+      const isSelfChat =
+        !isGroup &&
+        senderIsOwner &&
+        !computedHasGuests &&
+        participantRows.every((p) => p.linked_person_id === channel.created_by);
+      const newChatId = `cch_${crypto.randomUUID()}`;
+      if (isSelfChat) {
+        // 1:1 self-chat with the workspace owner routes straight to Home without creating a new Space.
+        const homeSpaceId = ctx.defaultSpaceId ?? ctx.home.id;
+        const selfChatTitle = `${channel.name} (Direct)`;
+        const [createdChat] = (await db.run([
+          {
+            sql: `insert into channel_chat (id, channel_id, external_chat_id, title, is_group, space_id, has_guests, participants, last_message_at)
+                  values ($1, $2, $3, $4, false, $5, false, $6::jsonb, now())
+                  returning json_build_object(
+                    'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
+                    'title', title, 'is_group', is_group, 'space_id', space_id,
+                    'has_guests', has_guests, 'participants', participants,
+                    'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
+                    'created_at', created_at, 'updated_at', updated_at
+                  )::text as data`,
+            params: [newChatId, channelId, payload.externalChatId, selfChatTitle, homeSpaceId, JSON.stringify(participantIds)],
+          },
+        ])) as [ChannelChatRow];
+        chat = createdChat;
+      } else {
+        // Auto-create a dedicated Space for group chats and chats with other people.
+        const newSpaceId = `spc_${crypto.randomUUID()}`;
+        const baseHandle = slug(`${chatTitle}_${channel.kind}`, "channel").slice(0, 38);
+        let handle = baseHandle;
+        const existingHandles = new Set(ctx.spaces.map((sp) => sp.handle));
+        for (let n = 2; existingHandles.has(handle); n++) handle = `${baseHandle.slice(0, 34)}_${n}`;
+        const desc = `${channel.name} ${isGroup ? "group" : "chat"} with ${participantRows.map((p) => p.display_name).join(", ")}`.slice(
+          0,
+          240,
+        );
+        const [, createdChat] = (await db.run([
+          {
+            sql: `insert into space (id, name, handle, description, emoji, links, home, archived, created_by)
+                  values ($1, $2, $3, $4, $5, '[]'::jsonb, false, false, $6)`,
+            params: [
+              newSpaceId,
+              chatTitle.slice(0, 80),
+              handle,
+              desc,
+              channel.kind === "imessage" ? "💬" : channel.kind === "whatsapp" ? "📱" : "💼",
+              channel.created_by,
+            ],
+          },
+          {
+            sql: `insert into channel_chat (id, channel_id, external_chat_id, title, is_group, space_id, has_guests, participants, last_message_at)
+                  values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now())
+                  returning json_build_object(
+                    'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
+                    'title', title, 'is_group', is_group, 'space_id', space_id,
+                    'has_guests', has_guests, 'participants', participants,
+                    'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
+                    'created_at', created_at, 'updated_at', updated_at
+                  )::text as data`,
+            params: [newChatId, channelId, payload.externalChatId, chatTitle, isGroup, newSpaceId, computedHasGuests, JSON.stringify(participantIds)],
+          },
+        ])) as [unknown, ChannelChatRow];
+        forgetSpaces();
+        chat = createdChat;
+      }
+    }
+
+    const freshCtx = await context(ownerCaller);
+    const space = freshCtx.spaces.find((sp) => sp.id === chat.space_id);
+    const spaceName = space?.name ?? chat.title;
+
+    // Fetch recent Space posts (including saved recaps) for context.
+    const [recentPosts] = (await db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object(
+                'author', p.author_id,
+                'text', p.text,
+                'createdAt', p.created_at
+              ) order by p.created_at desc), '[]')::text as data
+              from (select author_id, text, created_at from post where space_id = $1 order by created_at desc limit 8) p`,
+        params: [chat.space_id],
+      },
+    ])) as [{ author: string; text: string; createdAt: string }[]];
+
+    // Pick primary agent, or immediately fail over to fallbackAgentId if primary local agent is paused/offline.
+    let chosenAgentId = channel.agent_id;
+    let usedFallback = false;
+    if (isExternalAgentId(chosenAgentId)) {
+      const extRow = freshCtx.externalAgents.find((a) => a.id === chosenAgentId);
+      if ((!extRow || extRow.paused || !isOnlineExternal(extRow)) && channel.fallback_agent_id) {
+        chosenAgentId = channel.fallback_agent_id;
+        usedFallback = true;
+      }
+    }
+
+    // Mirror the incoming triggered message into the channel's Space as a post from the person.
+    const mirroredPostId = postId();
+    const authorId = senderLinkedPersonId ?? channel.created_by;
+    const mirroredText = senderLinkedPersonId
+      ? trigger.cleanedText
+      : `**${senderDisplayName}** (${channel.name}): ${trigger.cleanedText}`;
+    await db.run([
+      {
+        sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
+              values ($1, $2, $3, 'person', null, $1, $4, array[$5]::text[], $6::jsonb, '[]'::jsonb)`,
+        params: [
+          mirroredPostId,
+          chat.space_id,
+          authorId,
+          mirroredText,
+          channel.kind,
+          JSON.stringify({ kind: "channel", label: channel.name, channelKind: channel.kind }),
+        ],
+      },
+    ]);
+
+    const inboundAttachments = Array.isArray(payload.attachments) ? payload.attachments.slice(0, 6) : [];
+    const prompt = buildChannelPrompt({
+      channelKind: channel.kind,
+      channelName: channel.name,
+      chatTitle: chat.title,
+      isGroup,
+      spaceId: chat.space_id,
+      spaceName,
+      guestMode: chat.has_guests,
+      senderName: senderDisplayName,
+      senderIsGuest: !senderLinkedPersonId,
+      participantNames: participantRows.map((p) => p.display_name),
+      messageText: trigger.cleanedText,
+      recentMessages: payload.recentMessages ?? [],
+      recentSpacePosts: (recentPosts ?? []).map((rp) => ({
+        author: freshCtx.actors.get(rp.author)?.name ?? rp.author,
+        text: rp.text,
+        createdAt: rp.createdAt,
+      })),
+      spaceResources: (space?.resources ?? []).map((r) => ({
+        label: r.label,
+        href: r.href,
+        type: r.type,
+        description: r.description ?? null,
+      })),
+      attachmentNames: inboundAttachments.map((a) => a.name),
+    });
+
+    const delivery = isExternalAgentId(chosenAgentId) ? "pull" : "zo";
+    let sessionId = `pull:${mirroredPostId}:${chosenAgentId}`;
+    if (delivery === "zo") {
+      if (!agents) throw actionRefused("Cloud Zo agent runner is not available on this server.");
+      const sent = await agents.send(chosenAgentId, prompt, null);
+      sessionId = sent.sessionId;
+    }
+
+    const turnId = `trn_${crypto.randomUUID()}`;
+    await db.run([
+      {
+        sql: `insert into agent_turn (
+                id, post_id, root_id, agent_id, asked_by, session_id, status, delivery, prompt_text,
+                channel_id, channel_chat_id, guest_mode, bound_space_id, fallback_agent_id, used_fallback,
+                reply_to_external_id, sender_contact_id, inbound_attachments
+              ) values ($1, $2, $3, $4, $5, $6, 'running', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)`,
+        params: [
+          turnId,
+          mirroredPostId,
+          mirroredPostId,
+          chosenAgentId,
+          authorId,
+          sessionId,
+          delivery,
+          prompt,
+          channel.id,
+          chat.id,
+          chat.has_guests,
+          chat.has_guests ? chat.space_id : null,
+          usedFallback ? null : channel.fallback_agent_id,
+          usedFallback,
+          payload.replyToExternalId ?? payload.externalMessageId ?? null,
+          senderContact?.id ?? null,
+          JSON.stringify(inboundAttachments),
+        ],
+      },
+    ]);
+    turnsPending = true;
+    return {
+      ok: true,
+      triggered: true,
+      chatId: chat.id,
+      spaceId: chat.space_id,
+      turnId,
+      guestMode: chat.has_guests,
+    };
+  }
+
+  /** Handles incoming Slack Events API webhooks directly on Zo Feed server (zero Mac daemon needed). */
+  async function handleSlackEvent(
+    channelId: string,
+    rawBody: string,
+    headers: { timestamp: string | null; signature: string | null },
+  ): Promise<{ status: number; body: unknown }> {
+    const [channel] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'id', id, 'kind', kind, 'name', name, 'trigger_tag', trigger_tag,
+                'agent_id', agent_id, 'fallback_agent_id', fallback_agent_id,
+                'dm_without_tag', dm_without_tag, 'paused', paused, 'host_name', host_name,
+                'config', config, 'created_by', created_by, 'created_at', created_at,
+                'updated_at', updated_at, 'last_seen_at', last_seen_at
+              )::text as data from channel where id = $1 and kind = 'slack'`,
+        params: [channelId],
+      },
+    ])) as [ChannelRow | null];
+    if (!channel) return { status: 404, body: { ok: false, message: "Slack channel not found." } };
+
+    const signingSecret = typeof channel.config?.signingSecret === "string" ? channel.config.signingSecret : "";
+    if (signingSecret) {
+      const valid = await verifySlackSignature(signingSecret, headers.timestamp, headers.signature, rawBody);
+      if (!valid) return { status: 401, body: { ok: false, message: "Invalid Slack signature." } };
+    }
+
+    const parsed = JSON.parse(rawBody) as {
+      type?: string;
+      challenge?: string;
+      authorizations?: Array<{ user_id?: string }>;
+      event?: {
+        type?: string;
+        subtype?: string;
+        bot_id?: string;
+        user?: string;
+        channel?: string;
+        channel_type?: string;
+        text?: string;
+        ts?: string;
+        thread_ts?: string;
+      };
+    };
+
+    if (parsed.type === "url_verification") {
+      await deps.db.run([{ sql: `update channel set last_seen_at = now() where id = $1`, params: [channelId] }]);
+      return { status: 200, body: { challenge: parsed.challenge ?? "" } };
+    }
+
+    const ev = parsed.event;
+    if (!ev || ev.bot_id || ev.subtype || !ev.user || !ev.channel || !ev.text) {
+      return { status: 200, body: { ok: true } };
+    }
+    if (ev.type !== "message" && ev.type !== "app_mention") {
+      return { status: 200, body: { ok: true } };
+    }
+
+    await deps.db.run([{ sql: `update channel set last_seen_at = now() where id = $1`, params: [channelId] }]);
+    const botToken = typeof channel.config?.botToken === "string" ? channel.config.botToken.trim() : "";
+    const sender = botToken ? await fetchSlackUserContact(botToken, ev.user) : { handle: ev.user, displayName: ev.user };
+    const botUserId = parsed.authorizations?.[0]?.user_id ?? null;
+
+    await ingestChannelMessage(channelId, {
+      externalChatId: ev.channel,
+      chatTitle: ev.channel_type === "im" ? sender.displayName ?? ev.user : `Slack #${ev.channel}`,
+      isGroup: ev.channel_type !== "im",
+      externalMessageId: ev.ts,
+      replyToExternalId: ev.thread_ts ?? ev.ts,
+      text: ev.text,
+      sender,
+      slackBotUserId: botUserId,
+    });
+    return { status: 200, body: { ok: true } };
+  }
+
+  /** Proactive notification delivery (e.g. NFL Pick'em alerts -> bound iMessage/WhatsApp/Slack chat). */
+  async function notifyChannelChat(ctx: Context, raw: Record<string, unknown>) {
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const text = typeof payload.text === "string" ? payload.text.trim().slice(0, 8000) : "";
+    if (!text) throw actionRefused("Provide notification text.");
+    const chatId = typeof payload.chatId === "string" && payload.chatId.trim() ? payload.chatId.trim() : null;
+    const spaceId = typeof payload.spaceId === "string" && payload.spaceId.trim() ? payload.spaceId.trim() : null;
+    const spaceHandle =
+      typeof payload.spaceHandle === "string" && payload.spaceHandle.trim()
+        ? payload.spaceHandle.trim().replace(/^@/u, "").toLowerCase()
+        : null;
+    const postToSpace = payload.postToSpace !== false;
+    const attachments = Array.isArray(payload.attachments) ? (payload.attachments as ChannelAttachment[]).slice(0, 6) : [];
+
+    const [target] = (await db.run([
+      {
+        sql: `select json_build_object(
+                'chat_id', cc.id,
+                'channel_id', cc.channel_id,
+                'space_id', cc.space_id,
+                'notify_enabled', cc.notify_enabled,
+                'external_chat_id', cc.external_chat_id,
+                'channel_kind', ch.kind,
+                'config', ch.config
+              )::text as data
+              from channel_chat cc
+              join channel ch on ch.id = cc.channel_id
+              join space sp on sp.id = cc.space_id
+              where ($1::text is not null and cc.id = $1)
+                 or ($2::text is not null and cc.space_id = $2)
+                 or ($3::text is not null and lower(sp.handle) = $3)
+              limit 1`,
+        params: [chatId, spaceId, spaceHandle],
+      },
+    ])) as [
+      {
+        chat_id: string;
+        channel_id: string;
+        space_id: string;
+        notify_enabled: boolean;
+        external_chat_id: string;
+        channel_kind: ChannelKind;
+        config: Record<string, unknown>;
+      } | null,
+    ];
+    if (!target) throw actionNotFound("No channel chat is bound to that Space.");
+    if (!target.notify_enabled) throw actionRefused("Notifications are turned off for this channel chat.");
+    if (!ctx.roles.has(target.space_id) && !ctx.isOwner) throw actionRefused("You cannot notify this Space.");
+
+    if (postToSpace) {
+      const pid = postId();
+      await db.run([
+        {
+          sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
+                values ($1, $2, $3, $4, null, $1, $5, array['notification']::text[], $6::jsonb, '[]'::jsonb)`,
+          params: [
+            pid,
+            target.space_id,
+            ctx.caller.id,
+            ctx.caller.kind,
+            text,
+            JSON.stringify({ kind: "notification", label: "Notification" }),
+          ],
+        },
+      ]);
+    }
+
+    const outboxId = `cob_${crypto.randomUUID()}`;
+    if (target.channel_kind === "slack" && typeof target.config?.botToken === "string" && target.config.botToken.trim()) {
+      const sent = await sendSlackReply(target.config.botToken.trim(), target.external_chat_id, text, null, attachments);
+      await db.run([
+        {
+          sql: `insert into channel_outbox (id, channel_id, chat_id, turn_id, text, attachments, status, error, sent_at)
+                values ($1, $2, $3, null, $4, $5::jsonb, $6, $7, case when $6 = 'sent' then now() else null end)`,
+          params: [outboxId, target.channel_id, target.chat_id, text, JSON.stringify(attachments), sent.ok ? "sent" : "failed", sent.error ?? null],
+        },
+      ]);
+      return { ok: sent.ok, outboxId, status: sent.ok ? "sent" : "failed", error: sent.error };
+    }
+
+    await db.run([
+      {
+        sql: `insert into channel_outbox (id, channel_id, chat_id, turn_id, text, attachments, status)
+              values ($1, $2, $3, null, $4, $5::jsonb, 'pending')`,
+        params: [outboxId, target.channel_id, target.chat_id, text, JSON.stringify(attachments)],
+      },
+    ]);
+    return { ok: true, outboxId, status: "pending" };
+  }
+
+  /** Publishes a static mini-website inside a Space (safe even in guest-contained turns). */
+  async function publishSpaceSite(ctx: Context, raw: Record<string, unknown>) {
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const spaceId =
+      ctx.caller.boundSpaceId ??
+      (typeof payload.spaceId === "string" && payload.spaceId.trim() ? payload.spaceId.trim() : ctx.defaultSpaceId);
+    if (!spaceId || ctx.roles.get(spaceId) !== "editor") {
+      throw actionRefused("You need editor access to publish a website in this Space.");
+    }
+    const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 120) : "Mini App";
+    const html = typeof payload.html === "string" ? payload.html.slice(0, 500_000) : "";
+    if (!html.trim()) throw actionRefused("Provide HTML content for the website.");
+    const rawSlug =
+      typeof payload.slug === "string" && payload.slug.trim()
+        ? payload.slug.trim().toLowerCase().replace(/[^a-z0-9-]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 48)
+        : `${slug(title, "site").replace(/_/gu, "-")}-${crypto.randomUUID().slice(0, 6)}`;
+    const siteSlug = rawSlug || `site-${crypto.randomUUID().slice(0, 8)}`;
+
+    await db.run([
+      {
+        sql: `insert into space_site (slug, space_id, title, html, created_by)
+              values ($1, $2, $3, $4, $5)
+              on conflict (slug) do update set
+                title = excluded.title,
+                html = excluded.html,
+                updated_at = now()
+              where space_site.space_id = excluded.space_id`,
+        params: [siteSlug, spaceId, title, html, ctx.caller.id],
+      },
+    ]);
+    const origin = config.publicOrigin ?? "";
+    const url = origin ? `${origin}/sites/${siteSlug}` : `/sites/${siteSlug}`;
+    const pid = postId();
+    const ref: StoredRef = {
+      kind: "resource",
+      id: `site_${siteSlug}`,
+      resourceType: "website",
+      label: title,
+      href: url,
+      description: `Published in Space`,
+    };
+    await db.run([
+      {
+        sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
+              values ($1, $2, $3, $4, null, $1, $5, array['website']::text[], $6::jsonb, $7::jsonb)`,
+        params: [
+          pid,
+          spaceId,
+          ctx.caller.id,
+          ctx.caller.kind,
+          `Published **${title}**`,
+          JSON.stringify({ kind: ctx.caller.kind, label: "Website" }),
+          JSON.stringify([ref]),
+        ],
+      },
+    ]);
+    forgetSpaces();
+    return { ok: true, slug: siteSlug, title, url, postId: pid };
+  }
+
+  async function readSpaceSite(siteSlug: string): Promise<{ title: string; html: string } | null> {
+    const [row] = (await deps.db.run([
+      {
+        sql: `select json_build_object('title', title, 'html', html)::text as data from space_site where slug = $1`,
+        params: [siteSlug],
+      },
+    ])) as [{ title: string; html: string } | null];
+    return row ?? null;
+  }
+
+  /** Returns the Space ID if this external agent currently holds a claimed guest-contained turn. */
+  async function activeGuestBoundSpace(agentId: string): Promise<string | null> {
+    const [row] = (await deps.db.run([
+      {
+        sql: `select bound_space_id::text as data
+              from agent_turn
+              where agent_id = $1 and status = 'running' and guest_mode = true and bound_space_id is not null
+              order by claimed_at desc nulls last, created_at desc
+              limit 1`,
+        params: [agentId],
+      },
+    ])) as [string | null];
+    return row ?? null;
   }
 
   /** The workspace's change count: it moves whenever anything in the feed changes, whoever changed it. */
@@ -3318,7 +5368,20 @@ export function createServer(deps: {
     return mark;
   }
 
-  return { handle, changeMark };
+  return {
+    handle,
+    changeMark,
+    authenticateExternalAgent,
+    pollExternalAgent,
+    completeExternalAgentTurn,
+    authenticateChannel,
+    pollChannel,
+    ackChannelOutbox,
+    ingestChannelMessage,
+    handleSlackEvent,
+    readSpaceSite,
+    activeGuestBoundSpace,
+  };
 }
 
 export type Server = ReturnType<typeof createServer>;

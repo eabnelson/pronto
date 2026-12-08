@@ -58,6 +58,8 @@ SIGN_SET=0
 NO_SIGN=0
 PROVISIONING_PROFILE=""
 ENTITLEMENTS=""
+SIGN_KEYCHAIN=""
+NO_SHARE_EXTENSION=0
 MAKE_IPA=0
 IPA_OUT=""
 OUT_DIR=""
@@ -184,6 +186,14 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -gt 0 ] || die "--entitlements requires a value"
       ENTITLEMENTS="$1"
       ;;
+    --keychain)
+      shift
+      [ "$#" -gt 0 ] || die "--keychain requires a value"
+      SIGN_KEYCHAIN="$1"
+      ;;
+    --no-share-extension)
+      NO_SHARE_EXTENSION=1
+      ;;
     --ipa)
       MAKE_IPA=1
       ;;
@@ -249,6 +259,10 @@ fi
 if [ -z "$BUNDLE_ID" ]; then
   SANITIZED_PKG="$(printf '%s' "$PKG" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9.-')"
   BUNDLE_ID="dev.rune.${SANITIZED_PKG:-app}"
+fi
+
+if [ -z "$ICON_PATH" ] && [ -n "$CRATE_DIR" ] && [ -d "$CRATE_DIR/Assets.xcassets" ]; then
+  ICON_PATH="$CRATE_DIR/Assets.xcassets"
 fi
 
 if [ -z "$APP_VERSION" ]; then
@@ -322,6 +336,7 @@ chmod +x "$APP_DIR/$EXEC_NAME"
 printf 'APPL????' >"$APP_DIR/PkgInfo"
 
 ICON_PLIST_FRAGMENT=""
+ACTOOL_PLIST=""
 if [ -n "$ICON_PATH" ]; then
   if [ -d "$ICON_PATH" ] && [[ "$ICON_PATH" == *.xcassets ]]; then
     command -v xcrun >/dev/null 2>&1 || die "xcrun not found (required for .xcassets icon compilation)"
@@ -393,6 +408,47 @@ else
         <string>metal</string>'
   fi
 
+  SDK_PLIST_FRAGMENT=""
+  if [ "$IS_SIM" -eq 0 ] && command -v xcrun >/dev/null 2>&1; then
+    SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
+    SDK_BUILD="$(xcrun --sdk iphoneos --show-sdk-build-version 2>/dev/null || true)"
+    XCODE_VER_RAW="$(xcodebuild -version 2>/dev/null | awk 'NR==1 { print $2 }' || true)"
+    XCODE_BUILD="$(xcodebuild -version 2>/dev/null | awk 'NR==2 { print $3 }' || true)"
+    MAC_BUILD="$(sw_vers -buildVersion 2>/dev/null || true)"
+    XCODE_MAJ="$(printf '%s' "$XCODE_VER_RAW" | cut -d. -f1)"
+    XCODE_MIN="$(printf '%s' "$XCODE_VER_RAW" | cut -d. -f2)"
+    [ -n "$XCODE_MIN" ] || XCODE_MIN="0"
+    DT_XCODE="$(printf '%02d%d0' "${XCODE_MAJ:-0}" "${XCODE_MIN:-0}" 2>/dev/null || printf '1600')"
+    SDK_PLIST_FRAGMENT="    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>NSCameraUsageDescription</key>
+    <string>Take a photo or video to attach to a Post.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Choose photos or videos to attach to a Post.</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>iPhoneOS</string>
+    </array>
+    <key>DTCompiler</key>
+    <string>com.apple.compilers.llvm.clang.1_0</string>
+    <key>DTPlatformName</key>
+    <string>iphoneos</string>
+    <key>DTPlatformVersion</key>
+    <string>${SDK_VER}</string>
+    <key>DTPlatformBuild</key>
+    <string>${SDK_BUILD}</string>
+    <key>DTSDKName</key>
+    <string>iphoneos${SDK_VER}</string>
+    <key>DTSDKBuild</key>
+    <string>${SDK_BUILD}</string>
+    <key>DTXcode</key>
+    <string>${DT_XCODE}</string>
+    <key>DTXcodeBuild</key>
+    <string>${XCODE_BUILD}</string>
+    <key>BuildMachineOSBuild</key>
+    <string>${MAC_BUILD}</string>"
+  fi
+
   cat >"$APP_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -429,6 +485,23 @@ else
     </array>
     <key>UILaunchScreen</key>
     <dict/>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key>
+        <false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key>
+                    <string>Default Configuration</string>
+                    <key>UISceneDelegateClassName</key>
+                    <string>ProntoSceneDelegate</string>
+                </dict>
+            </array>
+        </dict>
+    </dict>
     <key>UIRequiredDeviceCapabilities</key>
     <array>
 ${REQ_CAPS}
@@ -446,7 +519,22 @@ ${REQ_CAPS}
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>${ESC_BUNDLE_ID}</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>pronto</string>
+                <string>zofeed</string>
+            </array>
+        </dict>
+    </array>
 ${ICON_PLIST_FRAGMENT}
+${SDK_PLIST_FRAGMENT}
 </dict>
 </plist>
 EOF
@@ -474,6 +562,10 @@ else
 EOF
 fi
 
+if [ -n "$ACTOOL_PLIST" ] && [ -s "$ACTOOL_PLIST" ] && [ -x /usr/libexec/PlistBuddy ]; then
+  /usr/libexec/PlistBuddy -c "Merge $ACTOOL_PLIST" "$APP_DIR/Info.plist" >/dev/null
+fi
+
 if command -v plutil >/dev/null 2>&1; then
   plutil -lint "$APP_DIR/Info.plist" >/dev/null
   plutil -lint "$APP_DIR/PrivacyInfo.xcprivacy" >/dev/null
@@ -484,18 +576,142 @@ if [ -n "$PROVISIONING_PROFILE" ]; then
   cp "$PROVISIONING_PROFILE" "$APP_DIR/embedded.mobileprovision"
 fi
 
+SHARE_EXT_APPEX=""
+if [ "$NO_SHARE_EXTENSION" -eq 0 ] && [ -n "$CRATE_DIR" ] && [ -f "$CRATE_DIR/ShareExtension/ShareViewController.swift" ]; then
+  SHARE_EXT_APPEX="$APP_DIR/PlugIns/ZoFeedShare.appex"
+  mkdir -p "$SHARE_EXT_APPEX"
+  if [ "$IS_SIM" -eq 1 ]; then
+    SHARE_SDK_NAME="iphonesimulator"
+    SHARE_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+    if [ "$RUST_TARGET" = "x86_64-apple-ios-sim" ]; then
+      SHARE_TRIPLE="x86_64-apple-ios${DEPLOYMENT_TARGET}-simulator"
+    else
+      SHARE_TRIPLE="arm64-apple-ios${DEPLOYMENT_TARGET}-simulator"
+    fi
+  else
+    SHARE_SDK_NAME="iphoneos"
+    SHARE_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+    SHARE_TRIPLE="arm64-apple-ios${DEPLOYMENT_TARGET}"
+  fi
+  echo "Building Share Extension ($SHARE_TRIPLE)..."
+  xcrun --sdk "$SHARE_SDK_NAME" swiftc \
+    -sdk "$SHARE_SDK" \
+    -target "$SHARE_TRIPLE" \
+    -application-extension \
+    -parse-as-library \
+    -module-name ZoFeedShare \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -framework Foundation \
+    -framework UIKit \
+    -framework UniformTypeIdentifiers \
+    "$CRATE_DIR/ShareExtension/ShareViewController.swift" \
+    -o "$SHARE_EXT_APPEX/ZoFeedShare"
+  chmod +x "$SHARE_EXT_APPEX/ZoFeedShare"
+
+  ESC_SHARE_BUNDLE_ID="$(xml_escape "${BUNDLE_ID}.share")"
+  ESC_SHARE_DISPLAY="$(xml_escape "$DISPLAY_NAME")"
+  ESC_SHARE_VERSION="$(xml_escape "$APP_VERSION")"
+  ESC_SHARE_BUILD="$(xml_escape "$BUILD_NUMBER")"
+  ESC_SHARE_MIN_OS="$(xml_escape "$DEPLOYMENT_TARGET")"
+
+  cat >"$SHARE_EXT_APPEX/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>${ESC_SHARE_DISPLAY}</string>
+    <key>CFBundleExecutable</key>
+    <string>ZoFeedShare</string>
+    <key>CFBundleIdentifier</key>
+    <string>${ESC_SHARE_BUNDLE_ID}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>ZoFeedShare</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${ESC_SHARE_VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${ESC_SHARE_BUILD}</string>
+    <key>MinimumOSVersion</key>
+    <string>${ESC_SHARE_MIN_OS}</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionAttributes</key>
+        <dict>
+            <key>NSExtensionActivationRule</key>
+            <dict>
+                <key>NSExtensionActivationSupportsFileWithMaxCount</key>
+                <integer>10</integer>
+                <key>NSExtensionActivationSupportsImageWithMaxCount</key>
+                <integer>10</integer>
+                <key>NSExtensionActivationSupportsMovieWithMaxCount</key>
+                <integer>5</integer>
+                <key>NSExtensionActivationSupportsText</key>
+                <true/>
+                <key>NSExtensionActivationSupportsWebPageWithMaxCount</key>
+                <integer>1</integer>
+                <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
+                <integer>1</integer>
+            </dict>
+        </dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.share-services</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>ShareViewController</string>
+    </dict>
+</dict>
+</plist>
+EOF
+  if [ -n "$ACTOOL_PLIST" ] && [ -s "$ACTOOL_PLIST" ] && [ -x /usr/libexec/PlistBuddy ]; then
+  /usr/libexec/PlistBuddy -c "Merge $ACTOOL_PLIST" "$APP_DIR/Info.plist" >/dev/null
+fi
+
+if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$SHARE_EXT_APPEX/Info.plist" >/dev/null
+  fi
+fi
+
 if [ "$NO_SIGN" -eq 0 ]; then
   if [ "$SIGN_SET" -eq 0 ] && [ "$IS_SIM" -eq 1 ]; then
     SIGN_IDENTITY="-"
   fi
   if [ -n "$SIGN_IDENTITY" ]; then
     SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+    if [ -n "$SIGN_KEYCHAIN" ]; then
+      SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+    fi
     if [ "$SIGN_IDENTITY" = "-" ]; then
       SIGN_ARGS+=(--timestamp=none)
     fi
     if [ -n "$ENTITLEMENTS" ]; then
       [ -f "$ENTITLEMENTS" ] || die "entitlements plist not found: $ENTITLEMENTS"
       SIGN_ARGS+=(--entitlements "$ENTITLEMENTS")
+    elif [ -n "$SHARE_EXT_APPEX" ] && [ "$IS_SIM" -eq 1 ]; then
+      AUTO_ENTITLEMENTS="$(mktemp "${TMPDIR:-/tmp}/rune-ios-entitlements.XXXXXX.plist")"
+      CLEANUP_PATHS+=("$AUTO_ENTITLEMENTS")
+      ESC_GROUP_ID="$(xml_escape "group.${BUNDLE_ID}")"
+      cat >"$AUTO_ENTITLEMENTS" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>${ESC_GROUP_ID}</string>
+    </array>
+</dict>
+</plist>
+EOF
+      SIGN_ARGS+=(--entitlements "$AUTO_ENTITLEMENTS")
+    fi
+    if [ -n "$SHARE_EXT_APPEX" ]; then
+      echo "Signing $SHARE_EXT_APPEX (identity: $SIGN_IDENTITY)..."
+      codesign "${SIGN_ARGS[@]}" "$SHARE_EXT_APPEX"
     fi
     echo "Signing $APP_DIR (identity: $SIGN_IDENTITY)..."
     codesign "${SIGN_ARGS[@]}" "$APP_DIR"

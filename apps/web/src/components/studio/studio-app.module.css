@@ -103,7 +103,13 @@
   overflow-y: auto;
   scrollbar-width: thin;
   z-index: 10;
-  background: var(--canvas);
+  background: linear-gradient(
+    to right,
+    var(--canvas) 0%,
+    color-mix(in srgb, var(--canvas) 94%, transparent) 68%,
+    color-mix(in srgb, var(--canvas) 55%, transparent) 86%,
+    transparent 100%
+  );
 }
 .brand {
   font-size: 20px;
@@ -4857,8 +4863,14 @@ button.deviceAgentLink:focus-visible strong {
 }
 /* A workspace tag in a Post's text: its name, quieter than a person's tag. */
 .postTag {
+  margin-inline: 2px;
   color: var(--link);
+  background: color-mix(in srgb, var(--link) 12%, transparent);
+  border-radius: 5px;
+  padding: 1px 5px;
   font-weight: 500;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .mention {
   margin-inline: 3px;
@@ -5543,7 +5555,11 @@ button.deviceAgentLink:focus-visible strong {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 16px;
-  background: var(--canvas);
+  background: var(--surface, var(--canvas));
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 8px 24px rgba(0, 0, 0, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
   overflow: hidden;
   align-self: start;
 }
@@ -5552,17 +5568,22 @@ button.deviceAgentLink:focus-visible strong {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 16px 16px 10px;
+}
+.nativeTitle {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
 }
 .nativeControls {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 20px 16px 0;
+  padding: 16px 16px 0;
 }
 .nativeHeader + .nativeControls {
   padding-top: 0;
-  padding-bottom: 16px;
+  padding-bottom: 14px;
 }
 .nativeControls > p {
   margin: 0;
@@ -5571,46 +5592,53 @@ button.deviceAgentLink:focus-visible strong {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   overflow: auto;
   scrollbar-width: none;
   max-height: calc(100cqw * 1.3333);
 }
-.nativeWidget[data-native-shape="landscape"] .nativeOptions {
+.nativeChecklistScroll {
+  max-height: 288px;
+  overflow-y: auto;
+}
+.nativeWidget[data-native-shape="landscape"] .nativeOptions:not(.nativeChecklistScroll) {
   max-height: calc(100cqw * 0.75);
 }
-.nativeWidget[data-native-shape="square"] .nativeOptions {
+.nativeWidget[data-native-shape="square"] .nativeOptions:not(.nativeChecklistScroll) {
   max-height: 100cqw;
 }
-.nativeWidget[data-native-shape="tall"] .nativeOptions {
+.nativeWidget[data-native-shape="tall"] .nativeOptions:not(.nativeChecklistScroll) {
   max-height: calc(100cqw * 1.7778);
 }
 .nativeOptions::-webkit-scrollbar {
   display: none;
 }
-.nativeMeasure {
-  position: absolute;
-  visibility: hidden;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  white-space: nowrap;
-  font: inherit;
-}
 .nativeChoice {
+  position: relative;
   display: flex;
   width: 100%;
   flex: none;
   align-items: center;
+  gap: 10px;
   text-align: left;
-  padding: 0;
-  min-height: var(--widget-control-height);
+  min-height: var(--widget-control-height, 48px);
+  padding: 8px 14px;
   border: 0;
-  background: transparent;
-  color: inherit;
+  border-radius: var(--widget-control-radius, 10px);
+  background: var(--raised);
+  color: var(--text);
   font: inherit;
+  overflow: hidden;
   cursor: pointer;
+  transition:
+    transform 0.12s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.14s;
+}
+.nativeChoice:not(:disabled):active {
+  transform: scale(0.99);
+}
+.nativeChoice:not(:disabled):not(.nativeSelected):not([data-done]):hover {
+  background: color-mix(in srgb, var(--text) 6%, var(--raised));
 }
 .nativeChoice:disabled {
   cursor: default;
@@ -5620,33 +5648,51 @@ button.deviceAgentLink:focus-visible strong {
   outline-offset: 2px;
   border-radius: 10px;
 }
-.nativePill {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: var(--widget-control-height);
-  max-width: 100%;
-  padding: 10px 12px;
-  border-radius: var(--widget-control-radius);
-  background: var(--raised);
-  transition:
-    width 0.18s ease-out,
-    background-color 0.12s;
-}
-.nativeSelected {
-  background: var(--widget-control-selection);
+.nativeChoice.nativeSelected {
+  background: color-mix(in srgb, var(--link) 11%, var(--surface, var(--canvas)));
   color: var(--link);
+}
+.nativeChoice.nativeSelected:not([data-done]):not(:disabled):hover {
+  background: color-mix(in srgb, var(--link) 14%, var(--surface, var(--canvas)));
+}
+.nativeChoice[data-done],
+.nativeChoice[data-done]:not(:disabled):hover {
+  background: color-mix(in srgb, var(--link) 10%, var(--surface, var(--canvas)));
+  color: var(--muted);
 }
 .nativeChoice[data-done] .nativeChoiceLabel {
   text-decoration: line-through;
+  color: var(--muted);
+}
+.nativeBar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  pointer-events: none;
+  transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nativeChoice.nativeSelected .nativeBar {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--link) 24%, transparent),
+    color-mix(in srgb, var(--link) 14%, transparent)
+  );
 }
 .nativeChoiceLabel {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.nativeChoice.nativeSelected:not([data-done]) .nativeChoiceLabel {
+  font-weight: 550;
+}
 .nativeAvatars {
-  display: flex;
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -5657,18 +5703,32 @@ button.deviceAgentLink:focus-visible strong {
   display: grid;
   place-items: center;
   flex: none;
-  width: 24px;
-  height: 24px;
-  margin-left: -6px;
-  border: 2px solid var(--canvas);
+  width: 30px;
+  height: 30px;
+  margin-left: -7px;
+  border: 2px solid var(--surface, var(--canvas));
   border-radius: 50%;
   background: var(--raised);
-  font-size: 8px;
-  line-height: 16px;
-  font-weight: 500;
+  font-size: 11.5px;
+  line-height: 1;
+  font-weight: 700;
+  overflow: hidden;
+}
+.nativeAvatarOverflow {
+  color: var(--text);
 }
 .nativeAvatar:first-child {
   margin-left: 0;
+}
+.nativePct {
+  position: relative;
+  z-index: 1;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  min-width: 32px;
+  text-align: right;
+  flex-shrink: 0;
 }
 .nativeFooter {
   display: flex;
@@ -5708,19 +5768,38 @@ button.deviceAgentLink:focus-visible strong {
 }
 .nativeEventDate {
   flex: none;
-  min-width: 48px;
-  padding: 5px 6px 7px;
-  display: grid;
-  justify-items: center;
-  border-radius: 10px;
+  width: 46px;
+  height: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  border-radius: 11px;
+  border: 1px solid var(--line);
   background: var(--raised);
+  overflow: hidden;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
 }
 .nativeEventDate small {
-  font-size: 11px;
+  width: 100%;
+  text-align: center;
+  padding: 3px 0 2px;
+  background: #ff3b30;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1.1;
 }
 .nativeEventDate strong {
-  font-size: 21px;
-  line-height: 1.1;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1;
 }
 .nativeEventAttendance {
   border-top: 1px solid var(--line);
@@ -5750,22 +5829,36 @@ button.deviceAgentLink:focus-visible strong {
 .nativeEventResponses {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--raised);
 }
 .nativeEventResponses button {
-  min-height: var(--widget-control-height);
-  padding: 8px 4px;
+  min-height: 36px;
+  padding: 6px 8px;
   border: 0;
-  border-radius: var(--widget-control-radius);
-  background: var(--raised);
-  color: inherit;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
   font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
   cursor: pointer;
+  transition:
+    background-color 0.14s,
+    color 0.14s,
+    box-shadow 0.14s;
+}
+.nativeEventResponses button:not(:disabled):not([aria-pressed="true"]):hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
 }
 .nativeEventResponses button[aria-pressed="true"] {
-  background: var(--widget-control-selection);
-  color: var(--link);
+  background: var(--surface, var(--canvas));
+  color: var(--text);
   font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16);
 }
 .nativeEventResponses button:disabled {
   cursor: default;

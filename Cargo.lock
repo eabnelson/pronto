@@ -1016,9 +1016,11 @@ dependencies = [
  "feed-client",
  "feed-model",
  "js-sys",
+ "qrcode",
  "rune",
  "rune-kit",
  "serde_json",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -2166,6 +2168,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -2696,6 +2699,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"
@@ -5202,7 +5211,10 @@ dependencies = [
 name = "zo-feed-ios"
 version = "0.1.0"
 dependencies = [
+ "block2 0.6.2",
  "feed-ui",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "rune",
 ]
 

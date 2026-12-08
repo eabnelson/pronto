@@ -10,31 +10,45 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use feed_model::{FeedState, SAMPLE_FEED, SAMPLE_NOW_MS};
+use feed_model::{
+    AccessPerson, AccessRelationship, Actor, ActorAccess, ActorKind, ActorSpacePlace, Artifact,
+    FeedState, LikesPage, Post, PostCan, SAMPLE_FEED, SAMPLE_NOW_MS, SearchHit, SpaceAccessGraph,
+    ThreadData, Topic, Widget, WidgetDefinition, WorkspaceTag,
+};
 use rune::{App, AppSpec, Cx, El, Image, ImageCache, TextEdit, Tx};
+use serde_json::json;
 
 mod avatar;
+mod composer;
 pub mod glyphs;
 pub mod link;
+mod mac_channels;
+mod modals;
 mod photos;
 mod post;
+mod qr;
 mod screens;
+pub mod share;
 mod shell;
 pub mod theme;
 mod widget;
 
 pub use link::Link;
+pub use modals::Modal;
 pub use theme::Theme;
+
+use composer::{ComposerMode, ComposerState, InlineReplyState};
+use modals::TopicEditorState;
 
 /// Where the reader is.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum Route {
-    /// The Latest feed: everything in the workspace.
+    /// The Latest feed (or an active Topic).
     #[default]
     Feed,
-    /// A Space, a person or an agent, with what they hold or posted.
+    /// A Space, a person, an agent or an app, with what they hold or posted.
     Profile(String),
     /// A Post with its replies.
     Thread(String),
@@ -42,6 +56,25 @@ pub enum Route {
     Spaces,
     Contacts,
     Search,
+    /// A connected messaging channel (iMessage, WhatsApp, or Slack) and its mapped Space chats.
+    Channel(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ProfileTab {
+    #[default]
+    Posts,
+    Replies,
+    Media,
+    Files,
+    Websites,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ActivityFilter {
+    #[default]
+    All,
+    Unread,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -52,6 +85,45 @@ pub enum Appearance {
     Dark,
 }
 
+/// A feed opened side-by-side in the web and desktop multi-column deck.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeedColumn {
+    /// The workspace-wide Latest feed.
+    Latest,
+    /// A named Topic feed.
+    Topic(String),
+    /// A Space, Agent, Person, or App feed (by actor id).
+    Profile(String),
+    /// The Activity feed.
+    Activity,
+}
+
+impl FeedColumn {
+    pub fn same_feed(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Latest, Self::Latest) | (Self::Activity, Self::Activity) => true,
+            (Self::Topic(a), Self::Topic(b)) => a.eq_ignore_ascii_case(b),
+            (Self::Profile(a), Self::Profile(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// An extra feed column pinned beside the primary column on wide screens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeckColumn {
+    pub id: u64,
+    pub kind: FeedColumn,
+}
+
+/// Cached Open Graph preview status for a link inside a Post.
+#[derive(Clone, Debug)]
+pub enum LinkPreviewState {
+    Loading,
+    Ready(feed_client::LinkPreview),
+    Failed,
+}
+
 pub struct State {
     pub feed: Option<FeedState>,
     pub route: Route,
@@ -60,21 +132,82 @@ pub struct State {
     pub appearance: Appearance,
     /// "Now", for "5m"; the sample feed fixes it.
     pub now_ms: i64,
-    /// Likes and votes made here and not yet in what the server sent, so a tap shows at once.
+    /// Selected Topic name (None = Latest).
+    pub active_topic: Option<String>,
+    pub profile_tab: ProfileTab,
+    pub activity_filter: ActivityFilter,
+    /// Optimistic likes, votes, multi-picks and checklist ticks.
     pub liked: BTreeMap<String, bool>,
     pub votes: BTreeMap<String, Option<String>>,
-    /// Posts whose long text is shown in full.
+    pub widget_multi: BTreeMap<String, Vec<String>>,
+    pub widget_checks: BTreeMap<(String, String), bool>,
+    /// Expanded checklists / form responses.
+    pub widget_expanded: BTreeSet<String>,
+    /// Per-widget text inputs (checklist add, approval note, form fields).
+    pub widget_inputs: BTreeMap<String, TextEdit>,
+    /// Fallback empty edit for dynamic bindings.
+    pub empty_edit: TextEdit,
+    /// Optimistic read notifications & Space notification level overrides.
+    pub read_notifications: BTreeSet<String>,
+    pub space_notif_overrides: BTreeMap<String, String>,
+    /// Posts whose long text or agent-error details are expanded.
     pub expanded: BTreeSet<String>,
-    /// The sidebar is open over the page: the rail under the pointer, or the phone's menu.
+    /// Popovers and open drawers.
     pub sidebar_open: bool,
-    /// The settings menu under the workspace's name is open.
+    pub sidebar_drag: Option<f32>,
+    pub sidebar_hovered: bool,
     pub settings_open: bool,
+    pub workspace_menu_open: bool,
+    pub feed_menu_open: bool,
+    pub space_notif_open: bool,
+    pub add_column_menu: Option<usize>,
+    pub brand_hovered: bool,
+    pub hovered_nav: Option<String>,
+    pub post_menu: Option<String>,
+    /// Extra side-by-side feeds open on web and desktop.
+    pub extra_columns: Vec<DeckColumn>,
+    /// Active composer, inline reply, and modal overlay.
+    pub composer: Option<ComposerState>,
+    pub reply: Option<InlineReplyState>,
+    pub modal: Option<Modal>,
+    /// Share payload waiting for initial feed load (e.g. cold launch from iOS Share Sheet).
+    pub pending_share: Option<share::IncomingShare>,
+    /// Shared App Group directory on iOS for syncing Spaces context and draining offline/sample shares.
+    pub share_dir: Option<std::path::PathBuf>,
+    outbox_checked_ms: i64,
+    /// Full thread fetched via `studio.post.thread.read`.
+    pub loaded_thread: Option<ThreadData>,
+    pub thread_loading: bool,
+    pub loading_more: bool,
+    /// Likes modal state.
+    pub likes_page: Option<LikesPage>,
+    pub likes_loading: bool,
+    pub likes_error: Option<String>,
+    /// Space People & Actor Spaces access modals.
+    pub space_access: Option<SpaceAccessGraph>,
+    pub space_access_loading: bool,
+    pub space_access_error: Option<String>,
+    pub actor_access: Option<ActorAccess>,
+    pub actor_access_loading: bool,
+    pub actor_access_error: Option<String>,
+    pub access_busy: bool,
+    /// Workspace tags (for `#` autocomplete and Topic editor).
+    pub workspace_tags: Vec<WorkspaceTag>,
+    pub workspace_tags_loading: bool,
     /// Spaces opened lately, newest first, for "Recently used" and "Recent Spaces".
     pub recent: Vec<String>,
+    /// Search inputs and server search results.
     pub search: TextEdit,
-    /// Something to tell the reader once, like a like the server refused.
+    pub search_hits: Vec<SearchHit>,
+    pub search_loading: bool,
+    pub spaces_filter: TextEdit,
+    pub contacts_filter: TextEdit,
+    /// Something to tell the reader once, like a copied link or a refused action.
     pub notice: Option<String>,
+    pub notice_seq: u64,
     pub link: Link,
+    /// The handle for background timers and file reads in both live and sample modes.
+    pub handle: Option<rune::AppHandle<State>>,
     /// The link to a real workspace; none for the sample.
     pub net: Option<link::Net>,
     pub images: Option<ImageCache>,
@@ -82,6 +215,15 @@ pub struct State {
     pub photos: BTreeMap<String, Image>,
     photos_asked: BTreeSet<String>,
     photos_ready: usize,
+    /// Cached Open Graph previews for links found in Posts.
+    pub link_previews: BTreeMap<String, LinkPreviewState>,
+    pub link_preview_queue: VecDeque<String>,
+    pub link_previews_in_flight: usize,
+    /// Native macOS channel host state (Full Disk Access / Messages Automation / bundled relays).
+    pub mac_channels: mac_channels::MacChannelHost,
+    /// Input buffer for pasting a cross-device approval code on sign-in.
+    pub remote_auth_code: TextEdit,
+    sample_seq: u64,
 }
 
 impl State {
@@ -93,67 +235,860 @@ impl State {
             back: Vec::new(),
             appearance: Appearance::System,
             now_ms: SAMPLE_NOW_MS,
+            active_topic: None,
+            profile_tab: ProfileTab::Posts,
+            activity_filter: ActivityFilter::All,
             liked: BTreeMap::new(),
             votes: BTreeMap::new(),
+            widget_multi: BTreeMap::new(),
+            widget_checks: BTreeMap::new(),
+            widget_expanded: BTreeSet::new(),
+            widget_inputs: BTreeMap::new(),
+            empty_edit: TextEdit::new(""),
+            read_notifications: BTreeSet::new(),
+            space_notif_overrides: BTreeMap::new(),
             expanded: BTreeSet::new(),
             sidebar_open: false,
+            sidebar_drag: None,
+            sidebar_hovered: false,
             settings_open: false,
+            workspace_menu_open: false,
+            feed_menu_open: false,
+            space_notif_open: false,
+            add_column_menu: None,
+            brand_hovered: false,
+            hovered_nav: None,
+            post_menu: None,
+            extra_columns: Vec::new(),
+            composer: None,
+            reply: None,
+            modal: None,
+            pending_share: None,
+            share_dir: None,
+            outbox_checked_ms: 0,
+            loaded_thread: None,
+            thread_loading: false,
+            loading_more: false,
+            likes_page: None,
+            likes_loading: false,
+            likes_error: None,
+            space_access: None,
+            space_access_loading: false,
+            space_access_error: None,
+            actor_access: None,
+            actor_access_loading: false,
+            actor_access_error: None,
+            access_busy: false,
+            workspace_tags: Vec::new(),
+            workspace_tags_loading: false,
             recent: Vec::new(),
             search: TextEdit::new(""),
+            search_hits: Vec::new(),
+            search_loading: false,
+            spaces_filter: TextEdit::new(""),
+            contacts_filter: TextEdit::new(""),
             notice: None,
+            notice_seq: 0,
             link: Link::Sample,
+            handle: None,
             net: None,
             images: None,
             photos: BTreeMap::new(),
             photos_asked: BTreeSet::new(),
             photos_ready: 0,
+            link_previews: BTreeMap::new(),
+            link_preview_queue: VecDeque::new(),
+            link_previews_in_flight: 0,
+            mac_channels: mac_channels::MacChannelHost::init(),
+            remote_auth_code: TextEdit::new(""),
+            sample_seq: 1,
         }
     }
 
     /// A workspace reached through `net`; empty until the first read lands.
-    fn live(net: link::Net) -> State {
+    fn live(net: link::Net, handle: rune::AppHandle<State>) -> State {
         State {
             feed: None,
             now_ms: link::now_ms(),
             link: Link::Connecting,
+            handle: Some(handle),
             net: Some(net),
             ..State::sample()
         }
     }
 
+    pub fn next_local_id(&mut self) -> u64 {
+        self.sample_seq += 1;
+        self.sample_seq
+    }
+
+    pub fn show_notice(&mut self, msg: impl Into<String>) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        self.notice = Some(msg.into());
+        let seq = self.notice_seq;
+        link::schedule_notice_clear(self, seq);
+    }
+
+    pub fn any_popover_open(&self) -> bool {
+        self.feed_menu_open
+            || self.space_notif_open
+            || self.settings_open
+            || self.workspace_menu_open
+            || self.add_column_menu.is_some()
+            || self.post_menu.is_some()
+    }
+
+    pub fn close_popovers(&mut self) {
+        self.feed_menu_open = false;
+        self.space_notif_open = false;
+        self.settings_open = false;
+        self.workspace_menu_open = false;
+        self.add_column_menu = None;
+        self.post_menu = None;
+    }
+
+    pub fn close_modal(&mut self) {
+        self.modal = None;
+        self.composer = None;
+    }
+
     pub fn go(&mut self, route: Route) {
         self.sidebar_open = false;
-        if let Route::Profile(id) = &route
-            && self
+        self.sidebar_drag = None;
+        self.close_popovers();
+        if let Route::Profile(id) = &route {
+            self.profile_tab = ProfileTab::Posts;
+            if self
                 .feed
                 .as_ref()
                 .and_then(|f| f.actor(id))
                 .is_some_and(|a| a.is_space())
-        {
-            self.recent.retain(|r| r != id);
-            self.recent.insert(0, id.clone());
-            self.recent.truncate(8);
+            {
+                self.recent.retain(|r| r != id);
+                self.recent.insert(0, id.clone());
+                self.recent.truncate(8);
+                self.sync_share_context();
+            }
         }
         if self.route != route {
             let from = std::mem::replace(&mut self.route, route);
-            // A sidebar or tab choice starts over; a thread or a profile stacks on what led there.
             if matches!(self.route, Route::Thread(_) | Route::Profile(_)) {
                 self.back.push(from);
             } else {
                 self.back.clear();
             }
         }
+        if matches!(&self.route, Route::Channel(_)) && self.mac_channels.supported {
+            self.mac_channels.refresh_sync();
+            mac_channels::start_permissions_poller(self);
+        }
+        self.queue_link_previews();
+    }
+
+    pub fn open_thread(&mut self, post_id: &str) {
+        self.reply = Some(InlineReplyState::closed(post_id.to_owned()));
+        self.go(Route::Thread(post_id.to_owned()));
+        if self.net.is_some() {
+            link::read_thread(self, post_id);
+        }
     }
 
     pub fn go_back(&mut self) {
+        self.close_popovers();
         self.route = self.back.pop().unwrap_or_default();
     }
 
-    pub fn is_liked(&self, post: &feed_model::Post) -> bool {
+    pub fn search_for(&mut self, query: &str) {
+        self.search = TextEdit::new(query);
+        self.search_hits.clear();
+        self.go(Route::Search);
+        self.run_server_search();
+    }
+
+    pub fn run_server_search(&mut self) {
+        let q = self.search.text.trim().to_owned();
+        if q.len() >= 2 && self.net.is_some() {
+            link::search_server(self, &q);
+        }
+    }
+
+    pub fn select_topic(&mut self, topic: Option<String>) {
+        self.feed_menu_open = false;
+        if self.active_topic == topic {
+            return;
+        }
+        self.active_topic = topic;
+        if self.net.is_some() && self.extra_columns.is_empty() {
+            link::reset_digest(self);
+            link::read_feed(self);
+        }
+    }
+
+    /// Which feed the primary column is currently showing, if it maps to a deck feed.
+    pub fn primary_column(&self) -> Option<FeedColumn> {
+        match &self.route {
+            Route::Feed => Some(match &self.active_topic {
+                Some(topic) => FeedColumn::Topic(topic.clone()),
+                None => FeedColumn::Latest,
+            }),
+            Route::Profile(id) => Some(FeedColumn::Profile(id.clone())),
+            Route::Activity => Some(FeedColumn::Activity),
+            _ => None,
+        }
+    }
+
+    /// Key of the column currently showing `kind`, if it is already open in the deck.
+    pub fn open_column_key(&self, kind: &FeedColumn) -> Option<String> {
+        if self
+            .primary_column()
+            .as_ref()
+            .is_some_and(|primary| primary.same_feed(kind))
+        {
+            return Some("column".to_owned());
+        }
+        self.extra_columns
+            .iter()
+            .find(|col| col.kind.same_feed(kind))
+            .map(|col| format!("deck/extra/{}", col.id))
+    }
+
+    /// Opens `kind` right next to `after_column` (0 = primary column, 1.. = extra columns),
+    /// or returns the existing column key if that feed is already open.
+    pub fn add_feed_column(&mut self, after_column: usize, kind: FeedColumn) -> String {
+        self.add_column_menu = None;
+        if let Some(existing) = self.open_column_key(&kind) {
+            return existing;
+        }
+        let was_empty = self.extra_columns.is_empty();
+        let id = self.next_local_id();
+        let insert_at = after_column.min(self.extra_columns.len());
+        self.extra_columns
+            .insert(insert_at, DeckColumn { id, kind });
+        if was_empty && self.active_topic.is_some() && self.net.is_some() {
+            link::reset_digest(self);
+            link::read_feed(self);
+        }
+        if matches!(&self.route, Route::Channel(_)) && self.mac_channels.supported {
+            self.mac_channels.refresh_sync();
+            mac_channels::start_permissions_poller(self);
+        }
+        self.queue_link_previews();
+        format!("deck/extra/{id}")
+    }
+
+    /// Queues Open Graph preview fetches for any bare URLs in loaded Posts, prioritizing
+    /// the active view and open deck columns first.
+    pub fn queue_link_previews(&mut self) {
+        if self.net.is_none() {
+            return;
+        }
+        let mut urls: Vec<String> = Vec::new();
+        let mut collect_post = |post: &Post| {
+            let ref_hrefs: BTreeSet<&str> =
+                post.resources().filter_map(|r| r.href.as_deref()).collect();
+            for url in post::links_in_text(&post.text) {
+                if !ref_hrefs.contains(url.as_str())
+                    && !self.link_previews.contains_key(&url)
+                    && !urls.contains(&url)
+                {
+                    urls.push(url);
+                }
+            }
+        };
+
+        if let Some(thread) = &self.loaded_thread {
+            collect_post(&thread.root);
+            for r in &thread.replies {
+                collect_post(r);
+            }
+        }
+        if let Some(feed) = &self.feed {
+            // Prioritize posts in the currently viewed Space or open extra columns first.
+            if let Route::Profile(id) = &self.route {
+                for p in feed.threads(Some(id)) {
+                    collect_post(p);
+                }
+            }
+            for col in &self.extra_columns {
+                if let FeedColumn::Profile(id) = &col.kind {
+                    for p in feed.threads(Some(id)) {
+                        collect_post(p);
+                    }
+                }
+            }
+            for p in &feed.posts {
+                collect_post(p);
+            }
+        }
+        for url in urls {
+            self.link_previews
+                .insert(url.clone(), LinkPreviewState::Loading);
+            self.link_preview_queue.push_back(url);
+        }
+        link::pump_link_previews(self);
+    }
+
+    /// Closes a column in the deck (0 = primary column, 1.. = extra columns), keeping at least one.
+    pub fn close_column(&mut self, column_index: usize) {
+        self.close_popovers();
+        if self.extra_columns.is_empty() {
+            return;
+        }
+        if column_index == 0 {
+            let promoted = self.extra_columns.remove(0);
+            self.back.clear();
+            match promoted.kind {
+                FeedColumn::Latest => {
+                    self.route = Route::Feed;
+                    self.active_topic = None;
+                }
+                FeedColumn::Topic(name) => {
+                    self.route = Route::Feed;
+                    self.active_topic = Some(name);
+                }
+                FeedColumn::Profile(id) => {
+                    self.route = Route::Profile(id);
+                    self.profile_tab = ProfileTab::Posts;
+                }
+                FeedColumn::Activity => {
+                    self.route = Route::Activity;
+                }
+            }
+        } else {
+            let idx = column_index - 1;
+            if idx < self.extra_columns.len() {
+                self.extra_columns.remove(idx);
+            }
+        }
+        if self.extra_columns.is_empty()
+            && self.route == Route::Feed
+            && self.active_topic.is_some()
+            && self.net.is_some()
+        {
+            link::reset_digest(self);
+            link::read_feed(self);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Composer, replies, edit, delete, move
+    // -----------------------------------------------------------------------
+
+    pub fn open_new_composer(&mut self, space_id: Option<String>) {
+        self.close_popovers();
+        self.sidebar_open = false;
+        self.sidebar_drag = None;
+        let Some(feed) = &self.feed else { return };
+        let writable = feed.writable_spaces();
+        if writable.is_empty() {
+            self.show_notice("You don't have a Space you can post in yet.");
+            return;
+        }
+        let chosen = space_id
+            .filter(|id| writable.iter().any(|s| s.id == *id))
+            .or_else(|| match &self.route {
+                Route::Profile(id) if writable.iter().any(|s| s.id == *id) => Some(id.clone()),
+                _ => None,
+            })
+            .or_else(|| {
+                writable
+                    .iter()
+                    .find(|s| s.id == feed.home_id)
+                    .map(|s| s.id.clone())
+            })
+            .unwrap_or_else(|| writable[0].id.clone());
+        self.composer = Some(ComposerState::new_post(chosen));
+        self.modal = Some(Modal::Composer);
+        if self.workspace_tags.is_empty() && self.net.is_some() {
+            link::load_tags(self);
+        }
+    }
+
+    pub fn open_edit_composer(&mut self, post_id: &str, revision: u32, text: &str) {
+        self.close_popovers();
+        self.composer = Some(ComposerState::edit_post(post_id.to_owned(), revision, text));
+        self.modal = Some(Modal::Composer);
+    }
+
+    /// Opens the one-tap Space share composer pre-filled with content from iOS Share Sheet or
+    /// a `zofeed://share` deep link.
+    pub fn open_share_composer(&mut self, incoming: share::IncomingShare) {
+        self.close_popovers();
+        self.sidebar_open = false;
+        self.sidebar_drag = None;
+        let Some(feed) = &self.feed else {
+            self.pending_share = Some(incoming);
+            return;
+        };
+        let writable = feed.writable_spaces();
+        if writable.is_empty() {
+            self.show_notice("You don't have a Space you can post in yet.");
+            return;
+        }
+        let chosen = incoming
+            .space
+            .as_deref()
+            .and_then(|wanted| {
+                writable
+                    .iter()
+                    .find(|sp| sp.id == wanted || sp.name.eq_ignore_ascii_case(wanted))
+                    .map(|sp| sp.id.clone())
+            })
+            .or_else(|| {
+                self.recent
+                    .iter()
+                    .find(|id| writable.iter().any(|sp| sp.id == **id))
+                    .cloned()
+            })
+            .or_else(|| {
+                writable
+                    .iter()
+                    .find(|s| s.id == feed.home_id)
+                    .map(|s| s.id.clone())
+            })
+            .unwrap_or_else(|| writable[0].id.clone());
+
+        let initial_text = incoming.initial_post_text();
+        let mut comp = ComposerState::from_share(chosen.clone(), initial_text);
+        let mut uploads: Vec<(u64, String, String, Vec<u8>)> = Vec::new();
+        for file in incoming.files {
+            let local_id = self.next_local_id();
+            comp.attachments.push(composer::PendingAttachment {
+                id: local_id,
+                name: file.name.clone(),
+                size: file.bytes.len(),
+                status: composer::UploadStatus::Uploading,
+                source: Some((file.mime_type.clone(), file.bytes.clone())),
+            });
+            uploads.push((local_id, file.name, file.mime_type, file.bytes));
+        }
+        self.composer = Some(comp);
+        self.modal = Some(Modal::Composer);
+        if self.workspace_tags.is_empty() && self.net.is_some() {
+            link::load_tags(self);
+        }
+        for (local_id, name, mime, bytes) in uploads {
+            link::upload_attachment(self, local_id, chosen.clone(), name, mime, bytes);
+        }
+    }
+
+    pub fn flush_pending_share(&mut self) {
+        if self.feed.is_some()
+            && let Some(share) = self.pending_share.take()
+        {
+            self.open_share_composer(share);
+        }
+    }
+
+    pub fn switch_composer_space(&mut self, space_id: String) {
+        let mut reuploads: Vec<(u64, String, String, Vec<u8>)> = Vec::new();
+        if let Some(c) = &mut self.composer {
+            let changed =
+                !matches!(&c.mode, ComposerMode::New { space_id: cur } if *cur == space_id);
+            c.mode = ComposerMode::New {
+                space_id: space_id.clone(),
+            };
+            c.space_picker_open = false;
+            c.space_filter = rune::TextEdit::new("");
+            if changed {
+                for att in &mut c.attachments {
+                    if let Some((mime, bytes)) = &att.source {
+                        att.status = composer::UploadStatus::Uploading;
+                        reuploads.push((att.id, att.name.clone(), mime.clone(), bytes.clone()));
+                    }
+                }
+            }
+        }
+        for (local_id, name, mime, bytes) in reuploads {
+            link::upload_attachment(self, local_id, space_id.clone(), name, mime, bytes);
+        }
+    }
+
+    pub fn handle_deep_link(&mut self, raw_url: &str, tx: &mut Tx) {
+        if link::handle_auth_callback(self, raw_url) {
+            return;
+        }
+        let Some(deep) = share::parse_deep_link(raw_url) else {
+            return;
+        };
+        match deep {
+            share::DeepLink::Share(incoming) => {
+                self.open_share_composer(incoming);
+                tx.focus_when_shown("composer/input", false);
+            }
+            share::DeepLink::Post(post_id) => {
+                self.open_thread(&post_id);
+            }
+            share::DeepLink::Space(space_id) => {
+                self.go(Route::Profile(space_id));
+            }
+        }
+    }
+
+    pub fn submit_composer(&mut self) {
+        let Some(c) = &mut self.composer else { return };
+        if !c.can_submit() {
+            return;
+        }
+        let text = c.text.text.trim().to_owned();
+        let widgets = match &c.widget {
+            Some(draft) => match draft.to_definition() {
+                Ok(def) => vec![def],
+                Err(msg) => {
+                    c.error = Some(msg);
+                    return;
+                }
+            },
+            None => Vec::new(),
+        };
+        let artifact_ids = c.ready_artifact_ids();
+        if text.is_empty() && widgets.is_empty() && artifact_ids.is_empty() {
+            c.error = Some("Write something to post.".into());
+            return;
+        }
+        c.error = None;
+        let mode = c.mode.clone();
+        if self.net.is_some() {
+            c.busy = true;
+            match mode {
+                ComposerMode::New { space_id } => {
+                    link::create_post(
+                        self,
+                        text,
+                        Some(space_id),
+                        None,
+                        artifact_ids,
+                        widgets,
+                        false,
+                    );
+                }
+                ComposerMode::Edit { post_id, revision } => {
+                    link::update_post(self, &post_id, revision, &text);
+                }
+            }
+        } else {
+            // Sample mode: apply locally so the demo is genuinely interactive.
+            match mode {
+                ComposerMode::New { space_id } => {
+                    self.sample_create_post(text, &space_id, None, widgets);
+                }
+                ComposerMode::Edit { post_id, .. } => {
+                    if let Some(feed) = &mut self.feed
+                        && let Some(post) = feed.posts.iter_mut().find(|p| p.id == post_id)
+                    {
+                        post.text = text;
+                        post.edited_at = Some("2026-01-12T16:00:00.000Z".into());
+                        post.revision += 1;
+                    }
+                }
+            }
+            self.close_modal();
+        }
+    }
+
+    pub fn open_inline_reply(&mut self, parent_id: &str) {
+        match &mut self.reply {
+            Some(r) if r.parent_id == parent_id => r.open = true,
+            _ => {
+                let mut r = InlineReplyState::closed(parent_id.to_owned());
+                r.open = true;
+                self.reply = Some(r);
+            }
+        }
+        if self.workspace_tags.is_empty() && self.net.is_some() {
+            link::load_tags(self);
+        }
+    }
+
+    pub fn submit_inline_reply(&mut self) {
+        let Some(r) = &mut self.reply else { return };
+        let text = r.text.text.trim().to_owned();
+        if r.busy || text.is_empty() {
+            return;
+        }
+        let parent_id = r.parent_id.clone();
+        r.error = None;
+        if self.net.is_some() {
+            r.busy = true;
+            link::create_post(
+                self,
+                text,
+                None,
+                Some(parent_id),
+                Vec::new(),
+                Vec::new(),
+                true,
+            );
+        } else {
+            let space_id = self
+                .feed
+                .as_ref()
+                .and_then(|f| f.post(&parent_id))
+                .map(|p| p.destination.id.clone())
+                .unwrap_or_else(|| "home".into());
+            self.sample_create_post(text, &space_id, Some(parent_id), Vec::new());
+            if let Some(r) = &mut self.reply {
+                r.open = false;
+                r.text = TextEdit::new("");
+            }
+        }
+    }
+
+    pub fn delete_post(&mut self, post_id: &str) {
+        if self.net.is_some() {
+            link::delete_post(self, post_id);
+        } else if let Some(feed) = &mut self.feed {
+            feed.posts
+                .retain(|p| p.id != post_id && p.parent_id.as_deref() != Some(post_id));
+            if matches!(&self.route, Route::Thread(tid) if tid == post_id) {
+                self.go_back();
+            }
+        }
+    }
+
+    pub fn move_post(&mut self, post_id: &str, destination_id: &str) {
+        if self.net.is_some() {
+            link::move_post(self, post_id, destination_id);
+        } else if let Some(feed) = &mut self.feed
+            && let Some(dest) = feed.actor(destination_id).cloned()
+        {
+            for p in &mut feed.posts {
+                if p.id == post_id || p.root_id == post_id {
+                    p.destination = dest.clone();
+                }
+            }
+        }
+    }
+
+    pub fn sync_share_context(&self) {
+        let Some(dir) = &self.share_dir else { return };
+        let Some(feed) = &self.feed else { return };
+        let (origin, token, workspace_id) = match &self.net {
+            Some(net) => (
+                Some(net.server.origin.as_str()),
+                net.server.token.as_deref(),
+                net.workspace.as_deref(),
+            ),
+            None => (None, None, None),
+        };
+        share::write_share_context(dir, feed, origin, token, workspace_id, &self.recent);
+    }
+
+    pub fn drain_share_outbox(&mut self) -> bool {
+        let Some(dir) = self.share_dir.clone() else {
+            return false;
+        };
+        if self.feed.is_none() {
+            return false;
+        }
+        let queued = share::drain_outbox(&dir);
+        if queued.is_empty() {
+            return false;
+        }
+        let count = queued.len();
+        for item in queued {
+            let space_id = self
+                .feed
+                .as_ref()
+                .and_then(|f| f.actor(&item.space_id).map(|a| a.id.clone()))
+                .or_else(|| self.feed.as_ref().map(|f| f.home_id.clone()))
+                .unwrap_or_else(|| "home".into());
+            if self.net.is_some() {
+                if item.files.is_empty() {
+                    link::create_post(
+                        self,
+                        item.text,
+                        Some(space_id),
+                        None,
+                        Vec::new(),
+                        Vec::new(),
+                        false,
+                    );
+                } else {
+                    // Open pre-filled composer to upload & finish any offline-queued files.
+                    self.open_share_composer(share::IncomingShare {
+                        title: None,
+                        text: Some(item.text),
+                        url: None,
+                        space: Some(space_id),
+                        files: item.files,
+                    });
+                }
+            } else {
+                self.sample_create_post_with_files(item.text, &space_id, item.files);
+            }
+        }
+        if self.net.is_none() {
+            let label = if count == 1 {
+                "Shared post added.".to_owned()
+            } else {
+                format!("{count} shared posts added.")
+            };
+            self.show_notice(label);
+        }
+        true
+    }
+
+    fn poll_outbox(&mut self) -> bool {
+        if self.share_dir.is_none() || self.feed.is_none() {
+            return false;
+        }
+        let now = link::now_ms();
+        if now.saturating_sub(self.outbox_checked_ms) >= 1500 {
+            self.outbox_checked_ms = now;
+            return self.drain_share_outbox();
+        }
+        false
+    }
+
+    fn sample_create_post_with_files(
+        &mut self,
+        text: String,
+        space_id: &str,
+        files: Vec<share::SharedFile>,
+    ) {
+        self.sample_create_post(text, space_id, None, Vec::new());
+        let Some(feed) = &mut self.feed else { return };
+        let Some(post) = feed.posts.first_mut() else {
+            return;
+        };
+        for (i, file) in files.into_iter().enumerate() {
+            let is_img = file.mime_type.starts_with("image/");
+            let url = if is_img {
+                let encoded = encode_base64(&file.bytes);
+                format!("data:{};base64,{encoded}", file.mime_type)
+            } else {
+                String::new()
+            };
+            post.artifacts.push(Artifact {
+                id: format!("att_share_{}_{i}", self.sample_seq),
+                name: file.name,
+                kind: if is_img { "image" } else { "file" }.into(),
+                url,
+                mime_type: Some(file.mime_type),
+                size: Some(file.bytes.len() as u64),
+                width: None,
+                height: None,
+                presentation: None,
+                poster: None,
+                link_url: None,
+                native_widget: None,
+            });
+        }
+        photos::want(self);
+    }
+
+    fn sample_create_post(
+        &mut self,
+        text: String,
+        space_id: &str,
+        parent_id: Option<String>,
+        widgets: Vec<WidgetDefinition>,
+    ) {
+        self.sample_seq += 1;
+        let id = format!("post_local_{}", self.sample_seq);
+        let Some(feed) = &mut self.feed else { return };
+        let destination = feed
+            .actor(space_id)
+            .cloned()
+            .unwrap_or_else(|| feed.me.clone());
+        let root_id = parent_id
+            .as_deref()
+            .and_then(|pid| feed.post(pid).map(|p| p.root_id.clone()))
+            .unwrap_or_else(|| id.clone());
+        let artifacts: Vec<Artifact> = widgets
+            .into_iter()
+            .enumerate()
+            .map(|(i, def)| {
+                let wid = format!("wdg_local_{}_{i}", self.sample_seq);
+                Artifact {
+                    id: wid.clone(),
+                    name: def.default_title().to_owned(),
+                    kind: "native_widget".into(),
+                    url: String::new(),
+                    mime_type: None,
+                    size: None,
+                    width: None,
+                    height: None,
+                    presentation: None,
+                    poster: None,
+                    link_url: None,
+                    native_widget: Some(Widget {
+                        artifact_id: wid,
+                        version_id: "1".into(),
+                        viewer_principal_id: Some(feed.me.id.clone()),
+                        definition: def,
+                        can_participate: true,
+                        can_edit: true,
+                        can_add: true,
+                        can_decide: true,
+                        own_response: serde_json::Value::Null,
+                        own_responses: Vec::new(),
+                        counts: Some(BTreeMap::new()),
+                        response_count: 0,
+                        participants: Vec::new(),
+                        completed: BTreeMap::new(),
+                        completed_by: BTreeMap::new(),
+                        approvers: Vec::new(),
+                        decision: None,
+                        own_answers: BTreeMap::new(),
+                        responses: Some(Vec::new()),
+                    }),
+                }
+            })
+            .collect();
+        if let Some(pid) = &parent_id {
+            if let Some(parent) = feed.posts.iter_mut().find(|p| p.id == *pid) {
+                parent.replies += 1;
+            }
+            if *pid != root_id
+                && let Some(root) = feed.posts.iter_mut().find(|p| p.id == root_id)
+            {
+                root.replies += 1;
+            }
+        }
+        let post = Post {
+            id: id.clone(),
+            author: feed.me.clone(),
+            destination,
+            text,
+            created_at: "2026-01-12T16:00:00.000Z".into(),
+            edited_at: None,
+            root_id,
+            parent_id: parent_id.clone(),
+            revision: 1,
+            liked: false,
+            likes: 0,
+            replies: 0,
+            artifacts,
+            references: Vec::new(),
+            tags: Vec::new(),
+            workspace_tags: Vec::new(),
+            agent_replies: Vec::new(),
+            via: None,
+            can: PostCan {
+                edit: true,
+                delete: true,
+                r#move: parent_id.is_none(),
+            },
+        };
+        feed.posts.insert(0, post);
+        if matches!(&self.route, Route::Channel(_)) && self.mac_channels.supported {
+            self.mac_channels.refresh_sync();
+            mac_channels::start_permissions_poller(self);
+        }
+        self.queue_link_previews();
+    }
+
+    // -----------------------------------------------------------------------
+    // Likes & notifications
+    // -----------------------------------------------------------------------
+
+    pub fn is_liked(&self, post: &Post) -> bool {
         self.liked.get(&post.id).copied().unwrap_or(post.liked)
     }
 
-    pub fn likes(&self, post: &feed_model::Post) -> u32 {
+    pub fn likes(&self, post: &Post) -> u32 {
         match self.liked.get(&post.id) {
             Some(&now) if now != post.liked => {
                 if now {
@@ -167,20 +1102,978 @@ impl State {
     }
 
     pub fn toggle_like(&mut self, post_id: &str) {
-        let Some(post) = self.feed.as_ref().and_then(|f| f.post(post_id)) else {
-            return;
-        };
+        let post = self
+            .loaded_thread
+            .as_ref()
+            .and_then(|t| {
+                std::iter::once(&t.root)
+                    .chain(&t.replies)
+                    .find(|p| p.id == post_id)
+            })
+            .or_else(|| self.feed.as_ref().and_then(|f| f.post(post_id)));
+        let Some(post) = post else { return };
         let now = !self.is_liked(post);
         self.liked.insert(post_id.to_owned(), now);
         link::like(self, post_id, now);
     }
 
-    /// Votes for `choice`, or takes the vote back when it is the one already given.
+    pub fn open_likes(&mut self, post_id: &str) {
+        self.close_popovers();
+        self.likes_page = None;
+        self.likes_error = None;
+        self.modal = Some(Modal::Likes {
+            post_id: post_id.to_owned(),
+        });
+        link::load_likes(self, post_id);
+    }
+
+    pub fn unread_notifications(&self, feed: &FeedState) -> usize {
+        feed.notifications
+            .iter()
+            .filter(|n| !n.read && !self.read_notifications.contains(&n.id))
+            .count()
+    }
+
+    pub fn mark_notification_read(&mut self, notification_id: Option<&str>) {
+        if let Some(id) = notification_id {
+            self.read_notifications.insert(id.to_owned());
+        } else if let Some(feed) = &self.feed {
+            for n in &feed.notifications {
+                self.read_notifications.insert(n.id.clone());
+            }
+        }
+        link::mark_notification_read(self, notification_id);
+    }
+
+    pub fn space_notification_level<'a>(&'a self, feed: &'a FeedState, space_id: &str) -> &'a str {
+        self.space_notif_overrides
+            .get(space_id)
+            .map(String::as_str)
+            .unwrap_or_else(|| feed.space_notification_level(space_id))
+    }
+
+    pub fn set_space_notification_level(&mut self, actor_id: &str, level: &str) {
+        self.space_notif_overrides
+            .insert(actor_id.to_owned(), level.to_owned());
+        link::set_space_notification_level(self, actor_id, level);
+    }
+
+    // -----------------------------------------------------------------------
+    // All 6 widget interactions
+    // -----------------------------------------------------------------------
+
+    pub fn widget_input(&self, key: &str) -> &TextEdit {
+        self.widget_inputs.get(key).unwrap_or(&self.empty_edit)
+    }
+
+    pub fn widget_input_mut(&mut self, key: &str) -> &mut TextEdit {
+        self.widget_inputs
+            .entry(key.to_owned())
+            .or_insert_with(|| TextEdit::new(""))
+    }
+
+    pub fn take_widget_input(&mut self, key: &str) -> String {
+        let val = self
+            .widget_inputs
+            .get(key)
+            .map(|e| e.text.trim().to_owned())
+            .unwrap_or_default();
+        if let Some(edit) = self.widget_inputs.get_mut(key) {
+            *edit = TextEdit::new("");
+        }
+        val
+    }
+
+    pub fn seed_form_inputs_from_posts(&mut self, posts: &[Post]) {
+        for post in posts {
+            for w in post.widgets() {
+                if matches!(w.definition, WidgetDefinition::Form { .. }) {
+                    for (fid, ans) in &w.own_answers {
+                        let key = format!("form:{}:{fid}", w.artifact_id);
+                        self.widget_inputs
+                            .entry(key)
+                            .or_insert_with(|| TextEdit::new(ans));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn toggle_vote(&mut self, widget_id: &str, choice: &str, own: Option<String>) {
         let again = own.as_deref() == Some(choice);
         let next = (!again).then(|| choice.to_owned());
         self.votes.insert(widget_id.to_owned(), next.clone());
-        link::vote(self, widget_id, next.as_deref());
+        let wid = widget_id.to_owned();
+        link::widget_respond(
+            self,
+            widget_id,
+            json!({ "operation": "vote", "choiceId": next }),
+            move |s| {
+                s.votes.remove(&wid);
+            },
+        );
+    }
+
+    pub fn toggle_multi_choice(&mut self, widget_id: &str, choice: &str, mut current: Vec<String>) {
+        if let Some(pos) = current.iter().position(|c| c == choice) {
+            current.remove(pos);
+        } else {
+            current.push(choice.to_owned());
+        }
+        self.widget_multi
+            .insert(widget_id.to_owned(), current.clone());
+        let wid = widget_id.to_owned();
+        link::widget_respond(
+            self,
+            widget_id,
+            json!({ "operation": "choose", "choiceIds": current }),
+            move |s| {
+                s.widget_multi.remove(&wid);
+            },
+        );
+    }
+
+    pub fn toggle_rsvp(&mut self, widget_id: &str, response: &str, own: Option<String>) {
+        let again = own.as_deref() == Some(response);
+        let next = (!again).then(|| response.to_owned());
+        self.votes.insert(widget_id.to_owned(), next.clone());
+        let wid = widget_id.to_owned();
+        link::widget_respond(
+            self,
+            widget_id,
+            json!({ "operation": "rsvp", "response": next }),
+            move |s| {
+                s.votes.remove(&wid);
+            },
+        );
+    }
+
+    pub fn toggle_checklist_item(&mut self, widget_id: &str, item_id: &str, completed: bool) {
+        let key = (widget_id.to_owned(), item_id.to_owned());
+        self.widget_checks.insert(key.clone(), completed);
+        link::widget_respond(
+            self,
+            widget_id,
+            json!({ "operation": "check", "itemId": item_id, "completed": completed }),
+            move |s| {
+                s.widget_checks.remove(&key);
+            },
+        );
+    }
+
+    pub fn submit_checklist_add(&mut self, widget_id: &str, input_key: &str) {
+        let label = self.take_widget_input(input_key);
+        if label.is_empty() {
+            return;
+        }
+        self.sample_seq += 1;
+        let item_id = format!("item_{}_{}", link::now_ms(), self.sample_seq);
+        if self.net.is_some() {
+            link::widget_respond(
+                self,
+                widget_id,
+                json!({ "operation": "add", "itemId": item_id, "label": label }),
+                |_| {},
+            );
+        } else if let Some(feed) = &mut self.feed {
+            for post in &mut feed.posts {
+                for a in &mut post.artifacts {
+                    if let Some(w) = &mut a.native_widget
+                        && w.artifact_id == widget_id
+                        && let WidgetDefinition::Checklist { items, .. } = &mut w.definition
+                    {
+                        items.push(feed_model::ChecklistItem {
+                            id: item_id.clone(),
+                            label: label.clone(),
+                            archived: false,
+                            added_by: Some(feed.me.id.clone()),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn decide_approval(&mut self, widget_id: &str, decision: Option<&str>, note: String) {
+        if self.net.is_some() {
+            link::widget_respond(
+                self,
+                widget_id,
+                json!({ "operation": "decide", "decision": decision, "note": note }),
+                |_| {},
+            );
+            return;
+        }
+        if let Some(feed) = &mut self.feed {
+            let by = feed_model::Participant {
+                principal_id: feed.me.id.clone(),
+                name: feed.me.name.clone(),
+                avatar_url: feed.me.avatar_url.clone(),
+                response: serde_json::Value::Null,
+            };
+            for post in &mut feed.posts {
+                for a in &mut post.artifacts {
+                    if let Some(w) = &mut a.native_widget
+                        && w.artifact_id == widget_id
+                    {
+                        w.decision = decision.map(|val| feed_model::ApprovalDecision {
+                            value: val.to_owned(),
+                            by: by.clone(),
+                            note: note.clone(),
+                            at: "2026-01-12T16:00:00.000Z".into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn submit_form(&mut self, widget_id: &str, answers: BTreeMap<String, String>) {
+        if self.net.is_some() {
+            link::widget_respond(
+                self,
+                widget_id,
+                json!({ "operation": "submit", "answers": answers }),
+                |_| {},
+            );
+            return;
+        }
+        if let Some(feed) = &mut self.feed {
+            let me_id = feed.me.id.clone();
+            let me_name = feed.me.name.clone();
+            let me_avatar = feed.me.avatar_url.clone();
+            for post in &mut feed.posts {
+                for a in &mut post.artifacts {
+                    if let Some(w) = &mut a.native_widget
+                        && w.artifact_id == widget_id
+                    {
+                        let had = !w.own_answers.is_empty();
+                        let has = !answers.is_empty();
+                        w.own_answers = answers.clone();
+                        if has && !had {
+                            w.response_count += 1;
+                        } else if !has && had {
+                            w.response_count = w.response_count.saturating_sub(1);
+                        }
+                        if let Some(list) = &mut w.responses {
+                            list.retain(|r| r.principal_id != me_id);
+                            if has {
+                                list.insert(
+                                    0,
+                                    feed_model::FormResponse {
+                                        principal_id: me_id.clone(),
+                                        name: me_name.clone(),
+                                        avatar_url: me_avatar.clone(),
+                                        answers: answers.clone(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if answers.is_empty() {
+            let prefix = format!("form:{widget_id}:");
+            for (k, edit) in &mut self.widget_inputs {
+                if k.starts_with(&prefix) {
+                    *edit = TextEdit::new("");
+                }
+            }
+        }
+    }
+
+    pub fn update_widget(
+        &mut self,
+        artifact_id: &str,
+        version_id: &str,
+        definition: WidgetDefinition,
+    ) {
+        if self.net.is_some() {
+            link::widget_update(self, artifact_id, version_id, &definition);
+            return;
+        }
+        if let Some(feed) = &mut self.feed {
+            for post in &mut feed.posts {
+                for a in &mut post.artifacts {
+                    if let Some(w) = &mut a.native_widget
+                        && w.artifact_id == artifact_id
+                    {
+                        w.definition = definition.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Space & Topic editors
+    // -----------------------------------------------------------------------
+
+    pub fn submit_space_editor(&mut self) {
+        let Some(Modal::SpaceEditor(ed)) = &mut self.modal else {
+            return;
+        };
+        let name = ed.name.text.trim().to_owned();
+        if name.is_empty() {
+            ed.error = Some("Give the Space a name.".into());
+            return;
+        }
+        let description = ed.description.text.trim().to_owned();
+        let links: Vec<String> = ed
+            .links
+            .text
+            .split_whitespace()
+            .filter(|l| !l.is_empty())
+            .take(5)
+            .map(|l| {
+                if l.starts_with("https://") || l.starts_with("http://") {
+                    l.to_owned()
+                } else {
+                    format!("https://{l}")
+                }
+            })
+            .collect();
+        let archived = ed.archived;
+        let space_id = ed.space_id.clone();
+        ed.error = None;
+        if self.net.is_some() {
+            ed.busy = true;
+            link::save_space(self, space_id, name, description, links, archived);
+        } else {
+            self.sample_seq += 1;
+            if let Some(feed) = &mut self.feed {
+                if let Some(id) = space_id {
+                    if let Some(sp) = feed.actors.iter_mut().find(|a| a.id == id) {
+                        sp.name = name;
+                        sp.bio = description;
+                        sp.links = links;
+                        sp.archived = archived;
+                    }
+                    self.close_modal();
+                } else {
+                    let id = format!("spc_local_{}", self.sample_seq);
+                    feed.actors.push(Actor {
+                        id: id.clone(),
+                        kind: ActorKind::Space,
+                        name,
+                        handle: id.clone(),
+                        bio: description,
+                        avatar_url: None,
+                        emoji: Some("✨".into()),
+                        home: false,
+                        archived: false,
+                        parent_id: None,
+                        can_post: true,
+                        can_manage: true,
+                        owner_id: Some(feed.me.id.clone()),
+                        verified: false,
+                        links,
+                        resources: Vec::new(),
+                        agent_runtime: None,
+                        agent_location: None,
+                        connected_now: false,
+                    });
+                    self.close_modal();
+                    self.go(Route::Profile(id));
+                }
+            }
+        }
+    }
+
+    pub fn submit_delete_space(&mut self) {
+        let Some(Modal::SpaceEditor(ed)) = &mut self.modal else {
+            return;
+        };
+        let Some(space_id) = ed.space_id.clone() else {
+            return;
+        };
+        if self.net.is_some() {
+            ed.busy = true;
+            link::delete_space(self, &space_id);
+        } else {
+            if let Some(feed) = &mut self.feed {
+                feed.actors.retain(|a| a.id != space_id);
+            }
+            self.close_modal();
+            self.go(Route::Spaces);
+        }
+    }
+
+    pub fn open_topic_editor(&mut self, topic: Option<Topic>) {
+        self.modal = Some(Modal::TopicEditor(Box::new(match topic {
+            Some(t) => TopicEditorState::edit_topic(&t),
+            None => TopicEditorState::new_topic(),
+        })));
+        if self.net.is_some() {
+            link::load_tags(self);
+        }
+    }
+
+    pub fn submit_topic_editor(&mut self) {
+        let Some(Modal::TopicEditor(ed)) = &mut self.modal else {
+            return;
+        };
+        let name = ed.name.text.trim().to_owned();
+        if name.is_empty() || ed.chosen_tags.is_empty() {
+            ed.error = Some("Give the Topic a name and choose at least one tag.".into());
+            return;
+        }
+        let topic_id = ed.topic_id.clone();
+        let tags = ed.chosen_tags.clone();
+        ed.error = None;
+        if self.net.is_some() {
+            ed.busy = true;
+            link::save_topic(self, topic_id, name, tags);
+        } else {
+            self.sample_seq += 1;
+            if let Some(feed) = &mut self.feed {
+                if let Some(tid) = topic_id {
+                    if let Some(tp) = feed.topics.iter_mut().find(|t| t.id == tid) {
+                        tp.name = name.clone();
+                        tp.tag_ids = tags.clone();
+                        tp.tags = tags;
+                    }
+                } else {
+                    feed.topics.push(Topic {
+                        id: format!("top_local_{}", self.sample_seq),
+                        name: name.clone(),
+                        tag_ids: tags.clone(),
+                        tags,
+                    });
+                }
+            }
+            self.active_topic = Some(name);
+            self.close_modal();
+        }
+    }
+
+    pub fn submit_delete_topic(&mut self, topic_id: &str) {
+        if self.net.is_some() {
+            if let Some(Modal::TopicEditor(ed)) = &mut self.modal {
+                ed.busy = true;
+            }
+            link::delete_topic(self, topic_id);
+        } else {
+            if let Some(feed) = &mut self.feed {
+                feed.topics.retain(|t| t.id != topic_id);
+            }
+            self.active_topic = None;
+            self.close_modal();
+        }
+    }
+
+    pub fn open_space_people(&mut self, space_id: &str, space_name: &str, can_change: bool) {
+        self.close_popovers();
+        self.space_access = None;
+        self.space_access_error = None;
+        self.modal = Some(Modal::SpacePeople {
+            space_id: space_id.to_owned(),
+            space_name: space_name.to_owned(),
+            can_change,
+            picker: None,
+        });
+        if self.net.is_some() {
+            link::load_space_access(self, space_id);
+        } else if let Some(feed) = &self.feed {
+            let people: Vec<AccessPerson> = feed
+                .actors
+                .iter()
+                .filter(|a| matches!(a.kind, ActorKind::Person | ActorKind::Agent))
+                .map(|a| AccessPerson {
+                    id: a.id.clone(),
+                    name: a.name.clone(),
+                    avatar_url: a.avatar_url.clone(),
+                    kind: match a.kind {
+                        ActorKind::Agent => "agent".into(),
+                        _ => "person".into(),
+                    },
+                    status: "active".into(),
+                })
+                .collect();
+            let mut relationships = Vec::new();
+            for (idx, p) in people.iter().enumerate() {
+                if p.id == feed.me.id {
+                    relationships.push(AccessRelationship {
+                        space_id: space_id.to_owned(),
+                        person_id: p.id.clone(),
+                        role: "editor".into(),
+                        inherited_from: vec!["owner".into()],
+                    });
+                } else if idx < 3 {
+                    relationships.push(AccessRelationship {
+                        space_id: space_id.to_owned(),
+                        person_id: p.id.clone(),
+                        role: "editor".into(),
+                        inherited_from: Vec::new(),
+                    });
+                } else if idx == 3 {
+                    relationships.push(AccessRelationship {
+                        space_id: space_id.to_owned(),
+                        person_id: p.id.clone(),
+                        role: "viewer".into(),
+                        inherited_from: Vec::new(),
+                    });
+                }
+            }
+            self.space_access = Some(SpaceAccessGraph {
+                people,
+                relationships,
+            });
+        }
+    }
+
+    pub fn set_space_access(
+        &mut self,
+        space_id: &str,
+        actor_id: &str,
+        role: Option<&str>,
+        reload_actor: Option<String>,
+    ) {
+        if self.net.is_some() {
+            link::set_space_access(
+                self,
+                space_id.to_owned(),
+                actor_id.to_owned(),
+                role,
+                reload_actor,
+            );
+            return;
+        }
+        // Sample mode: update local graph or actor places directly.
+        if let Some(graph) = &mut self.space_access {
+            graph
+                .relationships
+                .retain(|r| !(r.space_id == space_id && r.person_id == actor_id));
+            if let Some(role) = role {
+                graph.relationships.push(AccessRelationship {
+                    space_id: space_id.to_owned(),
+                    person_id: actor_id.to_owned(),
+                    role: role.to_owned(),
+                    inherited_from: Vec::new(),
+                });
+            }
+        }
+        if let Some(places) = &mut self.actor_access
+            && let Some(sp) = places.spaces.iter_mut().find(|p| p.space_id == space_id)
+        {
+            sp.role = role.map(str::to_owned);
+            sp.listed = role.map(str::to_owned);
+        }
+    }
+
+    pub fn open_connect_agent(&mut self) {
+        self.close_popovers();
+        self.modal = Some(Modal::ConnectAgent(Box::new(
+            modals::ConnectAgentState::new(),
+        )));
+        photos::want(self);
+    }
+
+    pub fn submit_connect_agent(&mut self) {
+        let Some(Modal::ConnectAgent(st)) = &mut self.modal else {
+            return;
+        };
+        if st.busy {
+            return;
+        }
+        let runtime = st.runtime;
+        let name = {
+            let trimmed = st.name.text.trim();
+            if trimmed.is_empty() {
+                runtime.default_name().to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        st.error = None;
+        if self.net.is_some() {
+            st.busy = true;
+            link::create_local_agent(self, name, runtime.wire().to_owned());
+        } else {
+            let handle = name
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect::<String>();
+            st.created = Some(modals::CreatedAgentSetup {
+                name,
+                handle,
+                runtime,
+                token: "zfagent_example_demo_token_00000000".into(),
+                endpoint: Some("https://zo-feed-sample.example.test".into()),
+                mcp_url: Some("https://zo-feed-sample.example.test/mcp".into()),
+                copied: false,
+            });
+        }
+    }
+
+    pub fn open_setup_channel(&mut self) {
+        self.close_popovers();
+        self.mac_channels.show_cli_fallback = false;
+        if self.mac_channels.supported {
+            self.mac_channels.refresh_sync();
+            mac_channels::start_permissions_poller(self);
+        }
+        let default_agent = self
+            .feed
+            .as_ref()
+            .and_then(|f| f.agents.first().map(|a| a.id.clone()))
+            .unwrap_or_default();
+        self.modal = Some(Modal::SetupChannel(Box::new(
+            modals::SetupChannelState::new(default_agent),
+        )));
+    }
+
+    pub fn open_edit_channel(&mut self, channel_id: &str) {
+        self.close_popovers();
+        let Some(ch) = self
+            .feed
+            .as_ref()
+            .and_then(|f| f.channels.iter().find(|c| c.id == channel_id))
+            .cloned()
+        else {
+            return;
+        };
+        self.modal = Some(Modal::SetupChannel(Box::new(
+            modals::SetupChannelState::edit_channel(&ch),
+        )));
+    }
+
+    pub fn submit_setup_channel(&mut self) {
+        let Some(Modal::SetupChannel(st)) = &mut self.modal else {
+            return;
+        };
+        if st.busy {
+            return;
+        }
+        let editing_id = st.channel_id.clone();
+        let kind = st.kind;
+        let name = {
+            let trimmed = st.name.text.trim();
+            if trimmed.is_empty() {
+                kind.label().to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        };
+        let raw_tag = st.trigger_tag.text.trim();
+        let trigger_tag = if raw_tag.is_empty() {
+            "@pronto".to_owned()
+        } else if raw_tag.starts_with('@') || raw_tag.starts_with('#') {
+            raw_tag.to_owned()
+        } else {
+            format!("@{raw_tag}")
+        };
+        let agent_id = st.agent_id.clone();
+        if agent_id.is_empty() {
+            st.error = Some("Choose an agent for this tag.".into());
+            return;
+        }
+        let fallback_agent_id = st.fallback_agent_id.clone();
+        let slack_bot_token = {
+            let v = st.slack_bot_token.text.trim();
+            (!v.is_empty()).then(|| v.to_owned())
+        };
+        let slack_signing_secret = {
+            let v = st.slack_signing_secret.text.trim();
+            (!v.is_empty()).then(|| v.to_owned())
+        };
+        st.error = None;
+        if let Some(cid) = editing_id {
+            if self.net.is_some() {
+                st.busy = true;
+                link::update_channel(self, cid, trigger_tag, agent_id, fallback_agent_id);
+            } else {
+                let agent_name = self
+                    .feed
+                    .as_ref()
+                    .and_then(|f| f.agents.iter().find(|a| a.id == agent_id))
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| "Agent".into());
+                let fallback_agent_name = fallback_agent_id.as_deref().and_then(|fid| {
+                    self.feed
+                        .as_ref()
+                        .and_then(|f| f.agents.iter().find(|a| a.id == fid))
+                        .map(|a| a.name.clone())
+                });
+                if let Some(feed) = &mut self.feed
+                    && let Some(ch) = feed.channels.iter_mut().find(|c| c.id == cid)
+                {
+                    ch.trigger_tag = trigger_tag;
+                    ch.agent_id = agent_id;
+                    ch.agent_name = agent_name;
+                    ch.fallback_agent_id = fallback_agent_id;
+                    ch.fallback_agent_name = fallback_agent_name;
+                }
+                self.close_modal();
+                self.show_notice("Channel updated.");
+            }
+            return;
+        }
+        if self.net.is_some() {
+            st.busy = true;
+            link::create_channel(
+                self,
+                kind,
+                name,
+                trigger_tag,
+                agent_id,
+                fallback_agent_id,
+                slack_bot_token,
+                slack_signing_secret,
+            );
+        } else {
+            let agent_name = self
+                .feed
+                .as_ref()
+                .and_then(|f| f.agents.iter().find(|a| a.id == agent_id))
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "Agent".into());
+            let fallback_agent_name = fallback_agent_id.as_deref().and_then(|fid| {
+                self.feed
+                    .as_ref()
+                    .and_then(|f| f.agents.iter().find(|a| a.id == fid))
+                    .map(|a| a.name.clone())
+            });
+            self.sample_seq += 1;
+            let id = format!("chn_local_{}", self.sample_seq);
+            if let Some(feed) = &mut self.feed {
+                feed.channels.push(feed_model::ChannelSummary {
+                    id: id.clone(),
+                    kind: kind.wire().into(),
+                    name: name.clone(),
+                    trigger_tag: trigger_tag.clone(),
+                    agent_id,
+                    agent_name: agent_name.clone(),
+                    fallback_agent_id,
+                    fallback_agent_name: fallback_agent_name.clone(),
+                    dm_without_tag: true,
+                    paused: false,
+                    host_name: None,
+                    connected_now: false,
+                    status: "setup".into(),
+                    last_seen_at: None,
+                    chat_count: 0,
+                    team_name: None,
+                    whatsapp_qr: None,
+                });
+            }
+            if let Some(Modal::SetupChannel(st)) = &mut self.modal {
+                st.created = Some(modals::CreatedChannelSetup {
+                    id: id.clone(),
+                    kind,
+                    name,
+                    trigger_tag,
+                    agent_name,
+                    fallback_agent_name,
+                    token: "zfchan_example_demo_token_00000000".into(),
+                    endpoint: Some("https://zo-feed-sample.example.test".into()),
+                    slack_events_url: Some(format!(
+                        "https://zo-feed-sample.example.test/channels/slack/events?channel={id}"
+                    )),
+                    copied: false,
+                });
+            }
+        }
+    }
+
+    pub fn toggle_channel_paused(&mut self, channel_id: &str) {
+        let next_paused = self
+            .feed
+            .as_ref()
+            .and_then(|f| f.channels.iter().find(|c| c.id == channel_id))
+            .map(|c| !c.paused)
+            .unwrap_or(false);
+        if let Some(feed) = &mut self.feed
+            && let Some(ch) = feed.channels.iter_mut().find(|c| c.id == channel_id)
+        {
+            ch.paused = next_paused;
+            ch.status = if next_paused {
+                "paused".into()
+            } else if ch.connected_now {
+                "connected".into()
+            } else {
+                "setup".into()
+            };
+        }
+        if next_paused {
+            mac_channels::stop_local_relay(self, channel_id);
+        }
+        if self.net.is_some() {
+            link::toggle_channel_paused(self, channel_id, next_paused);
+        }
+    }
+
+    pub fn delete_channel(&mut self, channel_id: &str) {
+        mac_channels::stop_local_relay(self, channel_id);
+        if let Some(feed) = &mut self.feed {
+            feed.channels.retain(|c| c.id != channel_id);
+            feed.channel_chats.retain(|c| c.channel_id != channel_id);
+        }
+        if matches!(&self.route, Route::Channel(id) if id == channel_id) {
+            self.go(Route::Feed);
+        }
+        if self.net.is_some() {
+            link::delete_channel(self, channel_id);
+        }
+    }
+
+    pub fn start_created_channel_locally(
+        &mut self,
+        channel_id: &str,
+        endpoint: Option<&str>,
+        token: &str,
+        kind: &str,
+    ) {
+        if self.net.is_none() {
+            // Demo / sample workspace simulation.
+            if kind == "whatsapp" {
+                self.mac_channels.relays.insert(
+                    channel_id.to_owned(),
+                    mac_channels::LocalRelayStatus::QrReady(
+                        "2@demo-pronto-whatsapp-qr-example-payload-0001".into(),
+                    ),
+                );
+            } else {
+                self.mac_channels.relays.insert(
+                    channel_id.to_owned(),
+                    mac_channels::LocalRelayStatus::Connected { account: None },
+                );
+            }
+            return;
+        }
+        mac_channels::start_local_relay(self, channel_id, endpoint, Some(token), kind);
+    }
+
+    pub fn connect_channel_on_this_mac(&mut self, channel_id: &str, kind: &str) {
+        if self.net.is_none() {
+            self.start_created_channel_locally(channel_id, None, "", kind);
+            return;
+        }
+        link::connect_channel_on_this_mac(self, channel_id, kind);
+    }
+
+    pub fn stop_channel_on_this_mac(&mut self, channel_id: &str) {
+        mac_channels::stop_local_relay(self, channel_id);
+        self.show_notice("Stopped local relay on this Mac.");
+    }
+
+    pub fn open_full_disk_access(&mut self) {
+        mac_channels::open_full_disk_access();
+        mac_channels::start_permissions_poller(self);
+    }
+
+    pub fn open_automation_settings(&mut self) {
+        mac_channels::open_automation_settings();
+    }
+
+    pub fn reveal_app_in_finder(&mut self) {
+        mac_channels::reveal_app_in_finder(self);
+    }
+
+    pub fn request_messages_automation(&mut self) {
+        if self.net.is_none() {
+            self.mac_channels.messages_automation = mac_channels::AutomationStatus::Granted;
+            return;
+        }
+        mac_channels::request_messages_automation(self);
+    }
+
+    pub fn relaunch_mac_app(&mut self) {
+        mac_channels::relaunch_app(self);
+    }
+
+    pub fn open_link_channel_contact(
+        &mut self,
+        contact_id: &str,
+        contact_name: &str,
+        contact_detail: &str,
+    ) {
+        if !self.feed.as_ref().is_some_and(|f| f.is_owner) {
+            return;
+        }
+        self.close_popovers();
+        self.modal = Some(Modal::LinkChannelContact {
+            contact_id: contact_id.to_owned(),
+            contact_name: contact_name.to_owned(),
+            contact_detail: contact_detail.to_owned(),
+        });
+    }
+
+    pub fn link_channel_contact(&mut self, contact_id: &str, person_id: Option<&str>) {
+        if !self.feed.as_ref().is_some_and(|f| f.is_owner) {
+            return;
+        }
+        if let Some(feed) = &mut self.feed {
+            let person_name = person_id.and_then(|pid| feed.actor(pid).map(|a| a.name.clone()));
+            if let Some(contact) = feed
+                .channel_contacts
+                .iter_mut()
+                .find(|c| c.id == contact_id)
+            {
+                contact.linked_person_id = person_id.map(str::to_owned);
+                contact.linked_person_name = person_name;
+            }
+        }
+        if self.net.is_some() {
+            link::link_channel_contact(self, contact_id, person_id);
+        }
+    }
+
+    pub fn open_actor_spaces(&mut self, actor_id: &str, actor_name: &str, is_agent: bool) {
+        self.close_popovers();
+        self.actor_access = None;
+        self.actor_access_error = None;
+        self.modal = Some(Modal::ActorSpaces {
+            actor_id: actor_id.to_owned(),
+            actor_name: actor_name.to_owned(),
+            is_agent,
+            picker: None,
+        });
+        if self.net.is_some() {
+            link::load_actor_access(self, actor_id);
+        } else if let Some(feed) = &self.feed {
+            let owner = actor_id == feed.me.id;
+            let spaces = feed
+                .spaces()
+                .into_iter()
+                .enumerate()
+                .map(|(i, sp)| {
+                    let role = if owner || i < 2 {
+                        Some("editor".into())
+                    } else if i == 2 {
+                        Some("viewer".into())
+                    } else {
+                        None
+                    };
+                    ActorSpacePlace {
+                        space_id: sp.id.clone(),
+                        name: sp.name.clone(),
+                        role: role.clone(),
+                        listed: if owner { None } else { role },
+                        maker: false,
+                        may_change: !owner,
+                    }
+                })
+                .collect();
+            self.actor_access = Some(ActorAccess {
+                owner,
+                everywhere: None,
+                may_change_everywhere: !owner,
+                spaces,
+            });
+        }
+    }
+
+    pub fn set_actor_everywhere(&mut self, actor_id: &str, role: Option<&str>) {
+        if self.net.is_some() {
+            link::set_actor_everywhere(self, actor_id.to_owned(), role);
+            return;
+        }
+        if let Some(places) = &mut self.actor_access {
+            places.everywhere = role.map(str::to_owned);
+        }
     }
 
     fn dark(&self, system_dark: bool) -> bool {
@@ -194,6 +2087,7 @@ impl State {
 
 /// The whole app, for any window size.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.press_cursor(rune::Cursor::Pointer);
     let t = Theme::new(s.dark(cx.system_dark()));
     shell::app(s, cx, &t)
 }
@@ -215,7 +2109,7 @@ pub const SCENES: &[Scene] = &[
     ("dark", |s| s.appearance = Appearance::Dark),
     ("light", |s| s.appearance = Appearance::Light),
     ("space", |s| {
-        if let Some(id) = first_space_named(s, "Launch") {
+        if let Some(id) = first_space_named(s, "Draft") {
             s.go(Route::Profile(id));
         }
     }),
@@ -227,54 +2121,1029 @@ pub const SCENES: &[Scene] = &[
                 .map(|p| p.id.clone())
         });
         if let Some(id) = id {
-            s.go(Route::Thread(id));
+            s.open_thread(&id);
         }
     }),
     ("activity", |s| s.go(Route::Activity)),
     ("spaces", |s| s.go(Route::Spaces)),
     ("contacts", |s| s.go(Route::Contacts)),
     ("sidebar", |s| s.sidebar_open = true),
+    ("sidebar-light", |s| {
+        s.appearance = Appearance::Light;
+        s.sidebar_open = true;
+    }),
+    ("composer", |s| s.open_new_composer(None)),
+    ("composer-spaces", |s| {
+        s.open_new_composer(None);
+        if let Some(c) = &mut s.composer {
+            c.space_picker_open = true;
+        }
+    }),
+    ("feed-menu", |s| {
+        s.route = Route::Feed;
+        s.feed_menu_open = true;
+    }),
+    ("desktop-sidebar", |s| {
+        s.sidebar_open = true;
+        s.hovered_nav = Some("nav/new".into());
+    }),
+    ("desktop-sidebar-light", |s| {
+        s.appearance = Appearance::Light;
+        s.sidebar_open = true;
+        s.hovered_nav = Some("nav/new".into());
+    }),
+    ("desktop-settings", |s| {
+        s.sidebar_open = true;
+        s.settings_open = true;
+    }),
+    ("share", |s| {
+        s.appearance = Appearance::Light;
+        s.open_share_composer(share::IncomingShare {
+            title: Some("Design system notes".into()),
+            text: Some("Great reference for our spring motion timing:".into()),
+            url: Some("https://example.test/motion".into()),
+            space: None,
+            files: vec![share::SharedFile {
+                name: "screenshot.png".into(),
+                mime_type: "image/png".into(),
+                bytes: vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+            }],
+        });
+    }),
+    ("space-people", |s| {
+        if let Some(id) = first_space_named(s, "Draft") {
+            s.go(Route::Profile(id.clone()));
+            s.open_space_people(&id, "Draft", true);
+        }
+    }),
+    ("space-editor", |s| {
+        if let Some(id) = first_space_named(s, "Draft") {
+            s.go(Route::Profile(id.clone()));
+            if let Some(space) = s.feed.as_ref().and_then(|f| f.actor(&id)).cloned() {
+                s.modal = Some(Modal::SpaceEditor(Box::new(
+                    modals::SpaceEditorState::edit_space(&space, true),
+                )));
+            }
+        }
+    }),
+    ("post-menu", |s| {
+        let id = s
+            .feed
+            .as_ref()
+            .and_then(|f| f.threads(None).first().map(|p| p.id.clone()));
+        s.post_menu = id;
+    }),
+    ("widgets", seed_widgets_showcase),
+    ("widgets-light", |s| {
+        s.appearance = Appearance::Light;
+        seed_widgets_showcase(s);
+    }),
+    ("widgets-dark", |s| {
+        s.appearance = Appearance::Dark;
+        seed_widgets_showcase(s);
+    }),
+    ("all-widgets", seed_widgets_showcase),
     ("signed-out", |s| {
         s.feed = None;
         s.link = Link::SignedOut { problem: None };
     }),
+    ("deck", |s| {
+        if let Some(draft) = first_space_named(s, "Draft") {
+            s.add_feed_column(0, FeedColumn::Profile(draft));
+        }
+        if let Some(pronto) = first_space_named(s, "Pronto") {
+            s.add_feed_column(1, FeedColumn::Profile(pronto));
+        }
+    }),
+    ("deck-picker", |s| {
+        s.add_column_menu = Some(0);
+    }),
+    ("link-previews", seed_link_previews_showcase),
+    ("channels", seed_channels_showcase),
+    ("channel-setup", |s| {
+        seed_channels_showcase(s);
+        s.open_setup_channel();
+    }),
+    ("contacts-channels", |s| {
+        seed_channels_showcase(s);
+        s.go(Route::Contacts);
+    }),
+    ("link-contact-modal", |s| {
+        seed_channels_showcase(s);
+        s.go(Route::Contacts);
+        s.open_link_channel_contact(
+            "cct_sam",
+            "Sam Okafor",
+            "iMessage · +1 (555) 555-0101 · sam@example.test",
+        );
+    }),
+    ("channel-posts", |s| {
+        seed_channels_showcase(s);
+        if let Some(feed) = &mut s.feed {
+            if let Some(p) = feed.posts.get_mut(0) {
+                p.via = Some(feed_model::PostVia {
+                    kind: "channel".into(),
+                    label: Some("iMessage".into()),
+                    channel_kind: Some("imessage".into()),
+                });
+            }
+            if let Some(p) = feed.posts.get_mut(1) {
+                p.via = Some(feed_model::PostVia {
+                    kind: "channel".into(),
+                    label: Some("WhatsApp".into()),
+                    channel_kind: Some("whatsapp".into()),
+                });
+            }
+            if let Some(p) = feed.posts.get_mut(2) {
+                p.via = Some(feed_model::PostVia {
+                    kind: "channel".into(),
+                    label: Some("Slack".into()),
+                    channel_kind: Some("slack".into()),
+                });
+            }
+        }
+        s.go(Route::Feed);
+        s.sidebar_open = true;
+    }),
+    ("remote-sign-in", |s| {
+        s.feed = None;
+        s.link = Link::RemoteSignIn {
+            url: "https://pronto.ooo/api/auth/native?mode=copy&state=sample_state_0123456789&challenge=sample_challenge_012345678901234567890123456".into(),
+            copied: false,
+            busy: false,
+            error: None,
+        };
+    }),
+    ("channel-imessage-mac", |s| {
+        seed_channels_showcase(s);
+        s.mac_channels.supported = true;
+        s.mac_channels.helper_ready = true;
+        s.mac_channels.app_bundle_path = Some("/Applications/Pronto.app".into());
+        s.mac_channels.full_disk_access = false;
+        s.mac_channels.messages_automation = mac_channels::AutomationStatus::Unknown;
+        s.open_setup_channel();
+        if let Some(Modal::SetupChannel(st)) = &mut s.modal {
+            st.created = Some(modals::CreatedChannelSetup {
+                id: "chn_imessage".into(),
+                kind: modals::ChannelKind::IMessage,
+                name: "iMessage".into(),
+                trigger_tag: "@cloud".into(),
+                agent_name: "Codex".into(),
+                fallback_agent_name: Some("Claude".into()),
+                token: "zfchan_example_demo_token_00000000".into(),
+                endpoint: Some("https://zo-feed-sample.example.test".into()),
+                slack_events_url: None,
+                copied: false,
+            });
+        }
+    }),
+    ("channel-whatsapp-qr", |s| {
+        seed_channels_showcase(s);
+        s.mac_channels.supported = true;
+        s.mac_channels.helper_ready = true;
+        s.mac_channels.relays.insert(
+            "chn_whatsapp".into(),
+            mac_channels::LocalRelayStatus::QrReady(
+                "2@example-pronto-whatsapp-pairing-code-0001,sample-key-0002,sample-id-0003".into(),
+            ),
+        );
+        s.open_setup_channel();
+        if let Some(Modal::SetupChannel(st)) = &mut s.modal {
+            st.created = Some(modals::CreatedChannelSetup {
+                id: "chn_whatsapp".into(),
+                kind: modals::ChannelKind::WhatsApp,
+                name: "WhatsApp".into(),
+                trigger_tag: "@cloud".into(),
+                agent_name: "Codex".into(),
+                fallback_agent_name: None,
+                token: "zfchan_example_demo_token_00000000".into(),
+                endpoint: Some("https://zo-feed-sample.example.test".into()),
+                slack_events_url: None,
+                copied: false,
+            });
+        }
+    }),
+    ("native-app", |s| {
+        seed_channels_showcase(s);
+        s.modal = Some(Modal::NativeApp);
+    }),
 ];
+
+fn seed_channels_showcase(s: &mut State) {
+    let space_id = first_space_named(s, "Draft")
+        .or_else(|| s.feed.as_ref().map(|f| f.home_id.clone()))
+        .unwrap_or_else(|| "home".into());
+    let agent_id = s
+        .feed
+        .as_ref()
+        .and_then(|f| f.agents.first().map(|a| a.id.clone()))
+        .unwrap_or_else(|| "agt_codex".into());
+    let agent_name = s
+        .feed
+        .as_ref()
+        .and_then(|f| f.agents.first().map(|a| a.name.clone()))
+        .unwrap_or_else(|| "Codex".into());
+    let fallback_id = s
+        .feed
+        .as_ref()
+        .and_then(|f| f.agents.get(1).map(|a| a.id.clone()));
+    let fallback_name = s
+        .feed
+        .as_ref()
+        .and_then(|f| f.agents.get(1).map(|a| a.name.clone()));
+    if let Some(feed) = &mut s.feed {
+        feed.is_owner = true;
+        let me_id = feed.me.id.clone();
+        let me_name = feed.me.name.clone();
+        let other_member = feed
+            .actors
+            .iter()
+            .find(|a| a.kind == feed_model::ActorKind::Person && a.id != me_id)
+            .map(|a| (a.id.clone(), a.name.clone()));
+        let owner_contact = feed_model::ChannelContactSummary {
+            id: "cct_owner".into(),
+            channel_kind: "imessage".into(),
+            handle: "+15550100".into(),
+            display_name: me_name.clone(),
+            first_name: me_name.split_whitespace().next().map(str::to_owned),
+            last_name: None,
+            phone: Some("+1 (555) 555-0100".into()),
+            email: Some("alex@example.test".into()),
+            avatar_url: None,
+            linked_person_id: Some(me_id),
+            linked_person_name: Some(me_name),
+        };
+        let guest_a = feed_model::ChannelContactSummary {
+            id: "cct_sam".into(),
+            channel_kind: "imessage".into(),
+            handle: "+15550101".into(),
+            display_name: "Sam Okafor".into(),
+            first_name: Some("Sam".into()),
+            last_name: Some("Okafor".into()),
+            phone: Some("+1 (555) 555-0101".into()),
+            email: Some("sam@example.test".into()),
+            avatar_url: None,
+            linked_person_id: None,
+            linked_person_name: None,
+        };
+        let guest_b = feed_model::ChannelContactSummary {
+            id: "cct_jo".into(),
+            channel_kind: "imessage".into(),
+            handle: "+15550102".into(),
+            display_name: other_member
+                .as_ref()
+                .map(|(_, n)| n.clone())
+                .unwrap_or_else(|| "Jo Lindqvist".into()),
+            first_name: Some("Jo".into()),
+            last_name: Some("Lindqvist".into()),
+            phone: Some("+1 (555) 555-0102".into()),
+            email: None,
+            avatar_url: None,
+            linked_person_id: other_member.as_ref().map(|(id, _)| id.clone()),
+            linked_person_name: other_member.as_ref().map(|(_, n)| n.clone()),
+        };
+        feed.channels = vec![
+            feed_model::ChannelSummary {
+                id: "chn_imessage".into(),
+                kind: "imessage".into(),
+                name: "iMessage".into(),
+                trigger_tag: "@pronto".into(),
+                agent_id: agent_id.clone(),
+                agent_name: agent_name.clone(),
+                fallback_agent_id: fallback_id.clone(),
+                fallback_agent_name: fallback_name.clone(),
+                dm_without_tag: true,
+                paused: false,
+                host_name: Some("studio-mini.local".into()),
+                connected_now: true,
+                status: "connected".into(),
+                last_seen_at: Some("2026-01-12T16:00:00.000Z".into()),
+                chat_count: 1,
+                team_name: None,
+                whatsapp_qr: None,
+            },
+            feed_model::ChannelSummary {
+                id: "chn_whatsapp".into(),
+                kind: "whatsapp".into(),
+                name: "WhatsApp".into(),
+                trigger_tag: "@pronto".into(),
+                agent_id: agent_id.clone(),
+                agent_name: agent_name.clone(),
+                fallback_agent_id: None,
+                fallback_agent_name: None,
+                dm_without_tag: true,
+                paused: false,
+                host_name: None,
+                connected_now: false,
+                status: "setup".into(),
+                last_seen_at: None,
+                chat_count: 0,
+                team_name: None,
+                whatsapp_qr: None,
+            },
+            feed_model::ChannelSummary {
+                id: "chn_slack".into(),
+                kind: "slack".into(),
+                name: "Slack".into(),
+                trigger_tag: "@pronto".into(),
+                agent_id,
+                agent_name,
+                fallback_agent_id: fallback_id,
+                fallback_agent_name: fallback_name,
+                dm_without_tag: true,
+                paused: false,
+                host_name: None,
+                connected_now: true,
+                status: "connected".into(),
+                last_seen_at: Some("2026-01-12T16:00:00.000Z".into()),
+                chat_count: 1,
+                team_name: Some("Studio Four".into()),
+                whatsapp_qr: None,
+            },
+        ];
+        feed.channel_chats = vec![feed_model::ChannelChatSummary {
+            id: "cch_pickem".into(),
+            channel_id: "chn_imessage".into(),
+            channel_kind: "imessage".into(),
+            external_chat_id: "iMessage;+;chat_sample_01".into(),
+            title: "Sunday Pick'em Group".into(),
+            is_group: true,
+            space_id,
+            space_name: "Draft".into(),
+            space_handle: "draft".into(),
+            has_guests: true,
+            notify_enabled: true,
+            participants: vec![guest_a.clone(), guest_b.clone()],
+            last_message_at: Some("2026-01-12T15:55:00.000Z".into()),
+        }];
+        feed.channel_contacts = vec![owner_contact, guest_a, guest_b];
+    }
+    s.go(Route::Channel("chn_imessage".into()));
+    s.sidebar_open = true;
+}
+
+fn seed_link_previews_showcase(s: &mut State) {
+    let Some(home) = s.feed.as_ref().map(|f| f.home_id.clone()) else {
+        return;
+    };
+    let design = first_space_named(s, "Draft").unwrap_or_else(|| home.clone());
+    if let Some(feed) = &mut s.feed {
+        feed.posts.clear();
+    }
+
+    // 4. Inline link whose site refuses previews -> compact clickable link pill, text cleanly stripped.
+    let pill_url = "https://private-docs.example.test/roadmap/q3";
+    s.sample_create_post(
+        format!("Take a look at the Q3 notes {pill_url}."),
+        &design,
+        None,
+        Vec::new(),
+    );
+    s.link_previews.insert(
+        pill_url.into(),
+        LinkPreviewState::Ready(feed_client::LinkPreview {
+            url: pill_url.into(),
+            title: "private-docs.example.test".into(),
+            site_name: Some("private-docs.example.test".into()),
+            unavailable: true,
+            ..Default::default()
+        }),
+    );
+
+    // 3. X post with commentary and Markdown link preserved.
+    let x_url = "https://x.com/alex_rivera/status/1900000000000000001";
+    s.sample_create_post(
+        format!(
+            "Good breakdown — also see [our design guide](https://example.test/guide)\n\n{x_url}"
+        ),
+        &design,
+        None,
+        Vec::new(),
+    );
+    s.link_previews.insert(
+        x_url.into(),
+        LinkPreviewState::Ready(feed_client::LinkPreview {
+            url: x_url.into(),
+            title: "Post by Alex Rivera".into(),
+            description: Some(
+                "Spent the morning rebuilding our feed layout engine from scratch. Sub-millisecond layout passes and crisp Open Graph cards everywhere."
+                    .into(),
+            ),
+            site_name: Some("X".into()),
+            kind: Some("post".into()),
+            author: Some("Alex Rivera".into()),
+            action_label: Some("View post".into()),
+            ..Default::default()
+        }),
+    );
+
+    // 2. Article link with OG cover image, title, and description.
+    let article_url = "https://design-journal.example.test/articles/spatial-cards";
+    s.sample_create_post(
+        format!("Worth reading before we finalize the card spacing:\n{article_url}"),
+        &home,
+        None,
+        Vec::new(),
+    );
+    s.link_previews.insert(
+        article_url.into(),
+        LinkPreviewState::Ready(feed_client::LinkPreview {
+            url: article_url.into(),
+            title: "Designing Tactile Cards for High-Density Feeds".into(),
+            description: Some(
+                "How hairline borders, clean aspect ratios, and automatic Open Graph previews keep links readable without cluttering the stream."
+                    .into(),
+            ),
+            image: Some("/agent-icons/muse.png".into()),
+            site_name: Some("Design Journal".into()),
+            ..Default::default()
+        }),
+    );
+
+    // 1. Solo YouTube video link (URL completely replaced by video OG card + centered play button).
+    let yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    s.sample_create_post(yt_url.into(), &home, None, Vec::new());
+    s.link_previews.insert(
+        yt_url.into(),
+        LinkPreviewState::Ready(feed_client::LinkPreview {
+            url: yt_url.into(),
+            title: "Inside the New Studio Rendering Engine — Full Walkthrough".into(),
+            image: Some("/agent-icons/gemini.png".into()),
+            site_name: Some("YouTube".into()),
+            kind: Some("video".into()),
+            author: Some("Studio Talks".into()),
+            action_label: Some("Watch video".into()),
+            ..Default::default()
+        }),
+    );
+}
+
+fn seed_widgets_showcase(s: &mut State) {
+    let Some(home) = s.feed.as_ref().map(|f| f.home_id.clone()) else {
+        return;
+    };
+    let design = first_space_named(s, "Draft").unwrap_or_else(|| home.clone());
+    let launch = first_space_named(s, "Pronto").unwrap_or_else(|| home.clone());
+
+    let sam = |resp: serde_json::Value| feed_model::Participant {
+        principal_id: "usr_sam".into(),
+        name: "Sam Okafor".into(),
+        avatar_url: Some("text:S:teal".into()),
+        response: resp,
+    };
+    let jo = |resp: serde_json::Value| feed_model::Participant {
+        principal_id: "usr_jo".into(),
+        name: "Jo Lindqvist".into(),
+        avatar_url: Some("text:J:indigo".into()),
+        response: resp,
+    };
+
+    if let Some(feed) = &mut s.feed {
+        feed.posts.clear();
+    }
+
+    // 5. Form ("Questions")
+    s.sample_create_post(
+        "5 · Form — short & long answers, live submit/update, and expandable responses.".into(),
+        &design,
+        None,
+        vec![WidgetDefinition::Form {
+            title: "Weekly demo check-in".into(),
+            fields: vec![
+                feed_model::FormField {
+                    id: "f1".into(),
+                    label: "What shipped this week?".into(),
+                    kind: "short".into(),
+                    required: true,
+                },
+                feed_model::FormField {
+                    id: "f2".into(),
+                    label: "Anything blocked or needing review?".into(),
+                    kind: "long".into(),
+                    required: false,
+                },
+            ],
+            answers: "everyone".into(),
+            closes_at: None,
+            closed: false,
+        }],
+    );
+    if let Some(feed) = &mut s.feed
+        && let Some(w) = feed.posts[0]
+            .artifacts
+            .first_mut()
+            .and_then(|a| a.native_widget.as_mut())
+    {
+        w.response_count = 2;
+        w.responses = Some(vec![
+            feed_model::FormResponse {
+                principal_id: "usr_sam".into(),
+                name: "Sam Okafor".into(),
+                avatar_url: None,
+                answers: BTreeMap::from([
+                    (
+                        "f1".into(),
+                        "Floating glass bar & iOS Share Extension".into(),
+                    ),
+                    (
+                        "f2".into(),
+                        "Need final spacing review on Event cards".into(),
+                    ),
+                ]),
+            },
+            feed_model::FormResponse {
+                principal_id: "usr_jo".into(),
+                name: "Jo Lindqvist".into(),
+                avatar_url: None,
+                answers: BTreeMap::from([(
+                    "f1".into(),
+                    "Updated dark-mode contrast tokens".into(),
+                )]),
+            },
+        ]);
+    }
+
+    // 4. Approval
+    s.sample_create_post(
+        "4 · Approval — add an optional note, Approve or Decline, or Take back.".into(),
+        &launch,
+        None,
+        vec![WidgetDefinition::Approval {
+            title: "Ship native widgets v1.0 to production".into(),
+            details: "All five native widget surfaces verified across macOS, iOS, and Web.".into(),
+            closes_at: None,
+            closed: false,
+        }],
+    );
+
+    // 3. Event
+    s.sample_create_post(
+        "3 · Event — calendar badge, location, named guest list, and Yes / No / Maybe.".into(),
+        &design,
+        None,
+        vec![WidgetDefinition::Event {
+            title: "Design review".into(),
+            description: "Walk through native widget polish and motion details.".into(),
+            starts_at: "2026-01-14T18:00:00.000Z".into(),
+            time_zone: "UTC".into(),
+            ends_at: Some("2026-01-14T19:00:00.000Z".into()),
+            location: "Studio Room B".into(),
+            link: Some("https://example.test/meet".into()),
+            canceled: false,
+            closed: false,
+            guest_list: "named".into(),
+        }],
+    );
+    if let Some(feed) = &mut s.feed
+        && let Some(w) = feed.posts[0]
+            .artifacts
+            .first_mut()
+            .and_then(|a| a.native_widget.as_mut())
+    {
+        w.counts = Some(BTreeMap::from([("going".into(), 2), ("maybe".into(), 1)]));
+        w.participants = vec![sam(json!("going")), jo(json!("going"))];
+    }
+
+    // 2. Checklist
+    s.sample_create_post(
+        "2 · Checklist — shared tasks with attribution avatars and inline item adding.".into(),
+        &launch,
+        None,
+        vec![WidgetDefinition::Checklist {
+            title: "Pre-launch checks".into(),
+            mode: "shared".into(),
+            adding: "anyone".into(),
+            items: vec![
+                feed_model::ChecklistItem {
+                    id: "c1".into(),
+                    label: "Verify dark & light contrast".into(),
+                    archived: false,
+                    added_by: None,
+                },
+                feed_model::ChecklistItem {
+                    id: "c2".into(),
+                    label: "Test inline iOS Share Extension".into(),
+                    archived: false,
+                    added_by: None,
+                },
+                feed_model::ChecklistItem {
+                    id: "c3".into(),
+                    label: "Ship production release".into(),
+                    archived: false,
+                    added_by: None,
+                },
+            ],
+        }],
+    );
+    if let Some(feed) = &mut s.feed
+        && let Some(w) = feed.posts[0]
+            .artifacts
+            .first_mut()
+            .and_then(|a| a.native_widget.as_mut())
+    {
+        w.completed.insert("c1".into(), true);
+        w.completed_by
+            .insert("c1".into(), sam(serde_json::Value::Null));
+    }
+
+    // 1. Poll (single choice + multi-select)
+    s.sample_create_post(
+        "1 · Poll — single choice with full-width result bars and voter avatars.".into(),
+        &home,
+        None,
+        vec![WidgetDefinition::Poll {
+            title: "Which widget should we polish first?".into(),
+            choices: vec![
+                feed_model::Choice {
+                    id: "p1".into(),
+                    label: "Poll & result bars".into(),
+                },
+                feed_model::Choice {
+                    id: "p2".into(),
+                    label: "Event RSVP card".into(),
+                },
+                feed_model::Choice {
+                    id: "p3".into(),
+                    label: "Approval & Schedule".into(),
+                },
+            ],
+            multiple: false,
+            closed: false,
+            closes_at: None,
+            results: "always".into(),
+            voters: Some("named".into()),
+        }],
+    );
+    if let Some(feed) = &mut s.feed
+        && let Some(w) = feed.posts[0]
+            .artifacts
+            .first_mut()
+            .and_then(|a| a.native_widget.as_mut())
+    {
+        w.own_response = json!("p2");
+        w.response_count = 3;
+        w.counts = Some(BTreeMap::from([
+            ("p1".into(), 1),
+            ("p2".into(), 2),
+            ("p3".into(), 0),
+        ]));
+        w.participants = vec![
+            sam(json!("p1")),
+            jo(json!("p2")),
+            feed_model::Participant {
+                principal_id: feed.me.id.clone(),
+                name: feed.me.name.clone(),
+                avatar_url: None,
+                response: json!("p2"),
+            },
+        ];
+    }
+}
 
 /// Where a platform's app finds its workspace.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
-    /// The Zo Feed web app: `https://…` on the Mac, `""` (the page's own) in the browser.
+    /// The Pronto web app: `https://…` on the Mac, `""` (the page's own) in the browser.
     /// None shows the made-up sample workspace.
     pub origin: Option<String>,
+    /// Optional shared App Group directory (iOS) for inline Share Extension context & outbox.
+    pub share_dir: Option<std::path::PathBuf>,
+    /// Optional initial appearance (e.g. from `?theme=light` / `?theme=dark` in the landing preview).
+    pub appearance: Appearance,
 }
 
 fn spec() -> AppSpec<State> {
     AppSpec {
         scenes: SCENES,
         min_size: Some((360.0, 480.0)),
-        setup: Some(|s: &mut State, waker| s.images = Some(ImageCache::new(waker))),
-        // The image cache's waker runs this when a picture finished decoding.
-        poll: Some(|s: &mut State, _, _: &mut Tx| photos::poll(s)),
-        ..AppSpec::new("Zo Feed", (1280.0, 860.0), State::sample, view)
+        setup: Some(|s: &mut State, waker| {
+            s.images = Some(ImageCache::new(waker));
+            photos::want(s);
+        }),
+        poll: Some(|s: &mut State, _, _: &mut Tx| photos::poll(s) | s.poll_outbox()),
+        ..AppSpec::new("Pronto", (1280.0, 860.0), State::sample, view)
     }
 }
 
 /// Runs the app every platform shares.
 pub fn run(config: Config) {
-    let app = App::new(spec());
+    let mut app = App::new(spec())
+        .standard_menus()
+        .on_key_capture(shell::handle_key);
+    for (id, title, menu, chord, action) in [
+        (
+            "new-post",
+            "New Post",
+            "File",
+            "cmd+n",
+            shell::open_new_post as fn(&mut State, &mut Tx),
+        ),
+        ("search", "Search", "Edit", "cmd+k", shell::open_search),
+        ("refresh", "Refresh", "View", "cmd+r", shell::refresh_feed),
+        ("settings", "Settings…", "", "cmd+,", shell::toggle_settings),
+        ("go-feed", "Feed", "View", "cmd+1", |s, _| {
+            if s.feed.is_some() && s.modal.is_none() {
+                s.select_topic(None);
+                s.go(Route::Feed);
+            }
+        }),
+        ("go-spaces", "Spaces", "View", "cmd+2", |s, _| {
+            if s.feed.is_some() && s.modal.is_none() {
+                s.go(Route::Spaces);
+            }
+        }),
+        ("go-activity", "Activity", "View", "cmd+3", |s, _| {
+            if s.feed.is_some() && s.modal.is_none() {
+                s.go(Route::Activity);
+            }
+        }),
+        ("go-contacts", "Contacts", "View", "cmd+4", |s, _| {
+            if s.feed.is_some() && s.modal.is_none() {
+                s.go(Route::Contacts);
+            }
+        }),
+        ("go-profile", "Profile", "View", "cmd+5", |s, _| {
+            if s.modal.is_none()
+                && let Some(me_id) = s.feed.as_ref().map(|f| f.me.id.clone())
+            {
+                s.go(Route::Profile(me_id));
+            }
+        }),
+    ] {
+        let mut item = rune::MenuItem::new(title, action).id(id);
+        if let Ok(shortcut) = chord.parse() {
+            item = item.key_equivalent(shortcut).keys_first();
+        }
+        if !menu.is_empty() {
+            item = item.menu(menu);
+        }
+        app = app.menu_item(item);
+    }
     let handle = app.handle();
-    // Screenshots and scripted checks always draw the sample, and never sign in.
     let origin = config.origin.filter(|_| !rune::is_headless());
+    let share_dir = config.share_dir.filter(|_| !rune::is_headless());
+    let appearance = config.appearance;
     let live = origin.is_some();
     let init_handle = handle.clone();
-    app.init(move || match origin {
-        Some(origin) => State::live(link::Net::new(init_handle, origin)),
-        None => State::sample(),
-    })
-    .on_ready(move |_| {
-        if live {
-            handle.update(|s, _| link::start(s));
+    app.init(move || {
+        let mut s = match origin {
+            Some(origin) => State::live(link::Net::new(init_handle.clone(), origin), init_handle),
+            None => State {
+                handle: Some(init_handle),
+                ..State::sample()
+            },
+        };
+        s.share_dir = share_dir;
+        if appearance != Appearance::System {
+            s.appearance = appearance;
         }
+        s
+    })
+    .on_open_url(|s, url, tx| s.handle_deep_link(url, tx))
+    .on_ready(move |_| {
+        handle.update(move |s, _| {
+            if live {
+                link::start(s);
+            } else {
+                s.sync_share_context();
+                s.drain_share_outbox();
+                link::notify_web_ready();
+            }
+        });
     })
     .run();
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_column_deck_opens_dedups_and_closes_back_to_one() {
+        let mut s = State::sample();
+        let draft = first_space_named(&s, "Draft").expect("sample Draft space");
+        let pronto = first_space_named(&s, "Pronto").expect("sample Pronto space");
+
+        assert!(s.extra_columns.is_empty());
+        assert_eq!(s.primary_column(), Some(FeedColumn::Latest));
+
+        // Open Draft right next to Latest.
+        s.add_column_menu = Some(0);
+        assert!(s.any_popover_open());
+        let draft_key = s.add_feed_column(0, FeedColumn::Profile(draft.clone()));
+        assert!(!s.any_popover_open());
+        assert_eq!(s.extra_columns.len(), 1);
+        assert_eq!(s.extra_columns[0].kind, FeedColumn::Profile(draft.clone()));
+
+        // Re-selecting Draft does not duplicate it.
+        let dup_key = s.add_feed_column(0, FeedColumn::Profile(draft.clone()));
+        assert_eq!(dup_key, draft_key);
+        assert_eq!(s.extra_columns.len(), 1);
+
+        // Open Pronto right next to Draft (index 1).
+        s.add_feed_column(1, FeedColumn::Profile(pronto.clone()));
+        assert_eq!(s.extra_columns.len(), 2);
+        assert_eq!(s.extra_columns[1].kind, FeedColumn::Profile(pronto.clone()));
+
+        // Closing the primary column (0) promotes Draft into primary.
+        s.close_column(0);
+        assert_eq!(s.route, Route::Profile(draft));
+        assert_eq!(s.extra_columns.len(), 1);
+        assert_eq!(s.extra_columns[0].kind, FeedColumn::Profile(pronto));
+
+        // Closing the remaining extra column brings us back to a single feed.
+        s.close_column(1);
+        assert!(s.extra_columns.is_empty());
+
+        // Attempting to close the last remaining feed is a no-op.
+        let route_before = s.route.clone();
+        s.close_column(0);
+        assert_eq!(s.route, route_before);
+        assert!(s.extra_columns.is_empty());
+    }
+
+    #[test]
+    fn keyboard_inset_lifts_status_phone_modals_and_wide_screens() {
+        let vp = (402.0, 874.0);
+        let kb = 336.0;
+        let kb_top = vp.1 - kb;
+
+        // 1. Status / Remote sign-in screen ("Finish signing in") moves up above the keyboard.
+        let mut s = State::sample();
+        s.feed = None;
+        s.link = Link::RemoteSignIn {
+            url: "https://pronto.ooo/auth/native?mode=copy".into(),
+            copied: false,
+            busy: false,
+            error: Some("Paste the approval code from your browser first.".into()),
+        };
+        let mut rt = rune::Runtime::new(s, view, vp, rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        rt.frame(1.0 / 60.0);
+        let (cx, cy) = rt
+            .find("status/remote/code")
+            .expect("approval code input visible");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+        let code_before = rt.presented("status/remote/code").expect("code input").0;
+        rt.set_keyboard_inset(kb);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let scroll_rect = rt.presented("status/scroll").expect("status scroll").0;
+        let code_after = rt.presented("status/remote/code").expect("code input").0;
+        assert!(
+            scroll_rect[1] + scroll_rect[3] <= kb_top,
+            "status scroll viewport must end above keyboard: rect={scroll_rect:?} kb_top={kb_top}"
+        );
+        assert!(
+            code_after[1] < code_before[1] && code_after[1] + code_after[3] <= kb_top,
+            "focused approval code input must move above keyboard: before={code_before:?} after={code_after:?} kb_top={kb_top}"
+        );
+
+        // 2. Phone screens shrink scroll viewport above keyboard and hide floating tab bar.
+        let mut s = State::sample();
+        s.go(Route::Search);
+        let mut rt = rune::Runtime::new(s, view, vp, rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.presented("phone/tabs-wrap").is_some(),
+            "floating tab bar visible when keyboard closed"
+        );
+        rt.set_keyboard_inset(kb);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let page_rect = rt.presented("page/Search").expect("phone page scroll").0;
+        assert!(
+            page_rect[1] + page_rect[3] <= kb_top + 0.5,
+            "phone scroll viewport must end above keyboard: rect={page_rect:?} kb_top={kb_top}"
+        );
+        assert!(
+            rt.presented("phone/tabs-wrap").is_none(),
+            "floating tab bar should hide while software keyboard is open"
+        );
+
+        // 3. Modals (Composer phone sheet & SpaceEditor dialog) stay strictly above keyboard.
+        let mut s = State::sample();
+        s.open_new_composer(None);
+        let mut rt = rune::Runtime::new(s, view, vp, rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        rt.set_keyboard_inset(kb);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let card = rt.presented("modal/card").expect("composer sheet card").0;
+        assert!(
+            card[1] + card[3] <= kb_top,
+            "composer sheet must sit above keyboard: card={card:?} kb_top={kb_top}"
+        );
+
+        let mut s = State::sample();
+        s.modal = Some(Modal::SpaceEditor(Box::new(
+            modals::SpaceEditorState::new_space(),
+        )));
+        let mut rt = rune::Runtime::new(s, view, vp, rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        rt.set_keyboard_inset(kb);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let card = rt.presented("modal/card").expect("space editor dialog").0;
+        assert!(
+            card[1] + card[3] <= kb_top,
+            "dialog modal must sit above keyboard: card={card:?} kb_top={kb_top}"
+        );
+
+        // 4. Wide (iPad) panel shrinks scroll area above software keyboard too.
+        let ipad_vp = (1024.0, 768.0);
+        let ipad_kb = 320.0;
+        let mut s = State::sample();
+        s.go(Route::Search);
+        let mut rt = rune::Runtime::new(s, view, ipad_vp, rune::Env::new(false, 2.0));
+        rt.set_keyboard_inset(ipad_kb);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let panel_rect = rt.presented("panel/Search").expect("wide panel").0;
+        assert!(
+            panel_rect[1] + panel_rect[3] <= ipad_vp.1,
+            "wide panel stays within viewport: {panel_rect:?}"
+        );
+    }
+
+    #[test]
+    fn phone_left_edge_swipe_opens_menu_and_native_hides_download_item() {
+        let vp = (402.0, 874.0);
+        let s = State::sample();
+        let mut rt = rune::Runtime::new(s, view, vp, rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.sidebar_open);
+
+        // Touch swipe right from left edge opens the mobile sidebar.
+        rt.touch(1, rune::TouchPhase::Started, 10.0, 420.0, 0.0);
+        rt.frame(1.0 / 60.0);
+        rt.touch(1, rune::TouchPhase::Moved, 40.0, 420.0, 0.016);
+        rt.frame(1.0 / 60.0);
+        rt.touch(1, rune::TouchPhase::Moved, 130.0, 420.0, 0.032);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.sidebar_drag.is_some(),
+            "edge drag tracks finger live before release"
+        );
+        rt.touch(1, rune::TouchPhase::Ended, 140.0, 420.0, 0.048);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.sidebar_open,
+            "left-edge swipe past threshold must open mobile menu"
+        );
+        assert!(rt.state.sidebar_drag.is_none());
+
+        // Native builds hide the "Native app" download item in the phone sidebar.
+        assert!(
+            rt.presented("phone-nav/native-app").is_none(),
+            "native iOS/desktop builds must not show Native app download row in phone sidebar"
+        );
+
+        // Native builds also hide it in the desktop sidebar & Settings popover.
+        let mut ds = State::sample();
+        ds.sidebar_open = true;
+        ds.settings_open = true;
+        let mut drt = rune::Runtime::new(ds, view, (1280.0, 800.0), rune::Env::new(false, 2.0));
+        drt.frame(1.0 / 60.0);
+        assert!(
+            drt.presented("nav/settings/native-app").is_none(),
+            "native desktop builds must not show Native app download item in desktop sidebar"
+        );
+        assert!(
+            drt.presented("settings/native-app").is_none(),
+            "native desktop builds must not show Native app download item in settings popover"
+        );
+    }
 }

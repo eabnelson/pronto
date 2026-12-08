@@ -1,0 +1,1482 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zo Feed — Native Widgets Canvas</title>
+<style>
+  :root, [data-theme="light"] {
+    --bg-canvas: #f4f4f6;
+    --bg-dot: rgba(0, 0, 0, 0.075);
+    --topbar-bg: rgba(255, 255, 255, 0.84);
+    --card: #ffffff;
+    --raised: #f2f2f4;
+    --raised-hover: #e9e9ed;
+    --text: #111113;
+    --muted: #6e6e73;
+    --line: rgba(0, 0, 0, 0.10);
+    --accent: #007aff;
+    --accent-soft: rgba(0, 122, 255, 0.13);
+    --accent-bar: rgba(0, 122, 255, 0.18);
+    --bar-neutral: rgba(0, 0, 0, 0.08);
+    --success: #1f9d4c;
+    --success-soft: rgba(31, 157, 76, 0.13);
+    --warning: #e08600;
+    --danger: #d93025;
+    --danger-soft: rgba(217, 48, 37, 0.13);
+    --primary-bg: #111113;
+    --primary-fg: #ffffff;
+    --shadow: 0 2px 12px rgba(0, 0, 0, 0.05);
+  }
+  [data-theme="dark"] {
+    --bg-canvas: #0b0b0c;
+    --bg-dot: rgba(255, 255, 255, 0.07);
+    --topbar-bg: rgba(20, 20, 22, 0.84);
+    --card: #151517;
+    --raised: #222225;
+    --raised-hover: #2c2c30;
+    --text: #f5f5f7;
+    --muted: #98989f;
+    --line: rgba(255, 255, 255, 0.11);
+    --accent: #0a84ff;
+    --accent-soft: rgba(10, 132, 255, 0.16);
+    --accent-bar: rgba(10, 132, 255, 0.22);
+    --bar-neutral: rgba(255, 255, 255, 0.09);
+    --success: #30d158;
+    --success-soft: rgba(48, 209, 88, 0.15);
+    --warning: #ff9f0a;
+    --danger: #ff453a;
+    --danger-soft: rgba(255, 69, 58, 0.15);
+    --primary-bg: #f5f5f7;
+    --primary-fg: #111113;
+    --shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(var(--bg-dot) 1px, transparent 1px);
+    background-size: 20px 20px;
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    font-size: 15px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Floating studio top bar */
+  .topbar-wrap {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    padding: 14px 24px 8px;
+  }
+  .topbar {
+    max-width: 1560px;
+    margin: 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    padding: 10px 16px;
+    border-radius: 16px;
+    background: var(--topbar-bg);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    margin-right: 6px;
+  }
+  .brand-mark {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    background: var(--text);
+    color: var(--card);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .divider {
+    width: 1px;
+    height: 22px;
+    background: var(--line);
+  }
+  .seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--raised);
+  }
+  .seg button {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font: 600 12.5px/1 inherit;
+    padding: 6px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .seg button:hover { color: var(--text); }
+  .seg button.active {
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.12);
+  }
+  .spacer { flex: 1 1 auto; }
+  .reset-btn {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
+    font: 600 12.5px/1 inherit;
+    padding: 7px 12px;
+    border-radius: 9px;
+    cursor: pointer;
+  }
+  .reset-btn:hover { background: var(--raised); }
+
+  /* Full-screen canvas board */
+  .board {
+    max-width: 1560px;
+    margin: 0 auto;
+    padding: 18px 24px 64px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+    gap: 24px;
+    align-items: start;
+  }
+  .board.focus-single {
+    grid-template-columns: minmax(320px, 580px);
+    justify-content: center;
+  }
+  .board.phone-mode {
+    grid-template-columns: repeat(auto-fit, 375px);
+    justify-content: center;
+  }
+  .board.side-by-side {
+    grid-template-columns: 1fr;
+    gap: 28px;
+  }
+  .board.compare-mode {
+    grid-template-columns: 1fr;
+    gap: 36px;
+  }
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(290px, 1fr));
+    gap: 18px;
+    align-items: start;
+  }
+  .board.compare-phone .compare-grid {
+    grid-template-columns: repeat(auto-fit, 375px);
+    justify-content: center;
+  }
+  @media (max-width: 1320px) {
+    .compare-grid { grid-template-columns: repeat(2, minmax(300px, 1fr)); }
+  }
+  @media (max-width: 720px) {
+    .compare-grid { grid-template-columns: 1fr; }
+  }
+  .look-col {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    min-width: 0;
+  }
+  .look-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 4px;
+  }
+  .look-name {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+    letter-spacing: -0.01em;
+  }
+  .look-desc {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .seg.look-seg {
+    background: color-mix(in srgb, var(--accent) 12%, var(--raised));
+    border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  }
+  .seg.look-seg button.active {
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .sbs-pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 960px) {
+    .sbs-pair { grid-template-columns: 1fr; }
+  }
+  .theme-frame {
+    padding: 20px;
+    border-radius: 20px;
+    background: var(--bg-canvas);
+    border: 1px solid var(--line);
+    color: var(--text);
+  }
+  .theme-tag {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 10px;
+  }
+
+  /* Artboard block */
+  .artboard {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .artboard-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 0 4px;
+  }
+  .artboard-title {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-right: 4px;
+  }
+  .state-chip {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    font: 500 11.5px/1 inherit;
+    padding: 5px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  .state-chip:hover { color: var(--text); background: var(--raised); }
+  .state-chip.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* Widget card (mirrors crates/feed-ui/src/widget.rs) */
+  .w-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+  }
+  .w-header {
+    padding: 14px 16px 10px;
+    font-size: 15.5px;
+    font-weight: 650;
+    color: var(--text);
+  }
+  .w-body {
+    padding: 0 16px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .w-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 16px 13px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .w-close-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font: 500 12px/1 inherit;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .w-close-btn:hover { background: var(--raised); color: var(--text); }
+
+  /* Full-width option pills */
+  .opt-pill {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 48px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: var(--raised);
+    color: var(--text);
+    text-align: left;
+    font: 400 15px/1.3 inherit;
+    overflow: hidden;
+    cursor: pointer;
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .opt-pill:disabled { cursor: default; opacity: 0.88; }
+  .opt-pill:not(:disabled):not(.selected):not(.check-selected):hover { background: var(--raised-hover); }
+  .opt-pill.selected { background: var(--accent-soft); border-color: transparent; }
+  .opt-pill.selected:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 18%, var(--card)); }
+  .opt-pill.check-selected { background: var(--accent-soft); border-color: transparent; }
+  .opt-pill.check-selected:not(:disabled):hover { background: var(--accent-soft); }
+  .opt-bar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    background: var(--bar-neutral);
+    transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    pointer-events: none;
+  }
+  .opt-pill.selected .opt-bar { background: var(--accent-bar); }
+  .opt-content {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .opt-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .opt-pill.selected .opt-text { color: var(--accent); font-weight: 550; }
+  .opt-text.strike { text-decoration: line-through; color: var(--muted); }
+
+  .faces {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .face {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    background: var(--raised);
+    border: 2px solid var(--card);
+    color: #FFFFFF;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: -7px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  }
+  .face.overflow {
+    background: var(--raised);
+    color: var(--text);
+    font-size: 11.5px;
+  }
+  .face:first-child { margin-left: 0; }
+  .opt-pct {
+    position: relative;
+    z-index: 1;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    min-width: 32px;
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .checklist-scroll {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 288px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  .checklist-scroll .opt-pill { flex-shrink: 0; }
+  .inline-row { display: flex; align-items: center; gap: 8px; }
+  .w-input, .w-textarea {
+    width: 100%;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: var(--raised);
+    color: var(--text);
+    font: 400 14.5px/1.4 inherit;
+    padding: 9px 12px;
+    outline: none;
+    transition: border-color 0.14s;
+  }
+  .w-input:focus, .w-textarea:focus { border-color: var(--accent); }
+  .w-textarea { min-height: 70px; resize: vertical; }
+
+  .btn-primary {
+    appearance: none;
+    border: none;
+    background: var(--primary-bg);
+    color: var(--primary-fg);
+    font: 600 13.5px/1 inherit;
+    height: 38px;
+    padding: 0 16px;
+    border-radius: 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .btn-primary:disabled { background: var(--raised); color: var(--muted); cursor: default; }
+  .btn-outline {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
+    font: 600 13.5px/1 inherit;
+    height: 38px;
+    padding: 0 14px;
+    border-radius: 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .btn-outline:hover { background: var(--raised); }
+  .btn-subtle {
+    appearance: none;
+    border: none;
+    background: var(--raised);
+    color: var(--text);
+    font: 600 13px/1 inherit;
+    height: 38px;
+    padding: 0 14px;
+    border-radius: 10px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .btn-subtle:disabled { color: var(--muted); cursor: default; }
+
+  .ev-header { display: flex; align-items: center; gap: 12px; padding: 14px 16px 10px; }
+  .cal-badge {
+    width: 46px;
+    height: 46px;
+    border-radius: 11px;
+    background: var(--raised);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .cal-mon { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: var(--danger); line-height: 1.1; }
+  .cal-day { font-size: 19px; font-weight: 700; color: var(--text); line-height: 1.1; }
+  .ev-meta-line { font-size: 13px; color: var(--muted); }
+  .rsvp-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 2px; }
+  .rsvp-btn {
+    appearance: none;
+    height: 38px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: var(--raised);
+    color: var(--text);
+    font: 600 13.5px/1 inherit;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .rsvp-btn:disabled { cursor: default; opacity: 0.7; }
+  .rsvp-btn.selected { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+  .status-dot-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
+  .banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .banner.success { background: var(--success-soft); color: var(--success); }
+  .banner.danger { background: var(--danger-soft); color: var(--danger); }
+
+  .slot-row { display: flex; align-items: center; gap: 6px; }
+  .pick-btn {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--accent);
+    font: 600 12px/1 inherit;
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 8px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .pick-btn:hover { background: var(--raised); }
+
+  .field-wrap { display: flex; flex-direction: column; gap: 5px; }
+  .field-label { font-size: 13px; font-weight: 600; color: var(--text); }
+  .link-btn {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font: 600 13px/1 inherit;
+    padding: 4px 0;
+    cursor: pointer;
+    text-align: left;
+  }
+  .answer-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--raised);
+  }
+  .answer-card .name { font-size: 13px; font-weight: 600; }
+  .answer-card .line { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+  .muted-small { font-size: 13px; color: var(--muted); }
+  .note-quote { font-size: 13px; color: var(--muted); font-style: italic; }
+
+  /* =====================================================================
+     LOOK 2: APPLE NATIVE (Current 16px/10px shapes, Apple depth & borderless selection)
+     ===================================================================== */
+  [data-look="apple"] .w-card {
+    border-radius: 16px;
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.05),
+      0 8px 24px rgba(0, 0, 0, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  [data-theme="dark"] [data-look="apple"] .w-card {
+    background: linear-gradient(180deg, #1b1b1f 0%, #151518 100%);
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  }
+  [data-look="apple"] .w-header {
+    padding: 16px 16px 10px;
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+  }
+  [data-look="apple"] .w-body {
+    padding: 0 16px 10px;
+    gap: 7px;
+  }
+  [data-look="apple"] .w-footer {
+    padding: 6px 16px 13px;
+  }
+  [data-look="apple"] .opt-pill {
+    border-radius: 10px;
+    border: none;
+    min-height: 48px;
+    padding: 8px 14px;
+    transition: transform 0.12s cubic-bezier(0.22, 1, 0.36, 1), background 0.14s;
+  }
+  [data-look="apple"] .opt-pill:not(:disabled):active { transform: scale(0.99); }
+  [data-look="apple"] .opt-pill.selected {
+    background: color-mix(in srgb, var(--accent) 11%, var(--card));
+    border: none;
+  }
+  [data-look="apple"] .opt-pill.selected:not(:disabled):hover {
+    background: color-mix(in srgb, var(--accent) 14%, var(--card));
+  }
+  [data-look="apple"] .opt-pill.selected .opt-bar {
+    background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 24%, transparent), color-mix(in srgb, var(--accent) 14%, transparent));
+  }
+  [data-look="apple"] .opt-pill.check-selected,
+  [data-look="apple"] .opt-pill.check-selected:not(:disabled):hover {
+    background: color-mix(in srgb, var(--accent) 10%, var(--card));
+    border: none;
+  }
+  [data-look="apple"] .ev-header { padding: 16px 16px 10px; gap: 12px; }
+  [data-look="apple"] .cal-badge {
+    width: 46px;
+    height: 48px;
+    border-radius: 11px;
+    overflow: hidden;
+    justify-content: flex-start;
+    background: var(--raised);
+    border: 1px solid var(--line);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  }
+  [data-look="apple"] .cal-mon {
+    width: 100%;
+    text-align: center;
+    padding: 3px 0 2px;
+    background: #ff3b30;
+    color: #ffffff;
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
+  }
+  [data-look="apple"] .cal-day {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    font-size: 19px;
+    letter-spacing: -0.02em;
+  }
+  [data-look="apple"] .rsvp-row {
+    gap: 3px;
+    padding: 3px;
+    border-radius: 11px;
+    background: var(--raised);
+  }
+  [data-look="apple"] .rsvp-btn {
+    height: 34px;
+    border-radius: 8px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+  }
+  [data-look="apple"] .rsvp-btn:not(:disabled):not(.selected):hover {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 5%, transparent);
+  }
+  [data-look="apple"] .rsvp-btn.selected {
+    background: var(--card);
+    color: var(--text);
+    border: none;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+  }
+  [data-theme="dark"] [data-look="apple"] .rsvp-btn.selected {
+    background: #36363c;
+    color: #ffffff;
+    box-shadow: 0 1px 5px rgba(0, 0, 0, 0.36);
+  }
+  [data-look="apple"] .btn-primary,
+  [data-look="apple"] .btn-outline,
+  [data-look="apple"] .btn-subtle,
+  [data-look="apple"] .w-input,
+  [data-look="apple"] .w-textarea,
+  [data-look="apple"] .banner,
+  [data-look="apple"] .answer-card {
+    border-radius: 10px;
+  }
+  [data-look="apple"] .w-input:focus,
+  [data-look="apple"] .w-textarea:focus {
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  /* =====================================================================
+     LOOK 3: EDITORIAL (Calm hairline list, sleek bottom bar, paper & ink)
+     ===================================================================== */
+  [data-look="editorial"] .w-card {
+    border-radius: 18px;
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 8px 24px rgba(0, 0, 0, 0.04);
+  }
+  [data-theme="dark"] [data-look="editorial"] .w-card {
+    background: #131315;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  }
+  [data-look="editorial"] .w-header {
+    padding: 18px 20px 12px;
+    font-size: 16.5px;
+    font-weight: 650;
+    letter-spacing: -0.022em;
+    line-height: 1.3;
+  }
+  [data-look="editorial"] .w-body {
+    padding: 0 20px 14px;
+    gap: 2px;
+  }
+  [data-look="editorial"] .w-body > .inline-row,
+  [data-look="editorial"] .w-body > .field-wrap,
+  [data-look="editorial"] .w-body > .banner,
+  [data-look="editorial"] .w-body > .answer-card,
+  [data-look="editorial"] .w-body > .rsvp-row,
+  [data-look="editorial"] .w-body > .status-dot-row,
+  [data-look="editorial"] .w-body > .w-input {
+    margin-top: 6px;
+  }
+  [data-look="editorial"] .w-footer {
+    padding: 11px 20px 13px;
+    border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+    font-size: 12px;
+  }
+  [data-look="editorial"] .checklist-scroll { gap: 0; }
+  [data-look="editorial"] .opt-pill {
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+    border-radius: 0;
+    padding: 11px 4px 14px;
+    min-height: 50px;
+  }
+  [data-look="editorial"] .opt-pill:last-of-type { border-bottom-color: transparent; }
+  [data-look="editorial"] .opt-pill:not(:disabled):hover {
+    background: color-mix(in srgb, var(--raised) 55%, transparent);
+    border-radius: 10px;
+    padding-left: 10px;
+    padding-right: 10px;
+    margin: 0 -6px;
+    width: calc(100% + 12px);
+  }
+  [data-look="editorial"] .opt-pill.selected { border-color: color-mix(in srgb, var(--line) 65%, transparent); }
+  [data-look="editorial"] .opt-pill.selected.no-bar {
+    background: var(--accent-soft);
+    border-radius: 10px;
+    padding-left: 10px;
+    padding-right: 10px;
+    margin: 0 -6px;
+    width: calc(100% + 12px);
+    border-bottom-color: transparent;
+  }
+  [data-look="editorial"] .opt-pill.check-selected {
+    background: transparent;
+  }
+  /* Sleek 4px bottom progress bar instead of full-row fill */
+  [data-look="editorial"] .opt-bar {
+    top: auto;
+    bottom: 4px;
+    left: 4px;
+    height: 3.5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 20%, transparent);
+    max-width: calc(100% - 8px);
+  }
+  [data-look="editorial"] .opt-pill.selected .opt-bar {
+    background: var(--accent);
+  }
+  [data-look="editorial"] .opt-pct {
+    font-variant-numeric: tabular-nums;
+    font-weight: 650;
+    color: var(--text);
+    opacity: 0.72;
+  }
+  [data-look="editorial"] .opt-pill.selected .opt-pct {
+    color: var(--accent);
+    opacity: 1;
+  }
+  [data-look="editorial"] .ev-header {
+    padding: 18px 20px 12px;
+    gap: 16px;
+    align-items: stretch;
+  }
+  [data-look="editorial"] .cal-badge {
+    width: auto;
+    min-width: 44px;
+    height: auto;
+    background: transparent;
+    border-radius: 0;
+    padding-right: 16px;
+    border-right: 1px solid var(--line);
+    align-items: flex-start;
+  }
+  [data-look="editorial"] .cal-mon {
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  [data-look="editorial"] .cal-day {
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
+  }
+  [data-look="editorial"] .rsvp-btn {
+    border-radius: 999px;
+    background: transparent;
+    border: 1px solid var(--line);
+    height: 37px;
+  }
+  [data-look="editorial"] .rsvp-btn:not(:disabled):hover {
+    background: var(--raised);
+  }
+  [data-look="editorial"] .rsvp-btn.selected {
+    background: var(--primary-bg);
+    border-color: var(--primary-bg);
+    color: var(--primary-fg);
+  }
+  [data-look="editorial"] .w-input,
+  [data-look="editorial"] .w-textarea {
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  [data-look="editorial"] .answer-card {
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+    border-radius: 12px;
+  }
+
+  /* =====================================================================
+     LOOK 4: MINIMAL (Monochrome ink, 3px precision bar, crisp architecture)
+     ===================================================================== */
+  [data-look="minimal"] .w-card {
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    box-shadow: none;
+  }
+  [data-theme="dark"] [data-look="minimal"] .w-card { background: #111113; }
+  [data-look="minimal"] .w-header {
+    padding: 18px 18px 12px;
+    font-size: 15.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  [data-look="minimal"] .w-body {
+    padding: 0 18px 14px;
+    gap: 6px;
+  }
+  [data-look="minimal"] .w-footer {
+    padding: 8px 18px 14px;
+    font-size: 12px;
+  }
+  [data-look="minimal"] .opt-pill {
+    border-radius: 8px;
+    min-height: 46px;
+    padding: 8px 13px;
+    background: color-mix(in srgb, var(--raised) 65%, transparent);
+    border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  }
+  [data-look="minimal"] .opt-pill.selected {
+    border-color: color-mix(in srgb, var(--text) 30%, transparent);
+    box-shadow: inset 3px 0 0 var(--text);
+  }
+  [data-look="minimal"] .opt-pill.selected.no-bar {
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
+  [data-look="minimal"] .opt-pill.selected .opt-text {
+    color: var(--text);
+    font-weight: 600;
+  }
+  [data-look="minimal"] .opt-bar {
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+  }
+  [data-look="minimal"] .opt-pill.selected .opt-bar {
+    background: color-mix(in srgb, var(--text) 12%, transparent);
+  }
+  [data-look="minimal"] .opt-pill.check-selected {
+    background: transparent;
+    border-color: transparent;
+  }
+  [data-look="minimal"] .cal-badge {
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: transparent;
+  }
+  [data-look="minimal"] .cal-mon {
+    color: var(--muted);
+    font-size: 9.5px;
+  }
+  [data-look="minimal"] .rsvp-btn {
+    border-radius: 8px;
+    background: transparent;
+    border: 1px solid var(--line);
+    height: 37px;
+  }
+  [data-look="minimal"] .rsvp-btn:not(:disabled):hover { background: var(--raised); }
+  [data-look="minimal"] .rsvp-btn.selected {
+    background: var(--primary-bg);
+    border-color: var(--primary-bg);
+    color: var(--primary-fg);
+  }
+  [data-look="minimal"] .btn-primary,
+  [data-look="minimal"] .btn-outline,
+  [data-look="minimal"] .btn-subtle,
+  [data-look="minimal"] .w-input,
+  [data-look="minimal"] .w-textarea,
+  [data-look="minimal"] .banner,
+  [data-look="minimal"] .answer-card {
+    border-radius: 8px;
+  }
+  [data-look="minimal"] .w-input,
+  [data-look="minimal"] .w-textarea {
+    background: transparent;
+    border: 1px solid var(--line);
+  }
+  [data-look="minimal"] .w-input:focus,
+  [data-look="minimal"] .w-textarea:focus { border-color: var(--text); }
+</style>
+</head>
+<body>
+<div class="topbar-wrap">
+  <div class="topbar">
+    <div class="brand">
+      <span class="brand-mark">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+          <path d="M5 10.2C7.5 8.6 9.8 8.6 12 10.2C14.2 11.8 16.5 11.8 19 10.2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+          <path d="M5 15.2C7.2 13.8 9.2 13.8 11.2 15.2C12.8 16.3 14.3 16.3 15.8 15.4" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span>Zo Feed Widgets</span>
+    </div>
+
+    <div class="seg" id="filter-seg"></div>
+    <div class="divider"></div>
+    <div class="seg look-seg" id="look-seg">
+      <button type="button" data-look-mode="compare" class="active">Compare 4</button>
+      <button type="button" data-look-mode="current">Current</button>
+      <button type="button" data-look-mode="apple">Apple Native</button>
+      <button type="button" data-look-mode="editorial">Editorial</button>
+      <button type="button" data-look-mode="minimal">Minimal</button>
+    </div>
+    <div class="divider"></div>
+    <div class="seg" id="theme-seg">
+      <button type="button" data-theme-mode="dark" class="active">Dark</button>
+      <button type="button" data-theme-mode="light">Light</button>
+      <button type="button" data-theme-mode="both">Side-by-Side</button>
+    </div>
+    <div class="seg" id="width-seg">
+      <button type="button" data-width-mode="grid" class="active">Grid</button>
+      <button type="button" data-width-mode="phone">Phone 375px</button>
+    </div>
+    <div class="seg" id="role-seg">
+      <button type="button" data-role-mode="editor" class="active">Editor</button>
+      <button type="button" data-role-mode="member">Member</button>
+      <button type="button" data-role-mode="viewer">Viewer</button>
+    </div>
+
+    <div class="spacer"></div>
+    <button type="button" class="reset-btn" id="btn-reset">Reset mock data</button>
+  </div>
+</div>
+
+<main class="board" id="board"></main>
+
+<script>
+const PEOPLE = {
+  me: { id: "me", name: "Alex Rivera", init: "A", bg: "#2563EB" },
+  sam: { id: "sam", name: "Sam Okafor", init: "S", bg: "#0D9488" },
+  jo: { id: "jo", name: "Jo Lindqvist", init: "J", bg: "#4F46E5" },
+  scout: { id: "scout", name: "Scout", init: "Sc", bg: "#EA580C" },
+};
+
+const WIDGET_TABS = [
+  { id: "all", label: "All 5" },
+  { id: "poll", label: "Poll" },
+  { id: "checklist", label: "Checklist" },
+  { id: "event", label: "Event" },
+  { id: "approval", label: "Approval" },
+  { id: "form", label: "Form" },
+];
+
+let activeFilter = "all";
+let lookMode = "apple"; // compare | current | apple | editorial | minimal
+let themeMode = "dark"; // dark | light | both
+let widthMode = "grid"; // grid | phone
+let roleMode = "editor"; // editor | member | viewer
+
+const LOOKS = [
+  { id: "current", name: "Current", desc: "Filled pills + flat wash" },
+  { id: "apple", name: "Apple Native", desc: "16/10px shapes, soft depth, no selected borders" },
+  { id: "editorial", name: "Editorial", desc: "Hairline rows & slender bars" },
+  { id: "minimal", name: "Minimal", desc: "Monochrome ink & 3px edge" },
+];
+
+function makeInitialState() {
+  return {
+    poll: {
+      preset: "single",
+      title: "Which day works for the launch review?",
+      multiple: false,
+      results: "always",
+      closed: false,
+      choices: [
+        { id: "c1", label: "Tuesday", voters: [] },
+        { id: "c2", label: "Wednesday", voters: ["sam", "jo"] },
+        { id: "c3", label: "Thursday", voters: ["me"] },
+      ],
+    },
+    checklist: {
+      preset: "shared",
+      title: "Pre-launch checks",
+      mode: "shared",
+      canAdd: true,
+      expanded: false,
+      draft: "",
+      items: [
+        { id: "i1", label: "Verify dark & light contrast", done: true, by: "sam" },
+        { id: "i2", label: "Test inline iOS Share Extension", done: false, by: null },
+        { id: "i3", label: "Sign macOS & iOS builds", done: false, by: null },
+      ],
+    },
+    event: {
+      preset: "open",
+      title: "Design review",
+      month: "JAN",
+      day: "14",
+      time: "Wed, Jan 14, 6:00 – 7:00 PM",
+      location: "Studio Room B",
+      description: "Walk through native widget polish and motion timing.",
+      link: "https://example.test/meet",
+      closed: false,
+      canceled: false,
+      own: null,
+      going: ["sam", "jo"],
+      maybe: ["scout"],
+    },
+    approval: {
+      preset: "pending",
+      title: "Ship native widgets v1.0 to production",
+      details: "All five native widget surfaces verified across macOS, iOS, and Web.",
+      closed: false,
+      noteDraft: "",
+      decision: null,
+    },
+    form: {
+      preset: "blank",
+      title: "Weekly demo check-in",
+      answersVis: "everyone",
+      closed: false,
+      showAnswers: false,
+      fields: [
+        { id: "f1", label: "What shipped this week?", kind: "short", required: true },
+        { id: "f2", label: "Anything blocked or needing review?", kind: "long", required: false },
+      ],
+      drafts: { f1: "", f2: "" },
+      ownAnswers: {},
+      responses: [
+        {
+          id: "sam",
+          name: "Sam Okafor",
+          answers: {
+            f1: "Floating glass bar & iOS Share Extension",
+            f2: "Need final spacing review on Event cards",
+          },
+        },
+        {
+          id: "jo",
+          name: "Jo Lindqvist",
+          answers: { f1: "Updated dark-mode contrast tokens" },
+        },
+      ],
+    },
+  };
+}
+
+let state = makeInitialState();
+
+const canEdit = () => roleMode === "editor";
+const canParticipate = () => roleMode !== "viewer";
+const canDecide = () => roleMode === "editor";
+
+function esc(s) {
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function facesHTML(ids) {
+  if (!ids.length) return "";
+  const shown = ids.slice(0, 4);
+  const extra = ids.length - shown.length;
+  let out = '<span class="faces">';
+  if (extra > 0) out += `<span class="face overflow">+${extra}</span>`;
+  for (const id of shown) {
+    const p = PEOPLE[id] || { init: id[0]?.toUpperCase() || "?", bg: "#475569" };
+    out += `<span class="face" style="background:${p.bg}" title="${esc(p.name || id)}">${esc(p.init)}</span>`;
+  }
+  return out + "</span>";
+}
+
+function applyPreset(kind, p) {
+  const fresh = makeInitialState()[kind];
+  fresh.preset = p;
+  if (kind === "poll") {
+    if (p === "multi") {
+      fresh.multiple = true;
+      fresh.title = "Find a time for the design critique";
+      fresh.choices = [
+        { id: "c1", label: "Thu, Jan 15 · 4:00 PM", voters: ["sam", "jo"] },
+        { id: "c2", label: "Thu, Jan 15 · 6:30 PM", voters: ["sam", "me"] },
+        { id: "c3", label: "Fri, Jan 16 · 3:00 PM", voters: ["jo"] },
+      ];
+    }
+    if (p === "hidden") { fresh.results = "after_voting"; fresh.choices[2].voters = []; }
+    if (p === "closed") { fresh.closed = true; }
+  } else if (kind === "checklist") {
+    if (p === "personal") { fresh.mode = "personal"; fresh.canAdd = false; fresh.title = "My review checklist"; }
+    if (p === "long") {
+      fresh.items.push(
+        { id: "i4", label: "Check VoiceOver labels on modals", done: true, by: "jo" },
+        { id: "i5", label: "Verify 256 KB chunked uploads", done: false, by: null },
+        { id: "i6", label: "Confirm iPad split-view padding", done: false, by: null },
+        { id: "i7", label: "Update release notes", done: false, by: null },
+        { id: "i8", label: "Tag v1.0 release", done: false, by: null },
+      );
+    }
+    if (p === "done") { fresh.items = fresh.items.map((it) => ({ ...it, done: true, by: it.by || "me" })); }
+  } else if (kind === "event") {
+    if (p === "named") { fresh.own = "going"; fresh.going = ["me", "sam", "jo"]; }
+    if (p === "closed") { fresh.closed = true; fresh.own = "going"; fresh.going = ["me", "sam", "jo"]; }
+    if (p === "canceled") { fresh.canceled = true; fresh.closed = true; }
+  } else if (kind === "approval") {
+    if (p === "approved") { fresh.decision = { value: "approved", by: "me", note: "Looks clean across light and dark — ship it." }; }
+    if (p === "declined") { fresh.decision = { value: "declined", by: "sam", note: "Let's tighten spacing on phone widths first." }; }
+    if (p === "closed") { fresh.closed = true; }
+  } else if (kind === "form") {
+    if (p === "submitted") {
+      fresh.drafts = { f1: "Full-screen Widget Canvas", f2: "Ready for design critique" };
+      fresh.ownAnswers = { ...fresh.drafts };
+      fresh.responses.unshift({ id: "me", name: "Alex Rivera", answers: { ...fresh.ownAnswers } });
+      fresh.showAnswers = true;
+    }
+    if (p === "author") { fresh.answersVis = "author"; fresh.responses = null; }
+    if (p === "closed") { fresh.closed = true; fresh.ownAnswers = { f1: "Native iOS Share Extension", f2: "All checks green" }; }
+  }
+  state[kind] = fresh;
+  render();
+}
+
+function renderPollCard() {
+  const w = state.poll;
+  const votedAny = w.choices.some((c) => c.voters.includes("me"));
+  const total = w.choices.reduce((s, c) => s + c.voters.length, 0);
+  const showResults = w.results !== "after_voting" || votedAny || w.closed;
+  const interactive = canParticipate() && !w.closed;
+
+  const opts = w.choices.map((c) => {
+    const mine = c.voters.includes("me");
+    const pct = showResults && total > 0 ? Math.round((c.voters.length / total) * 100) : 0;
+    const barW = showResults && c.voters.length > 0 ? Math.max(4, pct) : 0;
+    return `
+      <button type="button" class="opt-pill ${mine ? "selected" : ""} ${barW === 0 ? "no-bar" : ""}" data-poll-vote="${c.id}" ${interactive ? "" : "disabled"}>
+        ${barW > 0 ? `<span class="opt-bar" style="width:${barW}%"></span>` : ""}
+        <span class="opt-content">
+          <span class="opt-text">${esc(c.label)}</span>
+        </span>
+        ${showResults ? facesHTML(c.voters) : ""}
+        ${showResults && total > 0 ? `<span class="opt-pct">${pct}%</span>` : ""}
+      </button>`;
+  }).join("");
+
+  let status = w.multiple
+    ? `${new Set(w.choices.flatMap((c) => c.voters)).size} answered${w.closed ? " · Closed" : " · Pick as many as you like"}`
+    : !showResults ? "Results shown after voting"
+    : `${total === 1 ? "1 vote" : `${total} votes`}${w.closed ? " · Closed" : ""}`;
+
+  return `<div class="w-card">
+    <div class="w-header">${esc(w.title)}</div>
+    <div class="w-body">${opts}</div>
+    <div class="w-footer">
+      <span>${esc(status)}</span>
+      ${!w.closed && canEdit() ? '<button type="button" class="w-close-btn" data-close="poll">Close responses</button>' : ""}
+    </div>
+  </div>`;
+}
+
+function renderChecklistCard() {
+  const w = state.checklist;
+  const done = w.items.filter((i) => i.done).length;
+  const interactive = canParticipate();
+  const rows = w.items.map((it) => `
+    <button type="button" class="opt-pill ${it.done ? "check-selected" : ""}" data-check="${it.id}" ${interactive ? "" : "disabled"}>
+      <span class="opt-content">
+        <span class="opt-text ${it.done ? "strike" : ""}">${esc(it.label)}</span>
+      </span>
+      ${it.done && it.by ? facesHTML([it.by]) : ""}
+    </button>`).join("");
+  const listHTML = w.items.length > 5 ? `<div class="checklist-scroll">${rows}</div>` : rows;
+  const add = w.canAdd && interactive ? `
+    <div class="inline-row">
+      <input class="w-input" data-check-draft placeholder="Add an item" value="${esc(w.draft)}" />
+      <button type="button" class="btn-subtle" data-check-add ${w.draft.trim() ? "" : "disabled"}>Add</button>
+    </div>` : "";
+  return `<div class="w-card">
+    <div class="w-header">${esc(w.title)}</div>
+    <div class="w-body">${listHTML}${add}</div>
+    <div class="w-footer"><span>${done}/${w.items.length} done${w.mode === "personal" ? " · Your copy" : ""}</span></div>
+  </div>`;
+}
+
+function renderEventCard() {
+  const w = state.event;
+  const interactive = canParticipate() && !w.closed && !w.canceled;
+  const btns = [["going","Yes"],["not_going","No"],["maybe","Maybe"]].map(([id,lbl]) =>
+    `<button type="button" class="rsvp-btn ${w.own === id ? "selected" : ""}" data-rsvp="${id}" ${interactive ? "" : "disabled"}>${lbl}</button>`
+  ).join("");
+  return `<div class="w-card">
+    <div class="ev-header">
+      <div class="cal-badge"><span class="cal-mon">${esc(w.month)}</span><span class="cal-day">${esc(w.day)}</span></div>
+      <div>
+        <div style="font-weight:650;font-size:15.5px">${esc(w.title)}</div>
+        <div class="ev-meta-line">${esc(w.time)}</div>
+      </div>
+    </div>
+    <div class="w-body">
+      <div class="ev-meta-line">📍 ${esc(w.location)} · <span style="color:var(--accent)">Event link</span></div>
+      <div style="font-size:14.5px">${esc(w.description)}</div>
+      <div class="inline-row" style="margin-top:2px">
+        <span class="muted-small">${w.going.length} going</span>
+        ${facesHTML(w.going)}
+      </div>
+      <div class="rsvp-row">${btns}</div>
+      ${w.canceled ? '<div class="banner danger">Canceled</div>' : ""}
+    </div>
+    <div class="w-footer">
+      <span>${w.canceled ? "Canceled" : w.closed ? "Responses closed" : `${w.maybe.length} maybe`}</span>
+      ${!w.closed && !w.canceled && canEdit() ? '<button type="button" class="w-close-btn" data-close="event">Close responses</button>' : ""}
+    </div>
+  </div>`;
+}
+
+function renderApprovalCard() {
+  const w = state.approval;
+  let body = `<div style="font-size:14.5px">${esc(w.details)}</div>`;
+  if (w.decision) {
+    const ok = w.decision.value === "approved";
+    const who = w.decision.by === "me" ? "you" : (PEOPLE[w.decision.by]?.name || w.decision.by);
+    body += `<div class="banner ${ok ? "success" : "danger"}">${facesHTML([w.decision.by])}<span>${ok ? "Approved" : "Declined"} by ${esc(who)}</span></div>`;
+    if (w.decision.note) body += `<div class="note-quote">“${esc(w.decision.note)}”</div>`;
+    if (!w.closed && w.decision.by === "me") {
+      body += `<div><button type="button" class="btn-outline" style="height:32px;padding:0 12px;font-size:12.5px" data-approve="undo">Take back</button></div>`;
+    }
+  } else {
+    body += `<div class="status-dot-row"><span class="dot" style="background:var(--warning)"></span><span>Waiting for an Editor of this Space</span></div>`;
+    if (canDecide() && !w.closed) {
+      body += `<input class="w-input" data-approval-note placeholder="Add a note (optional)" value="${esc(w.noteDraft)}" />
+        <div class="inline-row">
+          <button type="button" class="btn-primary" data-approve="approved">Approve</button>
+          <button type="button" class="btn-outline" data-approve="declined">Decline</button>
+        </div>`;
+    }
+  }
+  return `<div class="w-card">
+    <div class="w-header">${esc(w.title)}</div>
+    <div class="w-body">${body}</div>
+    <div class="w-footer">
+      <span>${w.closed ? "Closed" : w.decision ? "Decided" : "Awaiting decision"}</span>
+      ${!w.closed && canEdit() ? '<button type="button" class="w-close-btn" data-close="approval">Close request</button>' : ""}
+    </div>
+  </div>`;
+}
+
+function renderFormCard() {
+  const w = state.form;
+  const hasOwn = Object.values(w.ownAnswers).some((v) => v && v.trim());
+  const interactive = canParticipate() && !w.closed;
+  const missingReq = w.fields.some((f) => f.required && !(w.drafts[f.id] || "").trim());
+  let body = "";
+  if (interactive) {
+    body += w.fields.map((f) => `<div class="field-wrap">
+      <label class="field-label">${esc(f.label)}${f.required ? " *" : ""}</label>
+      ${f.kind === "long"
+        ? `<textarea class="w-textarea" data-form-field="${f.id}" placeholder="Your answer">${esc(w.drafts[f.id] || "")}</textarea>`
+        : `<input class="w-input" data-form-field="${f.id}" placeholder="Your answer" value="${esc(w.drafts[f.id] || "")}" />`}
+    </div>`).join("");
+    body += `<div class="inline-row" style="margin-top:2px">
+      <button type="button" class="btn-primary" data-form-submit ${missingReq ? "disabled" : ""}>${hasOwn ? "Update answers" : "Send answers"}</button>
+      ${hasOwn ? '<button type="button" class="btn-outline" data-form-clear>Take back</button>' : ""}
+    </div>`;
+  } else if (hasOwn) {
+    body += w.fields.map((f) => `<div class="field-wrap"><span class="muted-small" style="font-weight:600">${esc(f.label)}</span><span>${esc(w.ownAnswers[f.id] || "—")}</span></div>`).join("");
+  } else if (!canParticipate()) {
+    body += '<div class="muted-small">Viewers can read questions and shared answers.</div>';
+  }
+  if (w.responses && w.responses.length > 0) {
+    body += `<button type="button" class="link-btn" data-form-toggle>${w.showAnswers ? `Hide answers (${w.responses.length})` : `Show answers (${w.responses.length})`}</button>`;
+    if (w.showAnswers) {
+      body += w.responses.map((r) => `<div class="answer-card">
+        ${facesHTML([r.id])}
+        <div style="min-width:0;flex:1">
+          <div class="name">${r.id === "me" ? "You" : esc(r.name)}</div>
+          ${w.fields.map((f) => r.answers[f.id] ? `<div class="line">${esc(f.label)}: ${esc(r.answers[f.id])}</div>` : "").join("")}
+        </div>
+      </div>`).join("");
+    }
+  } else if (w.responses === null && w.answersVis === "author") {
+    body += '<div class="muted-small">Only whoever asked reads the answers.</div>';
+  }
+  const count = w.responses ? w.responses.length : (hasOwn ? 1 : 0);
+  return `<div class="w-card">
+    <div class="w-header">${esc(w.title)}</div>
+    <div class="w-body">${body}</div>
+    <div class="w-footer">
+      <span>${count} answered${w.closed ? " · Closed" : ""}</span>
+      ${!w.closed && canEdit() ? '<button type="button" class="w-close-btn" data-close="form">Close responses</button>' : ""}
+    </div>
+  </div>`;
+}
+
+const CATALOG = [
+  { id: "poll", title: "1 · Poll", presets: [["single","Single"],["multi","Multi-select (times)"],["hidden","Hidden until vote"],["closed","Closed"]], render: renderPollCard },
+  { id: "checklist", title: "2 · Checklist", presets: [["shared","Shared"],["personal","Personal"],["long","Long (8)"],["done","All done"]], render: renderChecklistCard },
+  { id: "event", title: "3 · Event", presets: [["open","Open RSVP"],["named","Going"],["closed","Closed"],["canceled","Canceled"]], render: renderEventCard },
+  { id: "approval", title: "4 · Approval", presets: [["pending","Pending"],["approved","Approved"],["declined","Declined"],["closed","Closed"]], render: renderApprovalCard },
+  { id: "form", title: "5 · Form", presets: [["blank","Blank"],["submitted","Submitted"],["author","Author-only"],["closed","Closed"]], render: renderFormCard },
+];
+
+function renderArtboard(item) {
+  const cur = state[item.id].preset;
+  const header = `
+    <div class="artboard-head">
+      <span class="artboard-title">${item.title}</span>
+      ${item.presets.map(([pid, lbl]) => `<button type="button" class="state-chip ${cur === pid ? "active" : ""}" data-preset="${item.id}:${pid}">${lbl}</button>`).join("")}
+    </div>`;
+
+  const card = item.render();
+  if (lookMode === "compare") {
+    const cols = LOOKS.map((l) => `
+      <div class="look-col" data-look="${l.id}">
+        <div class="look-meta">
+          <span class="look-name">${l.name}</span>
+          <span class="look-desc">${l.desc}</span>
+        </div>
+        ${card}
+      </div>`).join("");
+    return `<section class="artboard">${header}<div class="compare-grid">${cols}</div></section>`;
+  }
+
+  if (themeMode === "both") {
+    return `<section class="artboard">
+      ${header}
+      <div class="sbs-pair">
+        <div class="theme-frame" data-theme="light"><div class="theme-tag">Light</div><div data-look="${lookMode}">${card}</div></div>
+        <div class="theme-frame" data-theme="dark"><div class="theme-tag">Dark</div><div data-look="${lookMode}">${card}</div></div>
+      </div>
+    </section>`;
+  }
+  return `<section class="artboard" data-look="${lookMode}">${header}${card}</section>`;
+}
+
+function render() {
+  document.documentElement.dataset.theme = themeMode === "light" ? "light" : "dark";
+
+  document.getElementById("filter-seg").innerHTML = WIDGET_TABS.map((t) =>
+    `<button type="button" data-filter="${t.id}" class="${activeFilter === t.id ? "active" : ""}">${t.label}</button>`
+  ).join("");
+
+  document.querySelectorAll("[data-look-mode]").forEach((b) => b.classList.toggle("active", b.dataset.lookMode === lookMode));
+  document.querySelectorAll("[data-theme-mode]").forEach((b) => b.classList.toggle("active", b.dataset.themeMode === themeMode));
+  document.querySelectorAll("[data-width-mode]").forEach((b) => b.classList.toggle("active", b.dataset.widthMode === widthMode));
+  document.querySelectorAll("[data-role-mode]").forEach((b) => b.classList.toggle("active", b.dataset.roleMode === roleMode));
+
+  const board = document.getElementById("board");
+  const isCompare = lookMode === "compare";
+  board.classList.toggle("compare-mode", isCompare);
+  board.classList.toggle("compare-phone", isCompare && widthMode === "phone");
+  board.classList.toggle("side-by-side", !isCompare && themeMode === "both");
+  board.classList.toggle("phone-mode", !isCompare && themeMode !== "both" && widthMode === "phone");
+  board.classList.toggle("focus-single", !isCompare && themeMode !== "both" && widthMode !== "phone" && activeFilter !== "all");
+
+  const items = activeFilter === "all" ? CATALOG : CATALOG.filter((x) => x.id === activeFilter);
+  board.innerHTML = items.map(renderArtboard).join("");
+}
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+
+  if (btn.dataset.filter) { activeFilter = btn.dataset.filter; render(); return; }
+  if (btn.dataset.lookMode) { lookMode = btn.dataset.lookMode; render(); return; }
+  if (btn.dataset.themeMode) { themeMode = btn.dataset.themeMode; render(); return; }
+  if (btn.dataset.widthMode) { widthMode = btn.dataset.widthMode; render(); return; }
+  if (btn.dataset.roleMode) { roleMode = btn.dataset.roleMode; render(); return; }
+  if (btn.id === "btn-reset") { state = makeInitialState(); roleMode = "editor"; render(); return; }
+
+  if (btn.dataset.preset) {
+    const [kind, p] = btn.dataset.preset.split(":");
+    applyPreset(kind, p);
+    return;
+  }
+  if (btn.dataset.pollVote) {
+    const id = btn.dataset.pollVote;
+    const w = state.poll;
+    if (w.multiple) {
+      const c = w.choices.find((x) => x.id === id);
+      if (c) { const i = c.voters.indexOf("me"); i >= 0 ? c.voters.splice(i,1) : c.voters.push("me"); }
+    } else {
+      const had = w.choices.find((x) => x.id === id)?.voters.includes("me");
+      w.choices.forEach((c) => { c.voters = c.voters.filter((v) => v !== "me"); });
+      if (!had) w.choices.find((x) => x.id === id)?.voters.push("me");
+    }
+    render(); return;
+  }
+  if (btn.dataset.check) {
+    const it = state.checklist.items.find((x) => x.id === btn.dataset.check);
+    if (it) { it.done = !it.done; it.by = it.done ? "me" : null; render(); }
+    return;
+  }
+  if (btn.hasAttribute("data-check-expand")) { state.checklist.expanded = !state.checklist.expanded; render(); return; }
+  if (btn.hasAttribute("data-check-add")) {
+    const label = state.checklist.draft.trim();
+    if (label) { state.checklist.items.push({ id: "i" + Date.now(), label, done: false, by: null }); state.checklist.draft = ""; render(); }
+    return;
+  }
+  if (btn.dataset.rsvp) {
+    const val = btn.dataset.rsvp, w = state.event;
+    w.going = w.going.filter((v) => v !== "me");
+    w.maybe = w.maybe.filter((v) => v !== "me");
+    w.own = w.own === val ? null : val;
+    if (w.own === "going") w.going.unshift("me");
+    if (w.own === "maybe") w.maybe.unshift("me");
+    render(); return;
+  }
+  if (btn.dataset.approve) {
+    if (btn.dataset.approve === "undo") state.approval.decision = null;
+    else { state.approval.decision = { value: btn.dataset.approve, by: "me", note: state.approval.noteDraft.trim() }; state.approval.noteDraft = ""; }
+    render(); return;
+  }
+  if (btn.hasAttribute("data-form-submit")) {
+    const w = state.form;
+    w.ownAnswers = { ...w.drafts };
+    if (w.responses) { w.responses = w.responses.filter((r) => r.id !== "me"); w.responses.unshift({ id: "me", name: "Alex Rivera", answers: { ...w.ownAnswers } }); }
+    render(); return;
+  }
+  if (btn.hasAttribute("data-form-clear")) {
+    const w = state.form;
+    w.ownAnswers = {}; w.drafts = { f1: "", f2: "" };
+    if (w.responses) w.responses = w.responses.filter((r) => r.id !== "me");
+    render(); return;
+  }
+  if (btn.hasAttribute("data-form-toggle")) { state.form.showAnswers = !state.form.showAnswers; render(); return; }
+  if (btn.dataset.close) { state[btn.dataset.close].closed = true; render(); }
+});
+
+document.addEventListener("input", (e) => {
+  const el = e.target;
+  if (el.hasAttribute("data-check-draft")) {
+    state.checklist.draft = el.value;
+    document.querySelectorAll("[data-check-add]").forEach((b) => { b.disabled = !el.value.trim(); });
+  } else if (el.hasAttribute("data-approval-note")) {
+    state.approval.noteDraft = el.value;
+  } else if (el.dataset.formField) {
+    state.form.drafts[el.dataset.formField] = el.value;
+    const missing = state.form.fields.some((f) => f.required && !(state.form.drafts[f.id] || "").trim());
+    document.querySelectorAll("[data-form-submit]").forEach((b) => { b.disabled = missing; });
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.hasAttribute("data-check-draft")) {
+    e.preventDefault();
+    e.target.parentElement?.querySelector("[data-check-add]")?.click();
+  }
+});
+
+render();
+</script>
+</body>
+</html>

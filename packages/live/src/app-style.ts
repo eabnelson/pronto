@@ -32,16 +32,16 @@ function tokens(palette: Readonly<Record<string, string>>): string {
 }
 
 export const WIDGET_CONTROL_STYLE = {
-  minHeight: 44,
+  minHeight: 48,
   cornerRadius: 10,
   selectedColor: "#0095f6",
-  selectedOpacity: "10%",
+  selectedOpacity: "11%",
 } as const;
 
 export const WIDGET_RSVP_CHOICES = [
   ["going", "Yes"],
-  ["maybe", "Maybe"],
   ["not_going", "No"],
+  ["maybe", "Maybe"],
 ] as const;
 
 export const APP_STUDIO_BASE_CSS = [

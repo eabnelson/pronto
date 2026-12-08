@@ -1,4 +1,17 @@
-export { createServer, type Caller, type FeedState, type Server, type ServerConfig, type Topic } from "./core";
+export {
+  createServer,
+  type Caller,
+  type ExternalAgentAccessMode,
+  type ExternalAgentRow,
+  type ExternalAgentRuntime,
+  type ExternalAgentSummary,
+  type FeedState,
+  type PullTurn,
+  type Server,
+  type ServerConfig,
+  type Topic,
+} from "./core";
+export { handleMcpRequest, MCP_TOOLS } from "./mcp";
 export { outcomeFrom, zoAgents, type AgentOutcome, type AgentRunner } from "./agents";
 export { migrate, SqlError, zoDb, zoInvoke, type Db, type Statement, type ZoClient } from "./db";
 export {

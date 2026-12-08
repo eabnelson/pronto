@@ -1,28 +1,98 @@
-//! What each route shows inside the frame.
+//! What each route shows inside the frame: Feed (Latest & Topics + pagination),
+//! Space & Person Profiles (tabs, links, Zo resources, Edit Space), Thread (full conversation
+//! with thread connector lines and inline reply composer), Activity (All/Unread filter +
+//! mark read), Spaces (searchable), Contacts (searchable), and Search (local + server).
 
-use feed_model::{Actor, ActorKind, FeedState, Post, relative_time};
+use feed_model::{Actor, ActorKind, FeedState, Post, SpaceResource, relative_time};
 use rune::{El, col, el, icon, row, text, text_input};
 
 use crate::avatar::{avatar, verified};
-use crate::post::{Place, post_card};
+use crate::composer;
+use crate::modals::SpaceEditorState;
+use crate::post::{Place, ThreadRail, post_card, zo_resource_meta};
 use crate::shell::rule;
-use crate::{Route, State, Theme, glyphs};
+use crate::{ActivityFilter, FeedColumn, Modal, ProfileTab, Route, State, Theme, glyphs};
 
 pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
     match &s.route {
-        Route::Feed => col().w_full().child(intake(s, feed, t, phone)).child(posts(
-            s,
-            feed.threads(None),
-            t,
-            phone,
-            "Nothing here yet.",
-        )),
+        Route::Feed => feed_screen(s, feed, t, phone),
         Route::Profile(id) => profile(s, feed, t, phone, id),
         Route::Thread(id) => thread(s, feed, t, phone, id),
         Route::Activity => activity(s, feed, t, phone),
         Route::Spaces => spaces(s, feed, t, phone),
         Route::Contacts => contacts(s, feed, t, phone),
         Route::Search => search(s, feed, t, phone),
+        Route::Channel(id) => channel_detail(s, feed, id, t, phone),
+    }
+}
+
+pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) -> El {
+    match kind {
+        FeedColumn::Latest => {
+            let mut out = col().w_full();
+            if !feed.writable_spaces().is_empty() {
+                out = out.child(intake(s, feed, t, false, None));
+            }
+            out.child(posts(s, feed.threads(None), t, false, "Nothing here yet."))
+        }
+        FeedColumn::Topic(topic_name) => {
+            let mut out = col().w_full();
+            if !feed.writable_spaces().is_empty() {
+                out = out.child(intake(s, feed, t, false, None));
+            }
+            let Some(topic) = feed
+                .topics
+                .iter()
+                .find(|tp| tp.name.eq_ignore_ascii_case(topic_name) || tp.id == *topic_name)
+            else {
+                return out.child(empty_note("This Topic is unavailable.", t));
+            };
+            out.child(posts(
+                s,
+                feed.threads_in_topic(topic),
+                t,
+                false,
+                "No Posts in this Topic yet.",
+            ))
+        }
+        FeedColumn::Profile(id) => {
+            let Some(actor) = feed.actor(id) else {
+                return empty_note("This feed is unavailable.", t);
+            };
+            let mut out = col().w_full();
+            if actor.is_space() {
+                if actor.can_post {
+                    out = out.child(intake(s, feed, t, false, Some(actor.id.clone())));
+                } else {
+                    out = out.child(
+                        row()
+                            .w_full()
+                            .px(gutter(t, false))
+                            .py(12.0)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                            .child(
+                                text("View only. Edit access is required to post or reply.")
+                                    .font(t.ty.small)
+                                    .color(t.muted),
+                            ),
+                    );
+                }
+                out.child(posts_in_space(
+                    s,
+                    feed.threads(Some(id)),
+                    t,
+                    false,
+                    "No Posts here yet.",
+                    Some(id),
+                ))
+            } else {
+                if actor.id == feed.me.id && !feed.writable_spaces().is_empty() {
+                    out = out.child(intake(s, feed, t, false, None));
+                }
+                out.child(posts(s, feed.posts_by(id), t, false, "No Posts yet."))
+            }
+        }
+        FeedColumn::Activity => activity(s, feed, t, false),
     }
 }
 
@@ -30,8 +100,57 @@ fn gutter(t: &Theme, phone: bool) -> f32 {
     if phone { 16.0 } else { t.size.gutter }
 }
 
-/// The web's "What's new?" row at the top of a feed.
-fn intake(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
+fn feed_screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
+    let mut out = col().w_full();
+    if !feed.writable_spaces().is_empty() {
+        out = out.child(intake(s, feed, t, phone, None));
+    }
+    let list = if let Some(topic_name) = &s.active_topic
+        && (s.net.is_none() || !s.extra_columns.is_empty())
+        && let Some(topic) = feed
+            .topics
+            .iter()
+            .find(|tp| tp.name.eq_ignore_ascii_case(topic_name) || tp.id == *topic_name)
+    {
+        feed.threads_in_topic(topic)
+    } else {
+        feed.threads(None)
+    };
+    let empty = if s.active_topic.is_some() {
+        "No Posts in this Topic yet."
+    } else {
+        "Nothing here yet."
+    };
+    out = out.child(posts(s, list, t, phone, empty));
+    if feed.next_cursor.is_some() && s.net.is_some() {
+        let loading = s.loading_more;
+        out = out.child(
+            row().w_full().py(20.0).center().child(
+                row()
+                    .key("feed/load-more")
+                    .h(38.0)
+                    .px(20.0)
+                    .radius(10.0)
+                    .center()
+                    .border(1.0, t.line)
+                    .hover_fill(t.raised)
+                    .role("button")
+                    .label("Load more posts")
+                    .focusable(!loading)
+                    .on_press(|s: &mut State| crate::link::load_more_posts(s))
+                    .child(
+                        text(if loading { "Loading…" } else { "Load more" })
+                            .font(t.ty.small_strong)
+                            .color(if loading { t.muted } else { t.text }),
+                    ),
+            ),
+        );
+    }
+    out
+}
+
+/// The web's "What's new?" row at the top of a feed or Space.
+fn intake(s: &State, feed: &FeedState, t: &Theme, phone: bool, space_id: Option<String>) -> El {
     row()
         .key("intake")
         .w_full()
@@ -43,9 +162,9 @@ fn intake(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         .role("button")
         .label("New post")
         .focusable(true)
-        .on_press(|s: &mut State| {
-            s.notice =
-                Some("Writing Posts isn't in this app yet. Post from the web for now.".into());
+        .on_press_tx(move |s: &mut State, tx| {
+            s.open_new_composer(space_id.clone());
+            tx.focus_when_shown("composer/input", false);
         })
         .child(avatar(s, &feed.me, t.size.avatar, t))
         .child(
@@ -68,19 +187,43 @@ fn intake(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
 }
 
 fn posts(s: &State, list: Vec<&Post>, t: &Theme, phone: bool, empty: &str) -> El {
+    posts_in_space(s, list, t, phone, empty, None)
+}
+
+fn posts_in_space(
+    s: &State,
+    list: Vec<&Post>,
+    t: &Theme,
+    phone: bool,
+    empty: &str,
+    space_id: Option<&str>,
+) -> El {
     let mut out = col().w_full();
     if list.is_empty() {
         return out.child(empty_note(empty, t));
     }
     for post in list {
+        let in_space = space_id.is_some_and(|id| id == post.destination.id);
         out = out
-            .child(post_card(s, post, t, Place::Feed, phone))
+            .child(post_card(
+                s,
+                post,
+                t,
+                Place::Feed,
+                phone,
+                ThreadRail::default(),
+                None,
+                in_space,
+            ))
             .child(rule(t));
     }
     out
 }
 
 fn empty_note(message: &str, t: &Theme) -> El {
+    if message.is_empty() {
+        return el();
+    }
     col().w_full().py(48.0).px(24.0).items_center().child(
         text(message.to_owned())
             .font(t.ty.body)
@@ -89,10 +232,15 @@ fn empty_note(message: &str, t: &Theme) -> El {
     )
 }
 
+// ---------------------------------------------------------------------------
+// Profile & Space
+// ---------------------------------------------------------------------------
+
 fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
     let Some(actor) = feed.actor(id) else {
         return empty_note("This profile is unavailable.", t);
     };
+    let g = gutter(t, phone);
     let mut info = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(
         row()
             .gap(6.0)
@@ -113,6 +261,7 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
         ActorKind::Space if actor.home => "Home Space".to_owned(),
         ActorKind::Space => "Space".to_owned(),
         ActorKind::Agent => format!("@{} · Agent", actor.handle),
+        ActorKind::App => "App".to_owned(),
         _ => format!("@{}", actor.handle),
     };
     info = info.child(text(kind).font(t.ty.meta).color(t.muted));
@@ -125,54 +274,532 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                 .mt(6.0),
         );
     }
-    let header = row()
-        .key("profile/header")
-        .w_full()
-        .px(gutter(t, phone))
-        .py(24.0)
-        .gap(16.0)
-        .center_y()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(info)
-        .child(avatar(s, actor, if phone { 64.0 } else { 84.0 }, t));
-    let list = if actor.is_space() {
-        feed.threads(Some(id))
-    } else {
-        feed.posts_by(id)
-    };
-    let mut page = col().w_full().child(header);
-    if actor.is_space() && actor.can_post {
-        page = page.child(intake(s, feed, t, phone));
+
+    let mut page = col().w_full().child(
+        row()
+            .key("profile/header")
+            .w_full()
+            .px(g)
+            .pt(24.0)
+            .pb(16.0)
+            .gap(16.0)
+            .center_y()
+            .child(info)
+            .child(avatar(s, actor, if phone { 64.0 } else { 84.0 }, t)),
+    );
+
+    // Space & Person/Agent management actions (People, Edit, Spaces).
+    if actor.is_space() {
+        let can_manage = feed.can_manage_space(actor);
+        let space_clone = actor.clone();
+        let is_owner = feed.is_owner;
+        let sid_people = actor.id.clone();
+        let sname_people = actor.name.clone();
+        let mut actions = row().w_full().px(g).pb(14.0).gap(8.0);
+        if can_manage {
+            actions = actions.child(
+                row()
+                    .key("profile/edit-space")
+                    .h(34.0)
+                    .px(14.0)
+                    .radius(10.0)
+                    .center()
+                    .border(1.0, t.line)
+                    .hover_fill(t.raised)
+                    .role("button")
+                    .label("Edit space")
+                    .focusable(true)
+                    .on_press_tx(move |s: &mut State, tx| {
+                        s.modal = Some(Modal::SpaceEditor(Box::new(SpaceEditorState::edit_space(
+                            &space_clone,
+                            is_owner,
+                        ))));
+                        tx.focus_when_shown("space-ed/name", false);
+                    })
+                    .child(text("Edit").font(t.ty.small_strong).color(t.text)),
+            );
+        }
+        actions = actions.child(
+            row()
+                .key("profile/space-people")
+                .h(34.0)
+                .px(14.0)
+                .gap(6.0)
+                .radius(10.0)
+                .center()
+                .border(1.0, t.line)
+                .hover_fill(t.raised)
+                .role("button")
+                .label(format!("People in {}", actor.name))
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.open_space_people(&sid_people, &sname_people, can_manage);
+                })
+                .child(icon(&glyphs::PROFILE, 14.0).color(t.muted))
+                .child(text("People").font(t.ty.small_strong).color(t.text)),
+        );
+        page = page.child(actions);
+    } else if matches!(actor.kind, ActorKind::Person | ActorKind::Agent)
+        && (feed.is_owner || feed.spaces().iter().any(|sp| feed.can_manage_space(sp)))
+    {
+        let aid = actor.id.clone();
+        let aname = actor.name.clone();
+        let is_agent = actor.kind == ActorKind::Agent;
+        page = page.child(
+            row().w_full().px(g).pb(14.0).gap(8.0).child(
+                row()
+                    .key("profile/actor-spaces")
+                    .h(34.0)
+                    .px(14.0)
+                    .gap(6.0)
+                    .radius(10.0)
+                    .center()
+                    .border(1.0, t.line)
+                    .hover_fill(t.raised)
+                    .role("button")
+                    .label(format!("Spaces for {}", actor.name))
+                    .focusable(true)
+                    .on_press(move |s: &mut State| {
+                        s.open_actor_spaces(&aid, &aname, is_agent);
+                    })
+                    .child(icon(&glyphs::SPACES, 14.0).color(t.muted))
+                    .child(text("Spaces").font(t.ty.small_strong).color(t.text)),
+            ),
+        );
     }
-    page.child(posts(s, list, t, phone, "No Posts here yet."))
+
+    // Space links.
+    if actor.is_space() && !actor.links.is_empty() {
+        let mut link_row = row().w_full().px(g).pb(12.0).gap(8.0).wrap();
+        for href in &actor.links {
+            let url = href.clone();
+            let shown = href
+                .strip_prefix("https://")
+                .or_else(|| href.strip_prefix("http://"))
+                .unwrap_or(href)
+                .trim_end_matches('/')
+                .to_owned();
+            link_row = link_row.child(
+                row()
+                    .h(30.0)
+                    .px(10.0)
+                    .gap(5.0)
+                    .center_y()
+                    .radius(99.0)
+                    .fill(t.raised)
+                    .hover_fill(Theme::mix(t.text, 0.08, t.raised))
+                    .role("link")
+                    .label(shown.clone())
+                    .focusable(true)
+                    .on_press_tx(move |_: &mut State, tx| {
+                        tx.open_url(&url).ok();
+                    })
+                    .child(icon(&glyphs::LINK, 13.0).color(t.link))
+                    .child(text(shown).font(t.ty.tiny).color(t.link).truncate()),
+            );
+        }
+        page = page.child(link_row);
+    }
+
+    // Space other Zo resources (chips on profile).
+    if actor.is_space() {
+        let other_res: Vec<&SpaceResource> = actor
+            .resources
+            .iter()
+            .filter(|r| !matches!(r.resource_type.as_str(), "website" | "file" | "folder"))
+            .collect();
+        if !other_res.is_empty() {
+            let mut chips = row().w_full().px(g).pb(12.0).gap(8.0).wrap();
+            for res in other_res {
+                let (kind_label, glyph) = zo_resource_meta(Some(&res.resource_type));
+                let href = res.href.clone();
+                let label = res.label.clone();
+                chips = chips.child(
+                    row()
+                        .key(format!("sres/chip/{}", res.id))
+                        .h(30.0)
+                        .px(10.0)
+                        .gap(5.0)
+                        .center_y()
+                        .radius(99.0)
+                        .fill(t.raised)
+                        .hover_fill(Theme::mix(t.text, 0.08, t.raised))
+                        .role("button")
+                        .label(format!("{} · {kind_label}", res.label))
+                        .focusable(true)
+                        .on_press_tx(move |s: &mut State, tx| {
+                            if let Some(url) = &href
+                                && url.starts_with("https://")
+                            {
+                                tx.open_url(url).ok();
+                            } else {
+                                s.show_notice(format!("{label} opens in Zo."));
+                            }
+                        })
+                        .child(icon(glyph, 13.0).color(t.muted))
+                        .child(text(res.label.clone()).font(t.ty.tiny).color(t.text))
+                        .child(
+                            text(format!("· {kind_label}"))
+                                .font(t.ty.tiny)
+                                .color(t.muted),
+                        ),
+                );
+            }
+            page = page.child(chips);
+        }
+    }
+
+    // Tabs row (Space: Posts / Media / Files / Websites; Person/Agent: Posts / Replies / Media).
+    let tab_items: &[(ProfileTab, &str)] = if actor.is_space() {
+        &[
+            (ProfileTab::Posts, "Posts"),
+            (ProfileTab::Media, "Media"),
+            (ProfileTab::Files, "Files"),
+            (ProfileTab::Websites, "Websites"),
+        ]
+    } else {
+        &[
+            (ProfileTab::Posts, "Posts"),
+            (ProfileTab::Replies, "Replies"),
+            (ProfileTab::Media, "Media"),
+        ]
+    };
+    let active_tab = if tab_items.iter().any(|(tab, _)| *tab == s.profile_tab) {
+        s.profile_tab
+    } else {
+        ProfileTab::Posts
+    };
+    let mut tabs = row()
+        .key("profile/tabs")
+        .w_full()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line);
+    for &(tab, label) in tab_items {
+        let on = tab == active_tab;
+        tabs = tabs.child(
+            col()
+                .key(format!("profile/tab/{label}"))
+                .grow(1.0)
+                .h(44.0)
+                .center()
+                .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], t.text)
+                .role("tab")
+                .label(label)
+                .checked(on)
+                .focusable(true)
+                .on_press(move |s: &mut State| s.profile_tab = tab)
+                .child(
+                    text(label)
+                        .font(if on { t.ty.body_strong } else { t.ty.body })
+                        .color(if on { t.text } else { t.muted }),
+                ),
+        );
+    }
+    page = page.child(tabs);
+
+    // Tab content.
+    match active_tab {
+        ProfileTab::Posts => {
+            if actor.is_space() {
+                if actor.can_post {
+                    page = page.child(intake(s, feed, t, phone, Some(actor.id.clone())));
+                } else {
+                    page = page.child(
+                        row()
+                            .w_full()
+                            .px(g)
+                            .py(12.0)
+                            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                            .child(
+                                text("View only. Edit access is required to post or reply.")
+                                    .font(t.ty.small)
+                                    .color(t.muted),
+                            ),
+                    );
+                }
+                page.child(posts_in_space(
+                    s,
+                    feed.threads(Some(id)),
+                    t,
+                    phone,
+                    "No Posts here yet.",
+                    Some(id),
+                ))
+            } else {
+                if actor.id == feed.me.id && !feed.writable_spaces().is_empty() {
+                    page = page.child(intake(s, feed, t, phone, None));
+                }
+                page.child(posts(s, feed.root_posts_by(id), t, phone, "No Posts yet."))
+            }
+        }
+        ProfileTab::Replies => {
+            page.child(posts(s, feed.replies_by(id), t, phone, "No replies yet."))
+        }
+        ProfileTab::Media => {
+            let scoped: Vec<&Post> = if actor.is_space() {
+                feed.threads(Some(id))
+            } else {
+                feed.posts_by(id)
+            };
+            let media_posts: Vec<&Post> = scoped
+                .into_iter()
+                .filter(|p| p.attachments().any(|a| a.is_image() || a.is_video()))
+                .collect();
+            page.child(posts(s, media_posts, t, phone, "No media yet."))
+        }
+        ProfileTab::Files => {
+            let zo_files: Vec<&SpaceResource> = actor
+                .resources
+                .iter()
+                .filter(|r| matches!(r.resource_type.as_str(), "file" | "folder"))
+                .collect();
+            let file_posts: Vec<&Post> = feed
+                .threads(Some(id))
+                .into_iter()
+                .filter(|p| p.attachments().any(|a| !a.is_image() && !a.is_video()))
+                .collect();
+            if !zo_files.is_empty() {
+                page = page.child(space_resource_list(&zo_files, t, phone));
+            }
+            if file_posts.is_empty() && zo_files.is_empty() {
+                page.child(empty_note("No files yet.", t))
+            } else if file_posts.is_empty() {
+                page
+            } else {
+                page.child(posts(s, file_posts, t, phone, ""))
+            }
+        }
+        ProfileTab::Websites => {
+            let sites: Vec<&SpaceResource> = actor
+                .resources
+                .iter()
+                .filter(|r| r.resource_type == "website")
+                .collect();
+            if sites.is_empty() {
+                page.child(empty_note("No websites yet.", t))
+            } else {
+                page.child(space_resource_list(&sites, t, phone))
+            }
+        }
+    }
 }
 
-fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
-    let Some(post) = feed.post(id) else {
-        return empty_note("This Post is unavailable.", t);
-    };
-    let mut list = col()
-        .w_full()
-        .child(post_card(s, post, t, Place::Focus, phone))
-        .child(rule(t));
-    for reply in feed.replies(id) {
-        list = list
-            .child(post_card(s, reply, t, Place::Reply, phone))
-            .child(rule(t));
+fn space_resource_list(resources: &[&SpaceResource], t: &Theme, phone: bool) -> El {
+    let g = gutter(t, phone);
+    let mut list = col().w_full();
+    for res in resources {
+        let (kind_label, glyph) = zo_resource_meta(Some(&res.resource_type));
+        let mut sub = vec![kind_label.to_owned()];
+        if let Some(d) = &res.detail
+            && !d.is_empty()
+        {
+            sub.push(d.clone());
+        }
+        let href = res.href.clone();
+        let label = res.label.clone();
+        list = list.child(
+            row()
+                .key(format!("sres/row/{}", res.id))
+                .w_full()
+                .px(g)
+                .py(12.0)
+                .gap(12.0)
+                .center_y()
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                .hover_fill(t.hover)
+                .role("button")
+                .label(res.label.clone())
+                .focusable(true)
+                .on_press_tx(move |s: &mut State, tx| {
+                    if let Some(url) = &href
+                        && url.starts_with("https://")
+                    {
+                        tx.open_url(url).ok();
+                    } else {
+                        s.notice = Some(format!("{label} opens in Zo."));
+                    }
+                })
+                .child(
+                    row()
+                        .size(36.0, 36.0)
+                        .radius(9.0)
+                        .center()
+                        .fill(t.raised)
+                        .child(icon(glyph, 18.0).color(t.text)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(res.label.clone())
+                                .font(t.ty.name)
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(sub.join(" · "))
+                                .font(t.ty.small)
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(icon(&glyphs::ARROW, 18.0).color(t.muted)),
+        );
     }
     list
 }
 
-/// The web's notification rows: avatar, title, body, "Workspace · Space · 3h", unread dot.
+// ---------------------------------------------------------------------------
+// Thread (full conversation with connector lines + inline reply composer)
+// ---------------------------------------------------------------------------
+
+fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
+    let loaded = s
+        .loaded_thread
+        .as_ref()
+        .filter(|th| th.root.id == id || th.post.id == id);
+
+    let (root, replies): (&Post, Vec<&Post>) = if let Some(th) = loaded {
+        (&th.root, th.replies.iter().collect())
+    } else if let Some(post) = feed.post(id) {
+        (post, feed.replies(&post.root_id))
+    } else if s.thread_loading {
+        return empty_note("Loading thread…", t);
+    } else {
+        return empty_note("This Post is unavailable.", t);
+    };
+
+    let replying_to_root = root.destination.can_post
+        && s.reply
+            .as_ref()
+            .is_some_and(|r| r.open && r.parent_id == root.id);
+
+    let mut list = col().w_full().child(post_card(
+        s,
+        root,
+        t,
+        Place::Focus,
+        phone,
+        ThreadRail {
+            incoming: false,
+            continues: !replies.is_empty() || replying_to_root,
+        },
+        None,
+        false,
+    ));
+
+    if replying_to_root {
+        list = list.child(composer::inline_reply_editor(
+            s,
+            feed,
+            root,
+            t,
+            phone,
+            !replies.is_empty(),
+        ));
+    } else if !root.destination.can_post {
+        let gutter = if phone { 16.0 } else { t.size.gutter };
+        list = list.child(
+            row().w_full().px(gutter).py(10.0).child(
+                text("View only. Edit access is required to post or reply.")
+                    .font(t.ty.small)
+                    .color(t.muted),
+            ),
+        );
+    }
+
+    if replies.is_empty() {
+        if s.thread_loading {
+            list = list.child(empty_note("Loading replies…", t));
+        } else if !replying_to_root {
+            list = list.child(empty_note("No replies yet.", t));
+        }
+        return list;
+    }
+
+    let len = replies.len();
+    for (idx, reply) in replies.iter().enumerate() {
+        let replying_here = root.destination.can_post
+            && s.reply
+                .as_ref()
+                .is_some_and(|r| r.open && r.parent_id == reply.id);
+        let replying_to = reply
+            .parent_id
+            .as_deref()
+            .filter(|pid| *pid != root.id)
+            .and_then(|pid| {
+                replies
+                    .iter()
+                    .find(|other| other.id == pid)
+                    .map(|other| other.author.name.as_str())
+                    .or_else(|| feed.post(pid).map(|p| p.author.name.as_str()))
+            });
+        let rail = ThreadRail {
+            incoming: true,
+            continues: idx + 1 < len || replying_here,
+        };
+        list = list.child(post_card(
+            s,
+            reply,
+            t,
+            Place::Reply,
+            phone,
+            rail,
+            replying_to,
+            false,
+        ));
+        if replying_here {
+            list = list.child(composer::inline_reply_editor(
+                s,
+                feed,
+                reply,
+                t,
+                phone,
+                idx + 1 < len,
+            ));
+        }
+        if idx + 1 == len {
+            list = list.child(rule(t));
+        }
+    }
+    list
+}
+
+// ---------------------------------------------------------------------------
+// Activity
+// ---------------------------------------------------------------------------
+
 fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
     let mut list = col().w_full();
-    if feed.notifications.is_empty() {
-        return list.child(empty_note("No activity yet.", t));
+    let items: Vec<&feed_model::Notification> = feed
+        .notifications
+        .iter()
+        .filter(|n| match s.activity_filter {
+            ActivityFilter::All => true,
+            ActivityFilter::Unread => !n.read && !s.read_notifications.contains(&n.id),
+        })
+        .collect();
+    if items.is_empty() {
+        let msg = if s.activity_filter == ActivityFilter::Unread {
+            "You’re all caught up."
+        } else {
+            "No activity yet."
+        };
+        return list.child(empty_note(msg, t));
     }
-    for n in &feed.notifications {
+    for n in items {
+        let is_read = n.read || s.read_notifications.contains(&n.id);
         let post_id = n.post_id.clone();
+        let space_id = n.space_actor_id.clone();
+        let nid = n.id.clone();
         let mut meta = vec![feed.studio_name.clone()];
-        if let Some(post) = n.post_id.as_deref().and_then(|id| feed.post(id)) {
+        if let Some(sn) = &n.space_name
+            && !sn.is_empty()
+        {
+            meta.push(sn.clone());
+        } else if let Some(post) = n.post_id.as_deref().and_then(|id| feed.post(id)) {
             meta.push(post.destination.name.clone());
         }
         meta.push(relative_time(&n.created_at, s.now_ms));
@@ -180,7 +807,7 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             text(n.title.clone())
                 .font(rune::TextStyle {
                     line_height: 20.0,
-                    weight: if n.read { 500.0 } else { 600.0 },
+                    weight: if is_read { 500.0 } else { 600.0 },
                     ..t.ty.body
                 })
                 .color(t.text)
@@ -199,6 +826,16 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             );
         }
         lines = lines.child(text(meta.join(" · ")).font(t.ty.small).color(t.muted));
+        let badge_actor = n.actor.as_ref().or(n.visual_actor.as_ref());
+        let leading = match badge_actor {
+            Some(a) => avatar(s, a, t.size.avatar, t),
+            None => row()
+                .size(t.size.avatar, t.size.avatar)
+                .radius(t.size.avatar / 2.0)
+                .center()
+                .fill(t.raised)
+                .child(icon(&glyphs::BELL, 18.0).color(t.muted)),
+        };
         let mut item = row()
             .key(format!("activity/{}", n.id))
             .w_full()
@@ -210,9 +847,9 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             .label(n.title.clone())
             .focusable(true)
             .hover_fill(t.hover)
-            .child(avatar(s, &n.actor, t.size.avatar, t))
+            .child(leading)
             .child(lines);
-        if !n.read {
+        if !is_read {
             item = item.child(
                 col()
                     .h_full()
@@ -220,31 +857,42 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                     .child(el().size(8.0, 8.0).radius(4.0).fill(t.link)),
             );
         }
-        if let Some(id) = post_id {
-            item = item.on_press(move |s: &mut State| {
-                // A reply opens the thread it belongs to.
+        item = item.on_press(move |s: &mut State| {
+            if !is_read {
+                s.mark_notification_read(Some(&nid));
+            }
+            if let Some(id) = &post_id {
                 let root = s
                     .feed
                     .as_ref()
-                    .and_then(|f| f.post(&id))
+                    .and_then(|f| f.post(id))
                     .map_or_else(|| id.clone(), |p| p.root_id.clone());
-                s.go(Route::Thread(root));
-            });
-        }
+                s.open_thread(&root);
+            } else if let Some(sid) = &space_id {
+                s.go(Route::Profile(sid.clone()));
+            }
+        });
         list = list.child(item);
     }
     list
 }
 
-/// A row in a list of Spaces or people: avatar, name, a second line, an arrow.
+// ---------------------------------------------------------------------------
+// Spaces, Contacts, Search
+// ---------------------------------------------------------------------------
+
 fn actor_row(s: &State, actor: &Actor, subtitle: String, t: &Theme, phone: bool, key: &str) -> El {
     let id = actor.id.clone();
+    let is_you = s.feed.as_ref().is_some_and(|f| f.me.id == actor.id);
     let mut name = row().gap(6.0).center_y().child(
         text(actor.name.clone())
             .font(t.ty.name)
             .color(t.text)
             .truncate(),
     );
+    if is_you {
+        name = name.child(text("(you)").font(t.ty.small).color(t.muted));
+    }
     if actor.verified {
         name = name.child(verified(t, 16.0));
     }
@@ -271,29 +919,589 @@ fn actor_row(s: &State, actor: &Actor, subtitle: String, t: &Theme, phone: bool,
 }
 
 fn spaces(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
-    let mut list = col().w_full();
-    for space in feed.spaces() {
+    let q = s.spaces_filter.text.trim().to_lowercase();
+    let mut list = col().w_full().child(
+        col().w_full().px(gutter(t, phone)).py(12.0).child(
+            row()
+                .key("spaces/search")
+                .w_full()
+                .h(40.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .radius(12.0)
+                .fill(t.raised)
+                .child(icon(&glyphs::SEARCH, 16.0).color(t.muted))
+                .child(
+                    text_input(&s.spaces_filter, t.ty.body)
+                        .key("spaces/search/input")
+                        .single_line()
+                        .label("Search spaces")
+                        .placeholder("Search spaces", t.muted)
+                        .color(t.text)
+                        .grow(1.0)
+                        .on_edit(|s: &mut State| &mut s.spaces_filter),
+                ),
+        ),
+    );
+    let shown: Vec<&Actor> = feed
+        .spaces()
+        .into_iter()
+        .filter(|sp| {
+            q.is_empty()
+                || sp.name.to_lowercase().contains(&q)
+                || sp.bio.to_lowercase().contains(&q)
+        })
+        .collect();
+    if shown.is_empty() {
+        return list.child(empty_note("No matching Spaces.", t));
+    }
+    for space in shown {
         list = list.child(actor_row(s, space, space.bio.clone(), t, phone, "spaces"));
     }
     list
 }
 
 fn contacts(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
-    let mut list = col().w_full();
-    for actor in feed.contacts() {
+    let q = s.contacts_filter.text.trim().to_lowercase();
+    let mut list = col().w_full().child(
+        col().w_full().px(gutter(t, phone)).py(12.0).child(
+            row()
+                .key("contacts/search")
+                .w_full()
+                .h(40.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .radius(12.0)
+                .fill(t.raised)
+                .child(icon(&glyphs::SEARCH, 16.0).color(t.muted))
+                .child(
+                    text_input(&s.contacts_filter, t.ty.body)
+                        .key("contacts/search/input")
+                        .single_line()
+                        .label("Search contacts")
+                        .placeholder("Search contacts", t.muted)
+                        .color(t.text)
+                        .grow(1.0)
+                        .on_edit(|s: &mut State| &mut s.contacts_filter),
+                ),
+        ),
+    );
+    let shown: Vec<&Actor> = feed
+        .contacts()
+        .into_iter()
+        .filter(|a| {
+            q.is_empty()
+                || a.name.to_lowercase().contains(&q)
+                || a.handle.to_lowercase().contains(&q)
+        })
+        .collect();
+
+    // External channel contacts (iMessage, WhatsApp, Slack) — owner-only management & linking.
+    let mut ext_contacts: Vec<&feed_model::ChannelContactSummary> = if feed.is_owner {
+        feed.channel_contacts
+            .iter()
+            .filter(|c| {
+                let h = c.handle.trim().to_lowercase();
+                h != "me" && h != "__owner__"
+            })
+            .filter(|c| {
+                q.is_empty()
+                    || c.display_name.to_lowercase().contains(&q)
+                    || c.handle.to_lowercase().contains(&q)
+                    || c.phone
+                        .as_deref()
+                        .is_some_and(|p| p.to_lowercase().contains(&q))
+                    || c.email
+                        .as_deref()
+                        .is_some_and(|e| e.to_lowercase().contains(&q))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if shown.is_empty() && ext_contacts.is_empty() {
+        return list.child(empty_note("No matching contacts.", t));
+    }
+
+    for actor in shown {
         let subtitle = if actor.is_agent() {
-            format!("@{} · Agent", actor.handle)
+            let mut parts = vec![format!("@{}", actor.handle)];
+            if let Some(loc) = actor.agent_location.as_deref().filter(|s| !s.is_empty()) {
+                parts.push(loc.to_owned());
+            } else {
+                parts.push("Agent".to_owned());
+            }
+            if actor.connected_now {
+                parts.push("Online".to_owned());
+            }
+            parts.join(" · ")
         } else {
             format!("@{}", actor.handle)
         };
         list = list.child(actor_row(s, actor, subtitle, t, phone, "contacts"));
     }
+
+    if feed.is_owner {
+        ext_contacts.sort_by(|a, b| {
+            let a_you = a.linked_person_id.as_deref() == Some(feed.me.id.as_str());
+            let b_you = b.linked_person_id.as_deref() == Some(feed.me.id.as_str());
+            b_you.cmp(&a_you).then_with(|| {
+                a.display_name
+                    .to_lowercase()
+                    .cmp(&b.display_name.to_lowercase())
+            })
+        });
+        if !ext_contacts.is_empty() {
+            list = list.child(
+                text("Channel contacts")
+                    .font(t.ty.section)
+                    .color(t.muted)
+                    .px(gutter(t, phone))
+                    .pt(18.0)
+                    .pb(6.0),
+            );
+            for c in ext_contacts {
+                let kind_label = match c.channel_kind.as_str() {
+                    "imessage" => "iMessage",
+                    "whatsapp" => "WhatsApp",
+                    "slack" => "Slack",
+                    other => other,
+                };
+                let mut details = vec![kind_label.to_owned()];
+                if let Some(phone_no) = &c.phone
+                    && !phone_no.is_empty()
+                {
+                    details.push(phone_no.clone());
+                } else if !c.handle.is_empty() {
+                    details.push(c.handle.clone());
+                }
+                if let Some(email) = &c.email
+                    && !email.is_empty()
+                    && details.last().map(String::as_str) != Some(email.as_str())
+                {
+                    details.push(email.clone());
+                }
+                let detail_line = details.join(" · ");
+                let is_you = c.linked_person_id.as_deref() == Some(feed.me.id.as_str());
+                let linked_other = !is_you && c.linked_person_id.is_some();
+
+                let mut name_row = row().gap(6.0).center_y().child(
+                    text(c.display_name.clone())
+                        .font(t.ty.name)
+                        .color(t.text)
+                        .truncate(),
+                );
+                if is_you {
+                    name_row = name_row.child(text("(you)").font(t.ty.small).color(t.muted));
+                } else if linked_other {
+                    let badge_label = match &c.linked_person_name {
+                        Some(name) => format!("Workspace · {name}"),
+                        None => "Workspace".into(),
+                    };
+                    name_row = name_row.child(
+                        row()
+                            .px(7.0)
+                            .py(2.0)
+                            .radius(99.0)
+                            .fill(Theme::mix(t.success, 0.16, t.canvas))
+                            .child(text(badge_label).font(t.ty.tiny).color(t.success)),
+                    );
+                } else {
+                    name_row = name_row.child(
+                        row()
+                            .px(7.0)
+                            .py(2.0)
+                            .radius(99.0)
+                            .fill(t.raised)
+                            .child(text("Guest").font(t.ty.tiny).color(t.muted)),
+                    );
+                }
+
+                let mut row_el = row()
+                    .key(format!("contacts/channel/{}", c.id))
+                    .w_full()
+                    .px(gutter(t, phone))
+                    .py(10.0)
+                    .gap(12.0)
+                    .center_y()
+                    .child(
+                        row()
+                            .size(38.0, 38.0)
+                            .radius(19.0)
+                            .center()
+                            .fill(t.raised)
+                            .child(
+                                text(
+                                    c.display_name
+                                        .chars()
+                                        .next()
+                                        .unwrap_or('?')
+                                        .to_uppercase()
+                                        .to_string(),
+                                )
+                                .font(t.ty.small_strong)
+                                .color(t.text),
+                            ),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .gap(2.0)
+                            .child(name_row)
+                            .child(
+                                text(detail_line.clone())
+                                    .font(t.ty.small)
+                                    .color(t.muted)
+                                    .truncate(),
+                            ),
+                    );
+
+                if !is_you {
+                    let cid = c.id.clone();
+                    let cname = c.display_name.clone();
+                    let cdetail = detail_line;
+                    row_el = row_el.child(
+                        row()
+                            .key(format!("contacts/channel/{}/link", c.id))
+                            .h(30.0)
+                            .px(12.0)
+                            .radius(8.0)
+                            .center()
+                            .fill(t.raised)
+                            .hover_fill(t.hover)
+                            .role("button")
+                            .label(if linked_other { "Unlink" } else { "Link" })
+                            .focusable(true)
+                            .on_press(move |s: &mut State| {
+                                if linked_other {
+                                    s.link_channel_contact(&cid, None);
+                                } else {
+                                    s.open_link_channel_contact(&cid, &cname, &cdetail);
+                                }
+                            })
+                            .child(
+                                text(if linked_other { "Unlink" } else { "Link" })
+                                    .font(t.ty.tiny)
+                                    .color(t.text),
+                            ),
+                    );
+                }
+                list = list.child(row_el).child(rule(t));
+            }
+        }
+    }
     list
 }
 
-/// Searches what this app has read: Spaces, people and agents by name, Posts by their text.
+fn channel_detail(s: &State, feed: &FeedState, channel_id: &str, t: &Theme, phone: bool) -> El {
+    let g = gutter(t, phone);
+    let Some(ch) = feed.channels.iter().find(|c| c.id == channel_id) else {
+        return empty_note("This channel was removed.", t);
+    };
+    let status_color = match ch.status.as_str() {
+        "connected" => rune::color::hex("#22c55e").unwrap_or(t.success),
+        "paused" => t.muted,
+        _ => rune::color::hex("#f59e0b").unwrap_or(t.warning),
+    };
+    let status_label = match ch.status.as_str() {
+        "connected" => "Connected",
+        "paused" => "Paused",
+        "offline" => "Offline",
+        _ => "Waiting for relay setup",
+    };
+    let kind_label = match ch.kind.as_str() {
+        "imessage" => "iMessage",
+        "whatsapp" => "WhatsApp",
+        "slack" => "Slack",
+        other => other,
+    };
+
+    let edit_id = ch.id.clone();
+    let tag_edit_id = ch.id.clone();
+    let pause_id = ch.id.clone();
+    let del_id = ch.id.clone();
+    let mut header_card = col()
+        .w_full()
+        .padding(16.0)
+        .gap(10.0)
+        .radius(16.0)
+        .continuous_corners()
+        .fill(t.surface)
+        .border(1.0, t.line)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(crate::avatar::channel_badge(&ch.kind, 22.0))
+                .child(el().size(8.0, 8.0).radius(4.0).fill(status_color))
+                .child(text(status_label).font(t.ty.small_strong).color(t.text))
+                .child(text("·").font(t.ty.small).color(t.muted))
+                .child(text(kind_label).font(t.ty.small).color(t.muted))
+                .child(el().grow(1.0))
+                .child(
+                    row()
+                        .key(format!("channel/{}/tag", ch.id))
+                        .px(9.0)
+                        .py(3.0)
+                        .radius(99.0)
+                        .fill(t.mention_bg)
+                        .hover_fill(t.mention_hover)
+                        .role("button")
+                        .label(format!("Edit trigger tag {}", ch.trigger_tag))
+                        .focusable(feed.is_owner)
+                        .on_press(move |s: &mut State| {
+                            if s.feed.as_ref().is_some_and(|f| f.is_owner) {
+                                s.open_edit_channel(&tag_edit_id);
+                            }
+                        })
+                        .child(
+                            text(ch.trigger_tag.clone())
+                                .font(t.ty.small_strong)
+                                .color(t.link),
+                        ),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(4.0)
+                .child(
+                    text(format!(
+                        "Primary agent: {}{}",
+                        ch.agent_name,
+                        ch.fallback_agent_name
+                            .as_deref()
+                            .map(|f| format!(" · Fallback: {f}"))
+                            .unwrap_or_default()
+                    ))
+                    .font(t.ty.body)
+                    .color(t.text)
+                    .wrap(),
+                )
+                .child(
+                    text(if let Some(host) = &ch.host_name {
+                        format!("Relay host: {host}")
+                    } else if let Some(team) = &ch.team_name {
+                        format!("Slack workspace: {team}")
+                    } else {
+                        "Run pronto-channel on your Mac or configure Slack Events to connect."
+                            .into()
+                    })
+                    .font(t.ty.small)
+                    .color(t.muted)
+                    .wrap(),
+                ),
+        );
+
+    if feed.is_owner {
+        header_card = header_card.child(
+            row()
+                .w_full()
+                .mt(4.0)
+                .gap(8.0)
+                .child(
+                    row()
+                        .key(format!("channel/{}/edit", ch.id))
+                        .h(34.0)
+                        .px(12.0)
+                        .radius(10.0)
+                        .center()
+                        .fill(t.text)
+                        .hover_fill(Theme::mix(t.canvas, 0.14, t.text))
+                        .role("button")
+                        .label("Edit tag & agents")
+                        .focusable(true)
+                        .on_press(move |s: &mut State| s.open_edit_channel(&edit_id))
+                        .child(
+                            text("Edit tag & agents")
+                                .font(t.ty.small_strong)
+                                .color(t.canvas),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("channel/{}/pause", ch.id))
+                        .h(34.0)
+                        .px(12.0)
+                        .radius(10.0)
+                        .center()
+                        .fill(t.raised)
+                        .hover_fill(t.hover)
+                        .role("button")
+                        .label(if ch.paused { "Resume" } else { "Pause" })
+                        .focusable(true)
+                        .on_press(move |s: &mut State| s.toggle_channel_paused(&pause_id))
+                        .child(
+                            text(if ch.paused { "Resume" } else { "Pause" })
+                                .font(t.ty.small_strong)
+                                .color(t.text),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("channel/{}/delete", ch.id))
+                        .h(34.0)
+                        .px(12.0)
+                        .radius(10.0)
+                        .center()
+                        .fill(Theme::mix(t.danger, 0.12, t.canvas))
+                        .hover_fill(Theme::mix(t.danger, 0.20, t.canvas))
+                        .role("button")
+                        .label("Remove channel")
+                        .focusable(true)
+                        .on_press(move |s: &mut State| s.delete_channel(&del_id))
+                        .child(text("Remove").font(t.ty.small_strong).color(t.danger)),
+                ),
+        );
+    }
+
+    let mut page = col().w_full().px(g).py(16.0).gap(14.0).child(header_card);
+
+    if feed.is_owner {
+        if ch.kind == "imessage" && (s.mac_channels.supported || ch.connected_now) {
+            page = page
+                .child(text("Connection").font(t.ty.section).color(t.muted).mt(4.0))
+                .child(crate::modals::imessage_mac_panel(
+                    s,
+                    &ch.id,
+                    None,
+                    None,
+                    ch.connected_now,
+                    ch.host_name.as_deref(),
+                    true,
+                    t,
+                ));
+        } else if ch.kind == "whatsapp"
+            && (s.mac_channels.supported || ch.connected_now || ch.whatsapp_qr.is_some())
+        {
+            page = page
+                .child(text("Connection").font(t.ty.section).color(t.muted).mt(4.0))
+                .child(crate::modals::whatsapp_connect_panel(
+                    s,
+                    &ch.id,
+                    None,
+                    None,
+                    ch.connected_now,
+                    ch.host_name.as_deref(),
+                    ch.whatsapp_qr.as_deref(),
+                    t,
+                ));
+        }
+    }
+
+    page = page.child(
+        text("Connected chats & Spaces")
+            .font(t.ty.section)
+            .color(t.muted)
+            .mt(4.0),
+    );
+
+    let chats: Vec<&feed_model::ChannelChatSummary> = feed
+        .channel_chats
+        .iter()
+        .filter(|chat| chat.channel_id == ch.id)
+        .collect();
+    if chats.is_empty() {
+        page = page.child(empty_note(
+            "No chats yet. Tag the channel in a DM or group chat to create its dedicated Space automatically.",
+            t,
+        ));
+    } else {
+        for chat in chats {
+            let sp_id = chat.space_id.clone();
+            let who = if chat.participants.is_empty() {
+                format!("Space: {}", chat.space_name)
+            } else {
+                chat.participants
+                    .iter()
+                    .map(|p| p.display_name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            page = page.child(
+                row()
+                    .key(format!("channel/chat/{}", chat.id))
+                    .w_full()
+                    .padding(14.0)
+                    .gap(12.0)
+                    .center_y()
+                    .radius(14.0)
+                    .continuous_corners()
+                    .fill(t.surface)
+                    .border(1.0, t.line)
+                    .hover_fill(t.hover)
+                    .role("button")
+                    .label(chat.title.clone())
+                    .focusable(true)
+                    .on_press(move |s: &mut State| s.go(Route::Profile(sp_id.clone())))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .gap(4.0)
+                            .child(
+                                row()
+                                    .gap(8.0)
+                                    .center_y()
+                                    .child(
+                                        text(chat.title.clone())
+                                            .font(t.ty.name)
+                                            .color(t.text)
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        row()
+                                            .px(7.0)
+                                            .py(2.0)
+                                            .radius(99.0)
+                                            .fill(if chat.has_guests {
+                                                Theme::mix(t.warning, 0.16, t.canvas)
+                                            } else {
+                                                Theme::mix(t.success, 0.16, t.canvas)
+                                            })
+                                            .child(
+                                                text(if chat.has_guests {
+                                                    "Guest contained"
+                                                } else {
+                                                    "Workspace"
+                                                })
+                                                .font(t.ty.tiny)
+                                                .color(if chat.has_guests {
+                                                    t.warning
+                                                } else {
+                                                    t.success
+                                                }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                text(format!("{who} · Space #{}", chat.space_handle))
+                                    .font(t.ty.small)
+                                    .color(t.muted)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(icon(&glyphs::ARROW, 15.0).color(t.muted)),
+            );
+        }
+    }
+
+    let _ = s;
+    page
+}
+
+/// Instant local search across Spaces, contacts and loaded Posts, plus server-side
+/// `studio.reference.search` when connected to a live workspace (press Enter or Search).
 fn search(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
-    let field = row()
+    let has_net = s.net.is_some();
+    let mut field = row()
         .key("search/box")
         .w_full()
         .h(44.0)
@@ -306,42 +1514,167 @@ fn search(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         .child(
             text_input(&s.search, t.ty.body)
                 .key("search/input")
+                .single_line()
                 .label("Search")
-                .placeholder("Search Spaces, people and Posts", t.muted)
+                .placeholder("Search Spaces, people, #tags and Posts", t.muted)
                 .color(t.text)
                 .grow(1.0)
-                .on_edit(|s: &mut State| &mut s.search),
+                .on_edit(|s: &mut State| &mut s.search)
+                .on_submit(|s: &mut State, _| s.run_server_search()),
         );
+    if has_net && !s.search.text.trim().is_empty() {
+        field = field.child(
+            row()
+                .key("search/go")
+                .h(28.0)
+                .px(10.0)
+                .radius(8.0)
+                .center()
+                .fill(t.canvas)
+                .border(1.0, t.line)
+                .hover_fill(t.hover)
+                .role("button")
+                .label("Search workspace")
+                .focusable(!s.search_loading)
+                .on_press(|s: &mut State| s.run_server_search())
+                .child(
+                    text(if s.search_loading { "…" } else { "Search" })
+                        .font(t.ty.tiny)
+                        .color(t.text),
+                ),
+        );
+    }
     let mut page = col()
         .w_full()
         .child(col().w_full().px(gutter(t, phone)).py(16.0).child(field));
+
     let query = s.search.text.trim().to_lowercase();
     if query.is_empty() {
         return page;
     }
+    let stripped = query.trim_start_matches(['@', '#']);
     let actors: Vec<&Actor> = feed
         .spaces()
         .into_iter()
         .chain(feed.contacts())
         .filter(|a| {
-            a.name.to_lowercase().contains(&query) || a.handle.to_lowercase().contains(&query)
+            a.name.to_lowercase().contains(stripped) || a.handle.to_lowercase().contains(stripped)
         })
         .collect();
     for actor in &actors {
         let subtitle = if actor.is_space() {
             "Space".to_owned()
+        } else if actor.is_agent() {
+            format!("@{} · Agent", actor.handle)
         } else {
             format!("@{}", actor.handle)
         };
         page = page.child(actor_row(s, actor, subtitle, t, phone, "search/actor"));
     }
+
+    // Server search hits (Zo resources & Posts beyond what's loaded in feed).
+    for hit in &s.search_hits {
+        if hit.kind == "resource" {
+            let (kind_label, glyph) = zo_resource_meta(hit.resource_type.as_deref());
+            let href = hit.href.clone();
+            let label = hit.label.clone();
+            page = page.child(
+                row()
+                    .key(format!("search/res/{}", hit.id))
+                    .w_full()
+                    .px(gutter(t, phone))
+                    .py(12.0)
+                    .gap(12.0)
+                    .center_y()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                    .hover_fill(t.hover)
+                    .role("button")
+                    .label(hit.label.clone())
+                    .focusable(true)
+                    .on_press_tx(move |s: &mut State, tx| {
+                        if let Some(url) = &href
+                            && url.starts_with("https://")
+                        {
+                            tx.open_url(url).ok();
+                        } else {
+                            s.notice = Some(format!("{label} opens in Zo."));
+                        }
+                    })
+                    .child(
+                        row()
+                            .size(36.0, 36.0)
+                            .radius(9.0)
+                            .center()
+                            .fill(t.raised)
+                            .child(icon(glyph, 18.0).color(t.text)),
+                    )
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .child(
+                                text(hit.label.clone())
+                                    .font(t.ty.name)
+                                    .color(t.text)
+                                    .truncate(),
+                            )
+                            .child(text(kind_label).font(t.ty.small).color(t.muted)),
+                    )
+                    .child(icon(&glyphs::ARROW, 18.0).color(t.muted)),
+            );
+        } else if hit.kind == "post" && feed.post(&hit.id).is_none() {
+            let pid = hit.id.clone();
+            page = page.child(
+                row()
+                    .key(format!("search/post/{}", hit.id))
+                    .w_full()
+                    .px(gutter(t, phone))
+                    .py(12.0)
+                    .gap(12.0)
+                    .center_y()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                    .hover_fill(t.hover)
+                    .role("button")
+                    .label(hit.label.clone())
+                    .focusable(true)
+                    .on_press(move |s: &mut State| s.open_thread(&pid))
+                    .child(icon(&glyphs::REPLY, 18.0).color(t.muted))
+                    .child(
+                        text(hit.label.clone())
+                            .font(t.ty.body)
+                            .color(t.text)
+                            .max_lines(2)
+                            .grow(1.0)
+                            .shrink(),
+                    )
+                    .child(icon(&glyphs::ARROW, 18.0).color(t.muted)),
+            );
+        }
+    }
+
     let found: Vec<&Post> = feed
         .posts
         .iter()
-        .filter(|p| p.text.to_lowercase().contains(&query))
+        .filter(|p| {
+            p.text.to_lowercase().contains(&query)
+                || p.text.to_lowercase().contains(stripped)
+                || p.workspace_tags.iter().any(|tg| {
+                    tg.name.to_lowercase().contains(stripped)
+                        || tg
+                            .token
+                            .as_deref()
+                            .is_some_and(|tok| tok.to_lowercase().contains(stripped))
+                })
+        })
         .collect();
-    if actors.is_empty() && found.is_empty() {
-        return page.child(empty_note("Nothing matches that in what's loaded.", t));
+    if actors.is_empty() && found.is_empty() && s.search_hits.is_empty() {
+        let msg = if s.search_loading {
+            "Searching workspace…"
+        } else {
+            "Nothing matches that."
+        };
+        return page.child(empty_note(msg, t));
     }
     page.child(posts(s, found, t, phone, ""))
 }

@@ -8,12 +8,14 @@ version.workspace = true
 [dependencies]
 feed-client.workspace = true
 feed-model.workspace = true
+qrcode = { version = "0.14", default-features = false }
 rune.workspace = true
 rune-kit.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
 
 [lints]
 workspace = true

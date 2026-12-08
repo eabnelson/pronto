@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
   bearer,
+  copyCodeResponse,
+  iosCallbackResponse,
   loopbackFailure,
   loopbackRedirect,
   nativeToken,
@@ -73,6 +75,39 @@ describe("signing in the Mac and iPhone apps", () => {
     const url = new URL(loopbackFailure(request, "cancelled"));
     expect(url.searchParams.get("error")).toBe("cancelled");
     expect(url.searchParams.has("code")).toBeFalse();
+  });
+
+  test("supports cross-device copy-code mode without a loopback port", async () => {
+    const params = new URLSearchParams({ mode: "copy", state: request.state, challenge });
+    const parsed = parseNativeRequest(params);
+    expect(parsed).toEqual({ mode: "copy", state: request.state, challenge });
+    if (!parsed || parsed.mode !== "copy") throw new Error("expected copy mode");
+    const res = await copyCodeResponse(parsed, session);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    const match = html.match(/<div id="code" class="code">([^<]+)<\/div>/u);
+    expect(match?.[1]).toBeString();
+    const token = await redeemNativeCode(match![1]!, verifier);
+    expect(token).toBeString();
+    expect(await readNativeToken(token!)).toEqual(session);
+  });
+
+  test("supports one-tap iOS callback mode with pronto://auth/callback handoff", async () => {
+    const params = new URLSearchParams({ mode: "ios", state: request.state, challenge });
+    const parsed = parseNativeRequest(params);
+    expect(parsed).toEqual({ mode: "ios", state: request.state, challenge });
+    if (!parsed || parsed.mode !== "ios") throw new Error("expected ios mode");
+    const res = await iosCallbackResponse(parsed, session);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    const match = html.match(/href="(pronto:\/\/auth\/callback\?[^"]+)"/u);
+    expect(match?.[1]).toBeString();
+    const callbackUrl = new URL(match![1]!.replace(/&amp;/gu, "&"));
+    expect(callbackUrl.searchParams.get("state")).toBe(request.state);
+    const code = callbackUrl.searchParams.get("code")!;
+    const token = await redeemNativeCode(code, verifier);
+    expect(token).toBeString();
+    expect(await readNativeToken(token!)).toEqual(session);
   });
 
   test("reads only a well-formed bearer header", () => {

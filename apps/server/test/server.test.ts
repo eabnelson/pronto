@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { CloudPost } from "@zo-feed/contracts";
-import { answer, type Caller, type FeedState, type Server } from "../src/index";
+import { answer, handleMcpRequest, type Caller, type FeedState, type Server } from "../src/index";
 import { outcomeFrom } from "../src/agents";
 import { summaryOf, type AnswerRow, type WidgetRow } from "../src/widgets";
 import { nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
@@ -1989,5 +1989,180 @@ describe("moving an earlier install into the workspace's own database and folder
       },
     ])) as [string[]];
     expect(names).toEqual(["Home", "Launch"]);
+  });
+});
+
+describe("local and external MCP agents", () => {
+  const sayOn = (s: Server, caller: Caller, text: string, extra: Record<string, unknown> = {}) =>
+    s.handle(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text, ...extra }) as Promise<{ id: string }>;
+  const readOn = (s: Server, caller: Caller) =>
+    s.handle(caller, "cloud.state.read", { mode: "latest" }) as Promise<FeedState>;
+
+  test("an owner creates a local agent, tags it, and the runner polls and replies with notifications", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const created = (await s.handle(alex, "cloud.local_agent.create", {
+      name: "Gemini",
+      runtime: "gemini",
+      machineName: "Alex MacBook",
+      cwd: "/Users/alex/project",
+    })) as { agent: { id: string; handle: string; runtime: string }; token: string };
+
+    expect(created.agent.id).toMatch(/^ext_/);
+    expect(created.agent.runtime).toBe("gemini");
+    expect(created.token).toMatch(/^zfagent_/);
+
+    // Authenticates with bearer token; list never leaks the raw token.
+    const authed = await s.authenticateExternalAgent(created.token);
+    expect(authed?.id).toBe(created.agent.id);
+    expect(await s.authenticateExternalAgent("zfagent_wrong_token_000000000000000000")).toBeNull();
+    const listed = (await s.handle(alex, "cloud.local_agent.list", {})) as { agents: Record<string, unknown>[] };
+    expect(listed.agents).toHaveLength(1);
+    expect(JSON.stringify(listed)).not.toContain(created.token);
+
+    // Visible even when caller.agents only lists Zo cloud agents (empty Set).
+    const viewerState = (await s.handle({ ...alex, agents: new Set<string>() }, "cloud.state.read", {
+      mode: "latest",
+    })) as FeedState;
+    expect((viewerState.agents ?? []).map((a) => a.id)).toContain(created.agent.id);
+
+    // Tagging the local agent queues a pull turn without needing cloud Zo agents.
+    const made = await sayOn(s, alex, `@${created.agent.handle} summarize the roadmap`);
+    const polled = await s.pollExternalAgent(created.agent.id, { machineName: "Alex MacBook", model: "gemini-2.5-pro" });
+    expect(polled?.turns).toHaveLength(1);
+    const turn = polled!.turns[0]!;
+    expect(turn.postId).toBe(made.id);
+    expect(turn.prompt).toContain("summarize the roadmap");
+
+    // A second immediate poll sees no duplicate because the turn is leased.
+    const polledAgain = await s.pollExternalAgent(created.agent.id);
+    expect(polledAgain?.turns).toHaveLength(0);
+
+    // Runner posts the reply back and notifies the asker.
+    const done = await s.completeExternalAgentTurn(created.agent.id, {
+      turnId: turn.turnId,
+      status: "answered",
+      text: "Roadmap looks clean — shipping local agents next!",
+    });
+    expect(done.ok).toBe(true);
+    expect(done.postId).toBeTruthy();
+
+    const after = await readOn(s, alex);
+    const reply = after.posts.find((p) => p.id === done.postId);
+    expect(reply?.author.id).toBe(created.agent.id);
+    expect(reply?.parentId).toBe(made.id);
+    expect(reply?.text).toContain("Roadmap looks clean");
+    expect((after.agents ?? []).find((a) => a.id === created.agent.id)?.connectedNow).toBe(true);
+  });
+
+  test("Muse connects over Streamable HTTP MCP, reads pending mentions, and replies", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const created = (await s.handle(alex, "cloud.local_agent.create", {
+      name: "Muse",
+      runtime: "muse",
+      description: "Scheduled creative assistant",
+    })) as { agent: { id: string; handle: string }; token: string };
+    const ext = (await s.authenticateExternalAgent(created.token))!;
+
+    const init = await handleMcpRequest(s, ext, { jsonrpc: "2.0", id: 1, method: "initialize" });
+    expect(init.status).toBe(200);
+    expect((init.body as { result: { serverInfo: { name: string } } }).result.serverInfo.name).toBe("pronto-zo-feed");
+
+    const tools = await handleMcpRequest(s, ext, { jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const names = (tools.body as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
+    expect(names).toContain("pronto_mentions_pending");
+    expect(names).toContain("pronto_turn_reply");
+
+    const asked = await sayOn(s, alex, `@${created.agent.handle} draft three launch headlines`);
+    const pendingRes = await handleMcpRequest(s, ext, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "pronto_mentions_pending", arguments: {} },
+    });
+    const pendingPayload = JSON.parse(
+      (pendingRes.body as { result: { content: { text: string }[] } }).result.content[0]!.text,
+    ) as { pending: { turnId: string; postId: string }[] };
+    expect(pendingPayload.pending).toHaveLength(1);
+    expect(pendingPayload.pending[0]!.postId).toBe(asked.id);
+
+    const replyRes = await handleMcpRequest(s, ext, {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: {
+        name: "pronto_turn_reply",
+        arguments: { turnId: pendingPayload.pending[0]!.turnId, text: "1. Calm feed. 2. Your Zo, shared. 3. Ready." },
+      },
+    });
+    const replyPayload = JSON.parse(
+      (replyRes.body as { result: { content: { text: string }[] } }).result.content[0]!.text,
+    ) as { ok: boolean; postId: string };
+    expect(replyPayload.ok).toBe(true);
+    expect((await readOn(s, alex)).posts.find((p) => p.id === replyPayload.postId)?.text).toContain("Calm feed");
+  });
+
+  test("rotating tokens, pausing, space access, and deleting a local agent", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const created = (await s.handle(alex, "cloud.local_agent.create", {
+      name: "Codex",
+      runtime: "codex",
+      everywhereRole: null,
+    })) as { agent: { id: string; handle: string }; token: string };
+
+    // Non-owners cannot manage connected agents.
+    expect((await refusal(s.handle(sam, "cloud.local_agent.list", {}))).message).toContain("Only a workspace owner");
+
+    // Without Space access, tagging records not_in_space rather than queueing.
+    const homeId = (await readOn(s, alex)).homeId;
+    await s.handle(alex, "cloud.space.access.set", { spaceId: homeId, actorId: created.agent.id, role: "editor" });
+    await s.handle(alex, "cloud.local_agent.update", { agentId: created.agent.id, paused: true, model: "gpt-5.4" });
+    await sayOn(s, alex, `@${created.agent.handle} hello while paused`);
+    expect((await s.pollExternalAgent(created.agent.id))?.turns).toHaveLength(0);
+
+    // Rotating token immediately invalidates the old one.
+    const rotated = (await s.handle(alex, "cloud.local_agent.rotate_token", { agentId: created.agent.id })) as {
+      token: string;
+    };
+    expect(await s.authenticateExternalAgent(created.token)).toBeNull();
+    expect((await s.authenticateExternalAgent(rotated.token))?.id).toBe(created.agent.id);
+
+    // Deleting removes the agent and invalidates its token.
+    await s.handle(alex, "cloud.local_agent.delete", { agentId: created.agent.id });
+    expect(await s.authenticateExternalAgent(rotated.token)).toBeNull();
+  });
+
+  test("an owner can create and list agents over MCP", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const owner = { kind: "person" as const, id: alex.id };
+    const tools = await handleMcpRequest(s, owner, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const names = (tools.body as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
+    expect(names).toContain("pronto_agent_create");
+    expect(names).toContain("pronto_agent_list");
+
+    const createdRes = await handleMcpRequest(s, owner, {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "pronto_agent_create",
+        arguments: { name: "Claude", runtime: "claude", machineName: "Mac mini" },
+      },
+    });
+    const createdPayload = JSON.parse(
+      (createdRes.body as { result: { content: { text: string }[] } }).result.content[0]!.text,
+    ) as { agent: { id: string; runtime: string }; token: string };
+    expect(createdPayload.agent.runtime).toBe("claude");
+    expect(createdPayload.token.startsWith("zfagent_")).toBe(true);
+
+    const listedRes = await handleMcpRequest(s, owner, {
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "pronto_agent_list", arguments: {} },
+    });
+    const listedPayload = JSON.parse(
+      (listedRes.body as { result: { content: { text: string }[] } }).result.content[0]!.text,
+    ) as { agents: { id: string }[] };
+    expect(listedPayload.agents.some((a) => a.id === createdPayload.agent.id)).toBe(true);
   });
 });

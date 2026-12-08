@@ -1,0 +1,52 @@
+.content {
+  display: contents;
+}
+.pending {
+  composes: theme from "../studio/ui/tokens.module.css";
+  min-height: 100dvh;
+}
+.pendingFeed {
+  width: min(100%, 680px);
+  margin: 0 auto;
+  padding-top: 64px;
+}
+.splash {
+  --pronto-loader-background: #000;
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+  opacity: 1;
+  transition: opacity 160ms ease-out 40ms;
+}
+.splash[data-theme="light"] {
+  --pronto-loader-background: #fff;
+  background: #fff;
+  color: #000;
+}
+.mark {
+  transform: scale(1);
+  transition: transform 200ms cubic-bezier(0.2, 0.65, 0.3, 1);
+}
+.splash[data-exiting] {
+  opacity: 0;
+}
+.splash[data-exiting] .mark {
+  transform: scale(1.35);
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash {
+    transition-duration: 120ms;
+    transition-delay: 0ms;
+  }
+  .mark {
+    transition: none;
+  }
+  .splash[data-exiting] .mark {
+    transform: none;
+  }
+}

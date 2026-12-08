@@ -6,7 +6,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "../src/server/server-template.generated";
-import { advanceSetup, zipOne, type SetupCursor, type SetupDeps, type SetupProgress } from "../src/server/setup-core";
+import {
+  advanceSetup,
+  resetWorkspace,
+  zipOne,
+  type SetupCursor,
+  type SetupDeps,
+  type SetupProgress,
+} from "../src/server/setup-core";
 
 const WORKSPACE = "wsp_test";
 const APP = "https://feed.example.test/oauth/client-metadata.json";
@@ -788,5 +795,74 @@ describe("setting up a workspace", () => {
     const { progress } = await run(deps);
     expect(progress.state).toBe("ready");
     expect(zo.state.folders.map((row) => row.name).sort()).toEqual(["Zo Feed files", "Zo Feed uploads"]);
+  });
+
+  test("resetting a workspace removes old databases, functions and folders and allows a fresh setup without copying", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const [oldDb] = zo.state.databases;
+    const [oldFn] = zo.state.functions;
+    const [oldFolder] = zo.state.folders;
+    oldDb!.visibility = "protected";
+    oldFn!.visibility = "protected";
+    oldFolder!.visibility = "protected";
+    oldFolder!.name = "Zo Feed uploads";
+    // Also simulate a partial workspace database/function left over from a failed migration.
+    zo.state.databases.push({ id: "db_partial", display_name: "Zo Feed", visibility: "workspace" });
+    zo.state.folders.push({ id: "folder_partial", name: "Zo Feed files", visibility: "workspace" });
+
+    const deps = zo.deps();
+    const reset = await resetWorkspace(deps, WORKSPACE);
+    expect(reset).toEqual({ state: "reset" });
+    expect(zo.state.databases).toHaveLength(0);
+    expect(zo.state.functions).toHaveLength(0);
+    expect(zo.state.folders).toHaveLength(0);
+
+    const { progress } = await run(deps, { fresh: true });
+    expect(progress.state).toBe("ready");
+    expect(zo.state.databases.map((row) => row.visibility)).toEqual(["workspace"]);
+    expect(zo.state.functions.map((row) => row.visibility)).toEqual(["workspace"]);
+    expect(zo.state.invoked).toEqual([]);
+    expect(zo.serving()?.movingFrom).toBeUndefined();
+  });
+
+  test("reset still completes fresh setup when Zo keeps the routed function until the route moves", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const [oldDb] = zo.state.databases;
+    const [oldFn] = zo.state.functions;
+    oldDb!.visibility = "protected";
+    oldFn!.visibility = "protected";
+    zo.state.failNext.set("zo.function.delete", 1);
+
+    const deps = zo.deps();
+    expect(await resetWorkspace(deps, WORKSPACE)).toEqual({ state: "reset" });
+    expect(zo.state.databases).toHaveLength(0);
+    expect(zo.state.functions.map((row) => row.id)).toEqual([oldFn!.id]);
+
+    const { progress } = await run(deps, { fresh: true });
+    expect(progress.state).toBe("ready");
+    expect(zo.state.databases.map((row) => row.visibility)).toEqual(["workspace"]);
+    expect(zo.state.functions.map((row) => row.visibility)).toEqual(["workspace"]);
+    expect(zo.state.functions[0]!.id).not.toBe(oldFn!.id);
+    expect(zo.serving()?.movingFrom).toBeUndefined();
+  });
+
+  test("reset refuses non-owners and refuses wiping another owner's live hidden server", async () => {
+    const memberZo = fakeZo({ membership: "member" });
+    expect(await resetWorkspace(memberZo.deps(), WORKSPACE)).toEqual({ state: "not_owner" });
+
+    const zo = fakeZo();
+    await run(zo.deps());
+    const [oldDb] = zo.state.databases;
+    const [oldFn] = zo.state.functions;
+    oldDb!.visibility = "protected";
+    oldFn!.visibility = "protected";
+    zo.state.hidden.add(oldDb!.id);
+    zo.state.hidden.add(oldFn!.id);
+    const result = await resetWorkspace(zo.deps(), WORKSPACE);
+    expect(result.state).toBe("failed");
+    expect(zo.state.databases).toHaveLength(1);
+    expect(zo.state.functions).toHaveLength(1);
   });
 });

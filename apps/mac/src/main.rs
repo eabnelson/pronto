@@ -9,7 +9,17 @@
 
 #![forbid(unsafe_code)]
 
+fn in_app_bundle() -> bool {
+    std::env::current_exe().ok().is_some_and(|p| {
+        p.components()
+            .any(|c| c.as_os_str().to_string_lossy().ends_with(".app"))
+    })
+}
+
 fn main() {
+    if !in_app_bundle() {
+        let _ = rune::set_app_icon(include_bytes!("../AppIcon.icns"));
+    }
     let origin = std::env::var("ZO_FEED_URL")
         .ok()
         .or_else(|| option_env!("ZO_FEED_URL").map(str::to_owned))
@@ -20,5 +30,9 @@ fn main() {
                 || url.starts_with("http://localhost")
         })
         .filter(|_| std::env::var_os("ZO_FEED_SAMPLE").is_none());
-    feed_ui::run(feed_ui::Config { origin });
+    feed_ui::run(feed_ui::Config {
+        origin,
+        share_dir: None,
+        ..Default::default()
+    });
 }

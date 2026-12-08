@@ -4,9 +4,9 @@ import { DocPage } from "@/src/components/docs/doc-page";
 
 export const dynamic = "force-static";
 export const metadata: Metadata = {
-  title: "Docs · Zo Feed",
+  title: "Docs · Pronto",
   description:
-    "How Zo Feed works with a Zo workspace: what it needs, what it creates, Space permissions, and how agents use it.",
+    "How Pronto works with a Zo workspace: Spaces, Posts, Channels, Agents & MCP, native apps, permissions, and data ownership.",
 };
 
 export default function Docs() {

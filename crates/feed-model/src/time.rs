@@ -55,6 +55,78 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+
+struct Parts {
+    y: i64,
+    mo: i64,
+    d: i64,
+    h: i64,
+    mi: i64,
+}
+
+fn parse_wall(iso: &str) -> Option<Parts> {
+    let b = iso.as_bytes();
+    if b.len() < 16 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?);
+    if !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || !(0..24).contains(&h)
+        || !(0..60).contains(&mi)
+    {
+        return None;
+    }
+    Some(Parts { y, mo, d, h, mi })
+}
+
+fn format_clock(h: i64, mi: i64) -> (String, &'static str) {
+    let suffix = if h < 12 { "AM" } else { "PM" };
+    let h12 = match h % 12 {
+        0 => 12,
+        n => n,
+    };
+    (format!("{h12}:{mi:02}"), suffix)
+}
+
+/// Month abbreviation and day of month for an event calendar badge: `("Dec", 11)`.
+pub fn calendar_badge(iso: &str) -> Option<(&'static str, i64)> {
+    let p = parse_wall(iso)?;
+    Some((MONTHS[(p.mo - 1) as usize], p.d))
+}
+
+/// Formats an ISO time or time range for events and schedules, e.g. `"Fri, Dec 11, 6:00 – 7:00 PM"`.
+pub fn format_event_time(starts_at: &str, ends_at: Option<&str>) -> String {
+    let Some(s) = parse_wall(starts_at) else {
+        return starts_at.to_owned();
+    };
+    let days = days_from_civil(s.y, s.mo, s.d);
+    let wd = WEEKDAYS[days.rem_euclid(7) as usize];
+    let mo = MONTHS[(s.mo - 1) as usize];
+    let (s_clock, s_mer) = format_clock(s.h, s.mi);
+    if let Some(end_iso) = ends_at
+        && let Some(e) = parse_wall(end_iso)
+    {
+        let (e_clock, e_mer) = format_clock(e.h, e.mi);
+        if (e.y, e.mo, e.d) == (s.y, s.mo, s.d) {
+            if s_mer == e_mer {
+                return format!("{wd}, {mo} {}, {s_clock} – {e_clock} {e_mer}", s.d);
+            }
+            return format!("{wd}, {mo} {}, {s_clock} {s_mer} – {e_clock} {e_mer}", s.d);
+        }
+        let e_days = days_from_civil(e.y, e.mo, e.d);
+        let e_wd = WEEKDAYS[e_days.rem_euclid(7) as usize];
+        let e_mo = MONTHS[(e.mo - 1) as usize];
+        return format!(
+            "{wd}, {mo} {}, {s_clock} {s_mer} – {e_wd}, {e_mo} {}, {e_clock} {e_mer}",
+            s.d, e.d
+        );
+    }
+    format!("{wd}, {mo} {}, {s_clock} {s_mer}", s.d)
+}
+
 /// "now", "5m", "3h", "2d", then "Jan 5" (with the year once it isn't this one).
 pub fn relative_time(iso: &str, now_ms: i64) -> String {
     let Some(at) = parse_iso_ms(iso) else {

@@ -36,7 +36,7 @@ export const UPLOAD_STALL_MS = 60_000;
 /** How long one step of posting may wait for an answer before it's given up on. */
 export const POST_ANSWER_MS = 60_000;
 export const UPLOAD_STALLED = "Upload stalled. Check your connection and try again.";
-export const NO_ANSWER = "Zo Feed didn't answer in time. Please try again.";
+export const NO_ANSWER = "Pronto didn't answer in time. Please try again.";
 
 /**
  * `work`, or a rejection with `message` if it hasn't settled within `ms`, so

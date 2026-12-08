@@ -1,7 +1,12 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CloudFeedState } from "@zo-feed/contracts";
+import { ProntoLogo } from "./pronto/pronto-logo";
+import { ProntoMark } from "./pronto/pronto-mark";
+import startupStyles from "./pronto/pronto-startup.module.css";
+import { Landing } from "./studio/landing";
 import { StudioApp } from "./studio/studio-app";
+import { useTheme } from "./studio/theme";
 import s from "./feed-app.module.css";
 
 type Workspace = { id: string; name: string; ready: boolean; installed?: boolean; owner?: boolean };
@@ -30,6 +35,10 @@ type SetupAnswer =
   | { state: "ready" }
   | { state: "not_owner" }
   | { state: "failed"; message: string; cursor?: string };
+type ResetAnswer =
+  | { state: "reset"; cursor: string }
+  | { state: "not_owner" }
+  | { state: "failed"; message: string };
 
 const CHOICE = "zo-feed:workspace";
 /** Where a setup has got to, kept so a reload carries on. Only this app's server can read it. */
@@ -139,6 +148,7 @@ async function bootstrap(workspaceId: string) {
 export function FeedApp() {
   const [stage, setStage] = useState<Stage>({ kind: "loading" });
   const [problem, setProblem] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState<Workspace | null>(null);
 
   const start = useCallback(async (look = false) => {
     setStage({ kind: "loading" });
@@ -160,7 +170,7 @@ export function FeedApp() {
         throw error;
       }
     } catch (error) {
-      setStage({ kind: "failed", message: error instanceof Error ? error.message : "Zo Feed could not start." });
+      setStage({ kind: "failed", message: error instanceof Error ? error.message : "Pronto could not start." });
     }
   }, []);
 
@@ -174,9 +184,9 @@ export function FeedApp() {
 
   /** Sets Zo Feed up in a workspace, a step at a time, then opens its feed. */
   const setUp = useCallback(
-    async (workspace: Workspace) => {
+    async (workspace: Workspace, initialCursor?: string | null) => {
       const key = setupKey(workspace.id);
-      let cursor = kept.read(key);
+      let cursor = initialCursor !== undefined ? initialCursor : kept.read(key);
       let step: SetupStep = "prepare";
       let misses = 0;
       setStage({ kind: "setup", workspace, step });
@@ -197,7 +207,7 @@ export function FeedApp() {
             await new Promise((resolve) => setTimeout(resolve, 5000));
             continue;
           }
-          answer = { state: "failed", message: "Zo Feed could not be reached. Check your connection and try again." };
+          answer = { state: "failed", message: "Pronto could not be reached. Check your connection and try again." };
         }
         if (!mounted.current) return;
         if (answer.state === "working") {
@@ -223,6 +233,52 @@ export function FeedApp() {
     },
     [start],
   );
+
+  /** Removes the workspace's existing Pronto database and server, then runs a clean fresh setup. */
+  const resetAndSetUp = useCallback(
+    async (workspace: Workspace) => {
+      setConfirmReset(null);
+      const key = setupKey(workspace.id);
+      kept.write(key, null);
+      kept.write(updatingKey(workspace.id), null);
+      const freshWorkspace: Workspace = { ...workspace, installed: false };
+      setStage({ kind: "setup", workspace: freshWorkspace, step: "prepare" });
+      try {
+        const response = await fetch("/api/setup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-studio-four-content": "1" },
+          body: JSON.stringify({ workspaceId: workspace.id, reset: true }),
+        });
+        if (response.status === 401) return setStage({ kind: "signed-out" });
+        const answer = (await response.json()) as ResetAnswer;
+        if (!mounted.current) return;
+        if (answer.state === "not_owner") return void start(true);
+        if (answer.state === "reset") {
+          kept.write(key, answer.cursor);
+          return void setUp(freshWorkspace, answer.cursor);
+        }
+        return setStage({ kind: "setup", workspace: freshWorkspace, step: "prepare", problem: answer.message });
+      } catch {
+        if (!mounted.current) return;
+        return setStage({
+          kind: "setup",
+          workspace: freshWorkspace,
+          step: "prepare",
+          problem: "Pronto could not be reached. Check your connection and try again.",
+        });
+      }
+    },
+    [setUp, start],
+  );
+
+  useEffect(() => {
+    if (!confirmReset) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setConfirmReset(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmReset]);
 
   // An owner whose workspace runs an older server than this app carries updates it without being asked,
   // in the background, while the feed stays open. Only if that fails is the update offered by hand.
@@ -257,7 +313,34 @@ export function FeedApp() {
     void start();
   }, [start]);
 
-  if (stage.kind === "ready")
+  const { light } = useTheme({ syncDocument: false });
+  const useLegacy =
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("legacy") === "1";
+
+  useEffect(() => {
+    if (stage.kind === "ready" && !useLegacy) {
+      window.location.replace("/app/index.html");
+    }
+  }, [stage.kind, useLegacy]);
+
+  if (stage.kind === "signed-out") return <Landing problem={problem} />;
+
+  if (stage.kind === "loading" || (stage.kind === "ready" && !useLegacy)) {
+    return (
+      <div
+        className={startupStyles.splash}
+        data-theme={light ? "light" : "dark"}
+        role="status"
+        aria-label="Opening Pronto"
+      >
+        <div className={startupStyles.mark}>
+          <ProntoMark size={80} />
+        </div>
+      </div>
+    );
+  }
+
+  if (stage.kind === "ready") {
     return (
       <StudioApp
         initial={stage.initial}
@@ -266,33 +349,23 @@ export function FeedApp() {
         onUpdate={update ? () => void setUp({ ...update, installed: true }) : undefined}
       />
     );
+  }
 
   return (
     <main className={s.page}>
       <div className={s.card}>
-        <h1 className={s.title}>Zo Feed</h1>
-        {stage.kind === "loading" && <p className={s.text}>Loading…</p>}
-        {stage.kind === "signed-out" && (
-          <>
-            <p className={s.text}>A feed for your Zo workspace: its people, its agents and what they post.</p>
-            {problem && <p className={s.problem}>{problem}</p>}
-            <a className={s.button} href="/api/auth/start">
-              Sign in with Zo
-            </a>
-            <p className={s.hint}>
-              On Zo’s page, pick the workspace and choose yourself under “acts as”.{" "}
-              <a href="/demo">See a sample workspace</a> · <a href="/docs">How it works</a>
-            </p>
-          </>
-        )}
+        <div className={s.brand}>
+          <ProntoLogo size={36} />
+          <h1 className={s.title}>Pronto</h1>
+        </div>
         {stage.kind === "no-workspace" && (
           <>
             {stage.workspaces.length === 0 && <p className={s.text}>This sign-in doesn’t include a workspace.</p>}
             {stage.workspaces.map((workspace) => {
               // A server that is there but was set up from another copy of this app has to be told to take this one.
               const missing = workspace.installed
-                ? `Zo Feed in ${workspace.name} doesn’t take sign-ins from this app yet.`
-                : `Zo Feed isn’t set up in ${workspace.name} yet.`;
+                ? `Pronto in ${workspace.name} doesn’t take sign-ins from this app yet.`
+                : `Pronto isn’t set up in ${workspace.name} yet.`;
               return workspace.owner ? (
                 <div key={workspace.id} className={s.choice}>
                   <p className={s.text}>
@@ -302,8 +375,13 @@ export function FeedApp() {
                       : "Setting it up adds a database, a server and a Website to the workspace, and takes about five minutes."}
                   </p>
                   <button className={s.button} onClick={() => void setUp(workspace)}>
-                    {workspace.installed ? "Update" : "Set up"} Zo Feed in {workspace.name}
+                    {workspace.installed ? "Update" : "Set up"} Pronto in {workspace.name}
                   </button>
+                  {workspace.installed && (
+                    <button className={s.secondaryButton} onClick={() => setConfirmReset(workspace)}>
+                      Reset and set up fresh
+                    </button>
+                  )}
                 </div>
               ) : (
                 <p key={workspace.id} className={s.text}>
@@ -326,8 +404,8 @@ export function FeedApp() {
           <>
             <p className={s.text}>
               {stage.problem
-                ? `${stage.workspace.installed ? "Updating" : "Setting up"} Zo Feed in ${stage.workspace.name} stopped.`
-                : `${stage.workspace.installed ? "Updating" : "Setting up"} Zo Feed in ${stage.workspace.name}. This takes about five minutes; keep this page open.`}
+                ? `${stage.workspace.installed ? "Updating" : "Setting up"} Pronto in ${stage.workspace.name} stopped.`
+                : `${stage.workspace.installed ? "Updating" : "Setting up"} Pronto in ${stage.workspace.name}. This takes about five minutes; keep this page open.`}
             </p>
             <ol className={s.steps} aria-live="polite">
               {SETUP_STEPS.map(([id, label], index) => {
@@ -347,6 +425,9 @@ export function FeedApp() {
                 <button className={s.button} onClick={() => void setUp(stage.workspace)}>
                   Try again
                 </button>
+                <button className={s.secondaryButton} onClick={() => setConfirmReset(stage.workspace)}>
+                  Reset and set up fresh
+                </button>
               </>
             )}
           </>
@@ -360,6 +441,34 @@ export function FeedApp() {
           </>
         )}
       </div>
+      {confirmReset && (
+        <div className={s.backdrop} onClick={() => setConfirmReset(null)}>
+          <div
+            className={s.dialog}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="reset-dialog-title"
+            aria-describedby="reset-dialog-body"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <h2 id="reset-dialog-title" className={s.dialogTitle}>
+              Reset Pronto in {confirmReset.name}?
+            </h2>
+            <p id="reset-dialog-body" className={s.dialogText}>
+              This removes the existing Pronto database, server, and attachment folders in {confirmReset.name}, then
+              sets up a fresh workspace.
+            </p>
+            <div className={s.dialogActions}>
+              <button className={s.secondaryButton} type="button" onClick={() => setConfirmReset(null)}>
+                Cancel
+              </button>
+              <button className={s.dangerButton} type="button" onClick={() => void resetAndSetUp(confirmReset)}>
+                Reset and set up fresh
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

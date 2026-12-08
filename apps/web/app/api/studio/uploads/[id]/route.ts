@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { MAX_UPLOAD_BYTES, storeUpload, storeUploadPiece } from "@/src/server/files";
-import { freshSession } from "@/src/server/session";
+import { NATIVE_TOKEN_HEADER } from "@/src/server/native-sign-in";
+import { requestSession } from "@/src/server/session";
 import { LOCAL } from "@/src/server/workspace";
 
 export const dynamic = "force-dynamic";
@@ -19,8 +20,11 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
   if (!workspaceId) return refuse(400, "That request was not understood.");
   const declared = Number(request.headers.get("content-length") ?? 0);
   if (declared > MAX_UPLOAD_BYTES) return refuse(413, "Choose files smaller than 50 MB.");
-  const session = LOCAL ? null : await freshSession();
+  const foundSession = LOCAL ? { session: null } : await requestSession(request);
+  const session = foundSession.session;
   if (!LOCAL && !session) return refuse(401, "Sign in with Zo again.");
+  const tokenHeaders =
+    "token" in foundSession && foundSession.token ? { [NATIVE_TOKEN_HEADER]: foundSession.token } : {};
   const range = request.headers.get("x-upload-range");
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (bytes.length === 0) return refuse(400, "That file is empty.");
@@ -42,9 +46,9 @@ export async function PUT(request: Request, context: { params: Promise<{ id: str
       last: last!,
       total: total!,
     });
-    return stored.ok ? new NextResponse(null, { status: 204 }) : refuse(stored.status, stored.message);
+    return stored.ok ? new NextResponse(null, { status: 204, headers: tokenHeaders }) : refuse(stored.status, stored.message);
   }
   if (bytes.length > MAX_UPLOAD_BYTES) return refuse(413, "Choose files smaller than 50 MB.");
   const stored = await storeUpload(session, workspaceId, id, bytes);
-  return stored.ok ? new NextResponse(null, { status: 204 }) : refuse(stored.status, stored.message);
+  return stored.ok ? new NextResponse(null, { status: 204, headers: tokenHeaders }) : refuse(stored.status, stored.message);
 }

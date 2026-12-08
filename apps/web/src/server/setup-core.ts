@@ -78,6 +78,8 @@ type Ids = {
  */
 export type SetupCursor = {
   ids?: Ids;
+  /** Set only right after an explicit reset, so a dangling route from the deleted server does not block setup. */
+  fresh?: boolean;
   version?: string;
   buildId?: string;
   deploymentId?: string;
@@ -91,6 +93,8 @@ export type SetupCursor = {
   moveLeft?: number;
   moveStuck?: number;
 };
+
+export type ResetResult = { state: "reset" } | { state: "not_owner" } | { state: "failed"; message: string };
 
 export const SETUP_STEPS = ["prepare", "upload", "build", "start", "connect", "move"] as const;
 export type SetupStep = (typeof SETUP_STEPS)[number];
@@ -332,7 +336,7 @@ const clientsFor = (deps: SetupDeps, health: Health | null) =>
  * Finds or makes everything the server needs, and its grants. Listing comes
  * first each time, so a create whose answer was lost is not made twice.
  */
-async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: string): Promise<Ids> {
+async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: string, fresh = false): Promise<Ids> {
   const { zo } = deps;
   const workspace: Ref = { type: "workspace", id: workspaceId };
   type Named = { id: string; display_name?: string };
@@ -381,7 +385,10 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
     : undefined;
   const target = route?.target?.function_id;
   const running = await deps.health(host, workspaceId);
-  if ((target && !functions.some((row) => row.id === target)) || (running?.serves && !running.shared && !oldDatabase))
+  if (
+    !fresh &&
+    ((target && !functions.some((row) => row.id === target)) || (running?.serves && !running.shared && !oldDatabase))
+  )
     throw new Error(SETUP_OWNER_NEEDED);
   const database =
     ourDatabases.find((row) => row.visibility === "workspace") ??
@@ -697,7 +704,7 @@ export async function advanceSetup(
         { workspace_id: workspaceId },
       );
       if (workspace.caller?.workspace_membership !== "owner") return { state: "not_owner" };
-      cursor = { ids: await prepare(deps, workspaceId, workspace.display_name ?? "Workspace") };
+      cursor = { ids: await prepare(deps, workspaceId, workspace.display_name ?? "Workspace", Boolean(cursor.fresh)) };
       return working(cursor, "upload");
     }
     const ids = cursor.ids;
@@ -802,7 +809,15 @@ export async function advanceSetup(
       // The new server copies an earlier install's rows when it first starts. Starting it here, before the
       // Website points at it, means nobody is shown a half-copied feed, and a copy that fails leaves the
       // old server serving.
-      type Run = { run_id?: string; status?: string; state?: string };
+      type Run = {
+        run_id?: string;
+        status?: string;
+        state?: string;
+        error_code?: string | null;
+        error_message?: string | null;
+        error?: unknown;
+        output?: unknown;
+      };
       const run = cursor.copyRun
         ? await zo<Run>("zo.function.get_run", { function_id: ids.functionId, run_id: cursor.copyRun })
         : await zo<Run>("zo.function.invoke", {
@@ -813,13 +828,28 @@ export async function advanceSetup(
       const state = run.state ?? run.status ?? "";
       const pending = ["accepted", "queued", "starting", "running", "cancel_requested"].includes(state);
       if (state !== "succeeded" && !pending) {
+        const detail = [
+          run.error_code,
+          run.error_message,
+          typeof run.error === "string"
+            ? run.error
+            : run.error && typeof run.error === "object"
+              ? JSON.stringify(run.error)
+              : null,
+        ]
+          .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+          .join(": ")
+          .slice(0, 220);
+        if (detail) console.error("zo-feed copy run failed", { state, detail, runId: run.run_id ?? cursor.copyRun });
         const tries = (cursor.copyTries ?? 0) + 1;
         // A copy cut short by the Function's minute carries on from where it got to.
         if (tries >= 5)
           return {
             state: "failed",
             step,
-            message: "The new server could not copy the feed's data. The old one is still serving; try again later.",
+            message: detail
+              ? `The new server could not copy the feed's data (${detail}). The old one is still serving; try again later.`
+              : "The new server could not copy the feed's data. The old one is still serving; try again later.",
             cursor: { ids },
           };
         return working({ ...cursor, copyRun: undefined, copyTries: tries }, "connect", 3000);
@@ -844,6 +874,86 @@ export async function advanceSetup(
           ? "Zo refused part of the setup. Sign in again and choose yourself under “acts as”, then try again."
           : message || "Zo did not finish the setup. Try again.",
       cursor,
+    };
+  }
+}
+
+/**
+ * Deletes an existing Zo Feed database, server functions and attachment folders
+ * in a workspace so the owner can start over with a clean setup. Leaves the
+ * Website in place so the next setup keeps the same address.
+ */
+export async function resetWorkspace(
+  deps: Pick<SetupDeps, "zo" | "health">,
+  workspaceId: string,
+): Promise<ResetResult> {
+  const { zo } = deps;
+  type Named = { id: string; display_name?: string };
+  type Entry = { kind: string; folder?: { id: string; name: string } };
+  const isGone = (error: unknown) => failure(error).status === 404 || failure(error).code === "not_found";
+  try {
+    const workspace = await zo<{ caller?: { workspace_membership?: string } }>("zo.workspace.get", {
+      workspace_id: workspaceId,
+    });
+    if (workspace.caller?.workspace_membership !== "owner") return { state: "not_owner" };
+
+    const [databases, functions, sites, entries] = await Promise.all([
+      all<Named>(zo, "zo.database.list", { workspace_id: workspaceId }, "databases"),
+      all<Named>(zo, "zo.function.list", { workspace_id: workspaceId }, "functions"),
+      all<{ id: string; slug: string; generated_hostname: string | null; custom_hostname: string | null }>(
+        zo,
+        "zo.website.list",
+        { workspace_id: workspaceId },
+        "items",
+      ),
+      all<Entry>(zo, "zo.kb.list", { path: "/workspace" }, "entries"),
+    ]);
+
+    const existingSite = sites.find((row) => row.slug === NAMES.slug);
+    const host = existingSite?.custom_hostname ?? existingSite?.generated_hostname ?? null;
+    if (existingSite && host) {
+      const route = (await all<Route>(zo, "zo.website_route.list", { website_id: existingSite.id }, "items")).find(
+        (row) => row.path === "/",
+      );
+      const target = route?.target?.function_id;
+      if (target && !functions.some((row) => row.id === target)) {
+        const running = await deps.health(host, workspaceId);
+        if (running?.serves) return { state: "failed", message: SETUP_OWNER_NEEDED };
+      }
+    }
+
+    for (const db of databases.filter((row) => row.display_name === NAMES.database)) {
+      try {
+        const current = await zo<{ revision: number }>("zo.database.get", { database_id: db.id });
+        await zo("zo.database.delete", { database_id: db.id, expected_revision: current.revision });
+      } catch (error) {
+        if (!isGone(error)) throw error;
+      }
+    }
+
+    // If Zo refuses to delete a Function while the Website route still targets it, the next setup retires it
+    // right after moving the route to the new server.
+    for (const fn of functions.filter((row) => row.display_name === NAMES.function))
+      await zo("zo.function.delete", { function_id: fn.id }).catch(() => undefined);
+
+    for (const entry of entries) {
+      if (
+        entry.kind === "folder" &&
+        entry.folder &&
+        (entry.folder.name === NAMES.oldFolder || entry.folder.name === NAMES.folder)
+      )
+        await zo("zo.folder.delete", { folder_id: entry.folder.id }).catch(() => undefined);
+    }
+
+    return { state: "reset" };
+  } catch (error) {
+    const { code, message } = failure(error);
+    return {
+      state: "failed",
+      message:
+        code === "permission_denied"
+          ? "Zo refused to remove the existing setup. Sign in again and choose yourself under “acts as”, then try again."
+          : message || "Could not remove the existing setup. Try again.",
     };
   }
 }

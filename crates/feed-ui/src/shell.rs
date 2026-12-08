@@ -1,62 +1,183 @@
-//! The frame around the screens, as the web's studio-app lays it out.
-//!
-//! Wide (from 701 points): the sidebar's 68-point icon rail on the left, opening to 230 points
-//! over the page while the pointer is on it; the 640-point feed column with its header and a
-//! bordered panel; and from 1152 points "Recently used" on the right. Narrow: a top bar with
-//! the menu, the title and your avatar, and a five-tab bar at the bottom.
+//! The frame around the screens, matching the web's studio-app layout:
+//! - Wide (from 701 pt): 68 pt icon rail opening to 230 pt on hover (with brand, workspace
+//!   switcher, settings, primary & directory nav groups, Recent Spaces, Your agents, Your apps),
+//!   centered 640 pt feed column with contextual header controls (Latest/Topics menu, Space
+//!   notification bell, Activity All/Unread + Mark all read, + New space), and from 1152 pt
+//!   "Recently used" beside it.
+//! - Narrow: top bar with menu/back, title/controls and your avatar, plus five-tab bottom bar.
+//! - Overlays: modals (Composer, Move, Delete, Likes, Space/Topic editors, Media lightbox) and toasts.
 
 use feed_model::FeedState;
-use rune::{Color, Cx, El, Icon, ScrollSpec, col, el, icon, row, text};
+use rune::color::hex;
+use rune::{
+    Color, Curve, Cx, Drag, Easing, El, Haptic, Icon, Key, KeyEvent, Path, Phase, ScrollSpec,
+    Shape, Spring, SwipeEdge, TextStyle, Tx, col, el, icon, row, text,
+};
 
 use crate::avatar::avatar;
 use crate::link::{self, Link};
+use crate::modals::{self, SpaceEditorState};
 use crate::screens;
-use crate::{Appearance, Route, State, Theme, glyphs};
+use crate::{
+    ActivityFilter, Appearance, DeckColumn, FeedColumn, Modal, Route, State, Theme, glyphs,
+};
+
+#[cfg(target_arch = "wasm32")]
+const DESKTOP_TOP_INSET: f32 = 0.0;
+#[cfg(not(target_arch = "wasm32"))]
+const DESKTOP_TOP_INSET: f32 = 16.0;
 
 pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
-    let (width, _) = cx.window_size();
+    let (width, height) = cx.window_size();
     let [top, _, bottom, _] = cx.safe_area();
+    let keyboard = cx.keyboard_inset();
     let Some(feed) = &s.feed else {
-        return status(s, t, top);
+        return status(s, t, height, top, bottom, keyboard);
     };
-    let page = if width >= t.size.wide_from {
-        wide(s, feed, t, width, top)
+    let wide_layout = width >= t.size.wide_from;
+    let wide_top = top + DESKTOP_TOP_INSET;
+    let page = if wide_layout {
+        wide(s, feed, t, width, wide_top, keyboard)
     } else {
-        phone(s, feed, t, top, bottom)
+        phone(s, feed, t, width, height, top, bottom, keyboard)
     };
     let mut frame = row().w_full().h_full().fill(t.canvas).child(page);
+    if wide_layout && s.modal.is_none() {
+        if s.settings_open {
+            frame = frame.child(settings_popover(s, t, wide_top));
+        } else if s.workspace_menu_open {
+            frame = frame.child(workspace_popover(s, t, wide_top));
+        } else if let Some(col_idx) = s.add_column_menu {
+            let anchor_key = if col_idx == 0 {
+                "header/add-column".to_owned()
+            } else if let Some(col) = s.extra_columns.get(col_idx - 1) {
+                format!("deck/extra/{}/add", col.id)
+            } else {
+                "header/add-column".to_owned()
+            };
+            let anchor = cx.window_layout(&anchor_key);
+            frame = frame.child(add_column_popover(
+                s, feed, t, width, height, wide_top, col_idx, anchor,
+            ));
+        }
+    }
+    if s.feed_menu_open && s.route == Route::Feed && s.modal.is_none() {
+        let menu_top = if wide_layout { wide_top } else { top };
+        let anchor = if wide_layout {
+            cx.window_layout("header/feed-menu")
+        } else {
+            None
+        };
+        frame = frame.child(feed_menu_popover(s, feed, t, width, menu_top, anchor));
+    }
+    if s.post_menu.is_some() && s.modal.is_none() {
+        frame = frame.child(crate::post::post_menu_overlay(s, feed, t, width));
+    }
+    if s.modal.is_some() {
+        let vp = modals::Viewport {
+            width,
+            height,
+            top,
+            bottom,
+            keyboard,
+        };
+        frame = frame.child(modals::overlay(s, feed, t, vp));
+    }
     if let Some(notice) = &s.notice {
         frame = frame.child(toast(notice, t, width, top));
     }
     frame
 }
 
-fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32) -> El {
+fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: f32) -> El {
     let rail = t.size.rail;
-    let recent = width >= t.size.recent_from;
-    let column = t.size.column.min(width - rail - 48.0);
-    let group = column + if recent { 24.0 + t.size.recent } else { 0.0 };
-    // Centred on the window like the web, kept clear of the rail, and pulled left when
-    // "Recently used" needs the room.
-    let left = ((width - column) / 2.0)
-        .min(width - 24.0 - group)
-        .max(rail + 24.0);
-    let mut main = row().w_full().h_full().child(el().w(left).h_full()).child(
-        col()
-            .key("column")
-            .w(column)
+    let multi = !s.extra_columns.is_empty();
+    let main = if multi {
+        let available = (width - rail).max(320.0);
+        let col_w = 560.0_f32.min(available - 48.0).max(320.0);
+        let gap = 18.0;
+        let count = 1 + s.extra_columns.len();
+        let content_w = count as f32 * col_w + (count.saturating_sub(1)) as f32 * gap;
+        let side_pad = ((available - content_w) / 2.0).max(24.0);
+        let mut track = row()
+            .key("deck/track")
             .h_full()
-            .child(header(s, feed, t, top))
-            .child(panel(s, feed, t)),
-    );
-    if recent {
-        main = main.child(col().h_full().child(recently_used(s, feed, t, top)));
-    }
+            .pl(side_pad)
+            .pr(side_pad)
+            .gap(gap)
+            .child(
+                col()
+                    .key("column")
+                    .w(col_w)
+                    .h_full()
+                    .child(header(s, feed, t, top))
+                    .child(panel(s, feed, t, keyboard)),
+            );
+        for (i, col_item) in s.extra_columns.iter().enumerate() {
+            track = track.child(extra_column(
+                s, feed, col_item, i + 1, col_w, t, top, keyboard,
+            ));
+        }
+        row().w_full().h_full().child(el().w(rail).h_full()).child(
+            row()
+                .key("deck/scroll")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .scroll_x()
+                .child(track),
+        )
+    } else {
+        let recent = width >= t.size.recent_from;
+        let column = t.size.column.min(width - rail - 48.0);
+        let group = column + if recent { 24.0 + t.size.recent } else { 0.0 };
+        let left = ((width - column) / 2.0)
+            .min(width - 24.0 - group)
+            .max(rail + 24.0);
+        let mut single = row().w_full().h_full().child(el().w(left).h_full()).child(
+            col()
+                .key("column")
+                .w(column)
+                .h_full()
+                .child(header(s, feed, t, top))
+                .child(panel(s, feed, t, keyboard)),
+        );
+        if recent {
+            single = single.child(col().h_full().child(recently_used(s, feed, t, top)));
+        }
+        single
+    };
+    let sidebar_open =
+        s.sidebar_hovered || s.sidebar_open || s.settings_open || s.workspace_menu_open;
+    let fade = el()
+        .key("sidebar-fade")
+        .w(if sidebar_open {
+            t.size.sidebar + 72.0
+        } else {
+            t.size.rail
+        })
+        .h_full()
+        .absolute(0.0, 0.0)
+        .linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [
+                (0.00, t.canvas),
+                (0.72, t.canvas),
+                (0.79, t.canvas.alpha(0.95)),
+                (0.85, t.canvas.alpha(0.80)),
+                (0.91, t.canvas.alpha(0.50)),
+                (0.96, t.canvas.alpha(0.18)),
+                (1.00, t.canvas.alpha(0.0)),
+            ],
+        )
+        .opacity(if sidebar_open { 1.0 } else { 0.0 })
+        .frame_motion(Spring::new(0.28, 0.04));
     row()
         .w_full()
         .h_full()
         .child(main)
-        .child(sidebar(s, feed, t, top, s.sidebar_open, false).absolute(0.0, 0.0))
+        .child(fade)
+        .child(sidebar(s, feed, t, top, sidebar_open, false).absolute(0.0, 0.0))
 }
 
 fn header(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
@@ -75,28 +196,317 @@ fn header(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
                 .on_press(|s: &mut State| s.go_back()),
         );
     }
-    bar.child(
-        text(title(s, feed))
-            .font(t.ty.title)
-            .color(t.text)
-            .role("heading")
-            .truncate(),
-    )
+
+    if s.route == Route::Feed {
+        let label = s.active_topic.clone().unwrap_or_else(|| "Latest".into());
+        bar = bar.child(
+            row()
+                .key("header/feed-menu")
+                .h(38.0)
+                .px(10.0)
+                .ml(-10.0)
+                .gap(6.0)
+                .center_y()
+                .radius(10.0)
+                .fill(if s.feed_menu_open {
+                    t.raised
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(t.raised)
+                .role("button")
+                .label(format!("Feed: {label}"))
+                .focusable(true)
+                .on_press(|s: &mut State| {
+                    let next = !s.feed_menu_open;
+                    s.close_popovers();
+                    s.feed_menu_open = next;
+                })
+                .child(
+                    text(label)
+                        .font(t.ty.title)
+                        .color(t.text)
+                        .role("heading")
+                        .truncate(),
+                )
+                .child(icon(&glyphs::CHEVRON, 18.0).color(t.muted)),
+        );
+    } else {
+        bar = bar.child(
+            text(title(s, feed))
+                .font(t.ty.title)
+                .color(t.text)
+                .role("heading")
+                .truncate(),
+        );
+    }
+
+    // Contextual right-side header controls matching studio-app.tsx.
+    bar = bar.child(el().grow(1.0));
+    bar = match &s.route {
+        Route::Activity => {
+            let unread = s.unread_notifications(feed);
+            let mut controls = row().gap(8.0).center_y().child(
+                row()
+                    .key("activity/filter")
+                    .h(32.0)
+                    .px(10.0)
+                    .gap(4.0)
+                    .center_y()
+                    .radius(8.0)
+                    .fill(t.raised)
+                    .hover_fill(Theme::mix(t.text, 0.08, t.raised))
+                    .role("button")
+                    .label("Filter activity")
+                    .focusable(true)
+                    .on_press(|s: &mut State| {
+                        s.activity_filter = match s.activity_filter {
+                            ActivityFilter::All => ActivityFilter::Unread,
+                            ActivityFilter::Unread => ActivityFilter::All,
+                        };
+                    })
+                    .child(
+                        text(match s.activity_filter {
+                            ActivityFilter::All => "All",
+                            ActivityFilter::Unread => "Unread",
+                        })
+                        .font(t.ty.small_strong)
+                        .color(t.text),
+                    ),
+            );
+            if unread > 0 {
+                controls = controls.child(
+                    row()
+                        .key("activity/mark-all")
+                        .h(32.0)
+                        .px(10.0)
+                        .gap(5.0)
+                        .center_y()
+                        .radius(8.0)
+                        .border(1.0, t.line)
+                        .hover_fill(t.raised)
+                        .role("button")
+                        .label("Mark all read")
+                        .focusable(true)
+                        .on_press(|s: &mut State| s.mark_notification_read(None))
+                        .child(icon(&glyphs::CHECK, 14.0).color(t.text))
+                        .child(text("Mark all read").font(t.ty.small_strong).color(t.text)),
+                );
+            }
+            bar.child(controls)
+        }
+        Route::Spaces if feed.is_owner => bar.child(
+            icon_button("spaces/new", &glyphs::PLUS, "New space", t).on_press_tx(
+                |s: &mut State, tx| {
+                    s.close_popovers();
+                    s.modal = Some(Modal::SpaceEditor(Box::new(SpaceEditorState::new_space())));
+                    tx.focus_when_shown("space-ed/name", false);
+                },
+            ),
+        ),
+        Route::Contacts if feed.is_owner => bar.child(
+            icon_button("contacts/agents", &glyphs::PLUS, "Connect an agent", t).on_press(
+                |s: &mut State| {
+                    s.open_connect_agent();
+                },
+            ),
+        ),
+        Route::Profile(id) => {
+            if let Some(actor) = feed.actor(id)
+                && actor.is_space()
+            {
+                let level = s.space_notification_level(feed, id);
+                let glyph = if level == "off" {
+                    &glyphs::BELL_OFF
+                } else {
+                    &glyphs::BELL
+                };
+                bar.child(
+                    row()
+                        .key("space/notif-btn")
+                        .size(38.0, 38.0)
+                        .radius(8.0)
+                        .center()
+                        .fill(if s.space_notif_open {
+                            t.raised
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover_fill(t.raised)
+                        .role("button")
+                        .label("Space notifications")
+                        .focusable(true)
+                        .on_press(|s: &mut State| {
+                            let next = !s.space_notif_open;
+                            s.close_popovers();
+                            s.space_notif_open = next;
+                        })
+                        .child(icon(glyph, 20.0).color(if level == "all" {
+                            t.link
+                        } else {
+                            t.text
+                        })),
+                )
+            } else {
+                bar
+            }
+        }
+        _ => bar,
+    };
+
+    if !matches!(s.route, Route::Spaces | Route::Contacts | Route::Channel(_)) {
+        bar = bar.child(column_add_button(
+            "header/add-column",
+            0,
+            s.add_column_menu == Some(0),
+            t,
+        ));
+    }
+    if !s.extra_columns.is_empty() {
+        bar = bar.child(column_close_button("header/close-column", 0, t));
+    }
+
+    bar
+}
+
+fn column_add_button(key: &str, col_idx: usize, open: bool, t: &Theme) -> El {
+    row()
+        .key(key.to_owned())
+        .size(38.0, 38.0)
+        .radius(8.0)
+        .center()
+        .fill(if open { t.raised } else { Color::TRANSPARENT })
+        .hover_fill(t.raised)
+        .role("button")
+        .label("Open another feed")
+        .focusable(true)
+        .on_press(move |s: &mut State| {
+            let next = if s.add_column_menu == Some(col_idx) {
+                None
+            } else {
+                Some(col_idx)
+            };
+            s.close_popovers();
+            s.add_column_menu = next;
+        })
+        .child(icon(&glyphs::PLUS, 20.0).color(t.text))
+}
+
+fn column_close_button(key: &str, col_idx: usize, t: &Theme) -> El {
+    row()
+        .key(key.to_owned())
+        .size(34.0, 34.0)
+        .radius(8.0)
+        .center()
+        .hover_fill(t.raised)
+        .role("button")
+        .label("Close feed")
+        .focusable(true)
+        .on_press(move |s: &mut State| s.close_column(col_idx))
+        .child(icon(&glyphs::CLOSE, 18.0).color(t.muted))
+}
+
+fn extra_column(
+    s: &State,
+    feed: &FeedState,
+    col_item: &DeckColumn,
+    col_idx: usize,
+    col_w: f32,
+    t: &Theme,
+    top: f32,
+    keyboard: f32,
+) -> El {
+    let mut header_bar = row()
+        .key(format!("deck/extra/{}/header", col_item.id))
+        .w_full()
+        .h(t.size.header)
+        .mt(top)
+        .px(24.0)
+        .gap(8.0)
+        .center_y();
+
+    let col_title = match &col_item.kind {
+        FeedColumn::Latest => "Latest".to_owned(),
+        FeedColumn::Topic(name) => name.clone(),
+        FeedColumn::Activity => "Activity".to_owned(),
+        FeedColumn::Profile(id) => {
+            if let Some(actor) = feed.actor(id) {
+                header_bar = header_bar.child(avatar(s, actor, 26.0, t));
+                actor.name.clone()
+            } else {
+                "Feed".to_owned()
+            }
+        }
+    };
+
+    header_bar = header_bar
+        .child(
+            text(col_title)
+                .font(t.ty.title)
+                .color(t.text)
+                .role("heading")
+                .truncate(),
+        )
+        .child(el().grow(1.0))
+        .child(column_add_button(
+            &format!("deck/extra/{}/add", col_item.id),
+            col_idx,
+            s.add_column_menu == Some(col_idx),
+            t,
+        ))
+        .child(column_close_button(
+            &format!("deck/extra/{}/close", col_item.id),
+            col_idx,
+            t,
+        ));
+
+    let body = col()
+        .key(format!("deck/extra/{}/panel", col_item.id))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pb(keyboard)
+        .corners([24.0, 24.0, 0.0, 0.0])
+        .border_sides([1.0, 1.0, 0.0, 1.0], t.line)
+        .clip_rounded(24.0)
+        .fill(t.canvas)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(screens::column_screen(s, feed, &col_item.kind, t).pb(40.0)),
+        );
+
+    col()
+        .key(format!("deck/extra/{}", col_item.id))
+        .w(col_w)
+        .h_full()
+        .child(header_bar)
+        .child(body)
 }
 
 /// The bordered, rounded panel the screens scroll in.
-fn panel(s: &State, feed: &FeedState, t: &Theme) -> El {
+fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32) -> El {
     let mut panel = col()
         .key(format!("panel/{:?}", s.route))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .pb(keyboard)
         .corners([24.0, 24.0, 0.0, 0.0])
         .border_sides([1.0, 1.0, 0.0, 1.0], t.line)
         .clip_rounded(24.0)
         .fill(t.canvas);
     if let Link::Offline(why) = &s.link {
         panel = panel.child(offline_banner(why, t));
+    }
+    if s.space_notif_open
+        && let Route::Profile(id) = &s.route
+        && feed.actor(id).is_some_and(|a| a.is_space())
+    {
+        panel = panel.child(space_notif_drawer(s, feed, id, t));
     }
     panel.child(
         col()
@@ -108,9 +518,492 @@ fn panel(s: &State, feed: &FeedState, t: &Theme) -> El {
     )
 }
 
+fn feed_menu_popover(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    width: f32,
+    top: f32,
+    anchor: Option<[f32; 4]>,
+) -> El {
+    let mut items = col()
+        .w_full()
+        .max_h(320.0)
+        .scroll(ScrollSpec::default())
+        .gap(2.0);
+
+    let on_latest = s.active_topic.is_none();
+    items = items.child(
+        row()
+            .key("feed-menu/latest")
+            .w_full()
+            .h(40.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .radius(10.0)
+            .continuous_corners()
+            .fill(if on_latest {
+                t.raised
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(t.raised)
+            .role("button")
+            .label("Latest")
+            .focusable(true)
+            .on_press(|s: &mut State| s.select_topic(None))
+            .child(
+                text("Latest")
+                    .font(if on_latest {
+                        t.ty.body_strong
+                    } else {
+                        t.ty.body
+                    })
+                    .color(t.text)
+                    .grow(1.0),
+            )
+            .child(if on_latest {
+                icon(&glyphs::CHECK, 16.0).color(t.link)
+            } else {
+                el()
+            }),
+    );
+
+    if !feed.topics.is_empty() {
+        items = items.child(
+            text("Topics")
+                .font(t.ty.tiny)
+                .color(t.muted)
+                .px(12.0)
+                .pt(8.0)
+                .pb(2.0),
+        );
+        for topic in &feed.topics {
+            let on = s
+                .active_topic
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(&topic.name) || n == topic.id);
+            let name_sel = topic.name.clone();
+            let topic_edit = topic.clone();
+            items = items.child(
+                row()
+                    .key(format!("feed-menu/topic/{}", topic.id))
+                    .w_full()
+                    .h(40.0)
+                    .px(12.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(10.0)
+                    .continuous_corners()
+                    .fill(if on { t.raised } else { Color::TRANSPARENT })
+                    .hover_fill(t.raised)
+                    .child(
+                        row()
+                            .grow(1.0)
+                            .h_full()
+                            .center_y()
+                            .gap(6.0)
+                            .role("button")
+                            .label(topic.name.clone())
+                            .focusable(true)
+                            .on_press(move |s: &mut State| {
+                                s.select_topic(Some(name_sel.clone()));
+                            })
+                            .child(
+                                text(topic.name.clone())
+                                    .font(if on { t.ty.body_strong } else { t.ty.body })
+                                    .color(t.text)
+                                    .truncate(),
+                            )
+                            .child(
+                                text(
+                                    topic
+                                        .tags
+                                        .iter()
+                                        .map(|t| format!("#{t}"))
+                                        .collect::<Vec<_>>()
+                                        .join(" "),
+                                )
+                                .font(t.ty.tiny)
+                                .color(t.muted)
+                                .truncate()
+                                .grow(1.0)
+                                .shrink(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .key(format!("feed-menu/edit/{}", topic.id))
+                            .size(28.0, 28.0)
+                            .radius(7.0)
+                            .center()
+                            .hover_fill(t.hover)
+                            .role("button")
+                            .label(format!("Edit {}", topic.name))
+                            .focusable(true)
+                            .on_press(move |s: &mut State| {
+                                s.close_popovers();
+                                s.open_topic_editor(Some(topic_edit.clone()));
+                            })
+                            .child(icon(&glyphs::COMPOSE, 14.0).color(t.muted)),
+                    ),
+            );
+        }
+    }
+
+    let card = col()
+        .key("feed-menu/list")
+        .w(248.0)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(18.0)
+        .continuous_corners()
+        .fill(t.surface)
+        .border(1.0, t.line)
+        .shadow(
+            12.0,
+            32.0,
+            Color::BLACK.alpha(if t.dark { 0.36 } else { 0.14 }),
+        )
+        .on_press(|_: &mut State| {})
+        .child(items)
+        .child(
+            row()
+                .key("feed-menu/new-topic")
+                .w_full()
+                .h(38.0)
+                .mt(2.0)
+                .px(12.0)
+                .gap(8.0)
+                .center_y()
+                .radius(10.0)
+                .continuous_corners()
+                .hover_fill(t.raised)
+                .role("button")
+                .label("New Topic")
+                .focusable(true)
+                .on_press_tx(|s: &mut State, tx| {
+                    s.close_popovers();
+                    s.open_topic_editor(None);
+                    tx.focus_when_shown("topic-ed/name", false);
+                })
+                .child(icon(&glyphs::PLUS, 16.0).color(t.link))
+                .child(text("New Topic").font(t.ty.small_strong).color(t.link)),
+        );
+
+    let scrim = col()
+        .key("feed-menu/scrim")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .on_press(|s: &mut State| s.feed_menu_open = false);
+
+    if width < t.size.wide_from {
+        scrim.items_center().pt(top + 52.0).child(card)
+    } else if let Some([ax, ay, _, ah]) = anchor {
+        let menu_w = 248.0;
+        let x = ax.clamp(
+            t.size.rail + 16.0,
+            (width - menu_w - 16.0).max(t.size.rail + 16.0),
+        );
+        scrim.pt(ay + ah + 6.0).pl(x).child(card)
+    } else {
+        let rail = t.size.rail;
+        let recent = s.extra_columns.is_empty() && width >= t.size.recent_from;
+        let column = t.size.column.min(width - rail - 48.0);
+        let group = column + if recent { 24.0 + t.size.recent } else { 0.0 };
+        let left = ((width - column) / 2.0)
+            .min(width - 24.0 - group)
+            .max(rail + 24.0);
+        scrim
+            .pt(top + t.size.header - 4.0)
+            .pl(left + 14.0)
+            .child(card)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_column_popover(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    width: f32,
+    height: f32,
+    top: f32,
+    col_idx: usize,
+    anchor: Option<[f32; 4]>,
+) -> El {
+    let menu_w = 264.0;
+    let x = anchor.map_or(
+        (width - menu_w - 24.0).max(t.size.rail + 16.0),
+        |[ax, _, aw, _]| {
+            (ax + aw - menu_w).clamp(
+                t.size.rail + 16.0,
+                (width - menu_w - 16.0).max(t.size.rail + 16.0),
+            )
+        },
+    );
+    let y = anchor.map_or(top + t.size.header - 4.0, |[_, ay, _, ah]| ay + ah + 6.0);
+    let max_list_h = (height - y - 24.0).clamp(180.0, 460.0);
+
+    let pick_row =
+        |key: String, leading: El, label: String, subtitle: Option<String>, kind: FeedColumn| {
+            let already_open = s.open_column_key(&kind).is_some();
+            let mut label_col = row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(6.0)
+                .center_y()
+                .child(
+                    text(label.clone())
+                        .font(if already_open {
+                            t.ty.body_strong
+                        } else {
+                            t.ty.body
+                        })
+                        .color(t.text)
+                        .truncate(),
+                );
+            if let Some(sub) = subtitle {
+                label_col = label_col.child(
+                    text(sub)
+                        .font(t.ty.tiny)
+                        .color(t.muted)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink(),
+                );
+            }
+            let mut r = row()
+                .key(key)
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(10.0)
+                .continuous_corners()
+                .fill(if already_open {
+                    t.raised
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(t.raised)
+                .role("button")
+                .label(format!("Open {label}"))
+                .focusable(true)
+                .on_press_tx(move |s: &mut State, tx| {
+                    let target_key = s.add_feed_column(col_idx, kind.clone());
+                    tx.scroll_into_view_in("deck/scroll", target_key);
+                })
+                .child(leading)
+                .child(label_col);
+            if already_open {
+                r = r.child(icon(&glyphs::CHECK, 15.0).color(t.link));
+            }
+            r
+        };
+
+    let section_label = |label: &str| {
+        text(label.to_owned())
+            .font(t.ty.tiny)
+            .color(t.muted)
+            .px(10.0)
+            .pt(8.0)
+            .pb(2.0)
+    };
+
+    let icon_box = |glyph: &'static Icon| {
+        row()
+            .size(22.0, 22.0)
+            .center()
+            .child(icon(glyph, 17.0).color(t.muted))
+    };
+
+    let mut items = col()
+        .w_full()
+        .max_h(max_list_h)
+        .scroll(ScrollSpec::default())
+        .gap(2.0)
+        .child(
+            text("Open another feed")
+                .font(t.ty.tiny)
+                .color(t.muted)
+                .px(10.0)
+                .pt(4.0)
+                .pb(4.0),
+        )
+        .child(pick_row(
+            "add-col/latest".into(),
+            icon_box(&glyphs::HOME),
+            "Latest".into(),
+            None,
+            FeedColumn::Latest,
+        ));
+
+    let unread = s.unread_notifications(feed);
+    items = items.child(pick_row(
+        "add-col/activity".into(),
+        icon_box(&glyphs::BELL),
+        "Activity".into(),
+        (unread > 0).then(|| format!("{unread} unread")),
+        FeedColumn::Activity,
+    ));
+
+    if !feed.topics.is_empty() {
+        items = items.child(section_label("Topics"));
+        for topic in &feed.topics {
+            let tags_preview = (!topic.tags.is_empty()).then(|| {
+                topic
+                    .tags
+                    .iter()
+                    .map(|tag| format!("#{tag}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            let hash_badge = row()
+                .size(22.0, 22.0)
+                .radius(6.0)
+                .center()
+                .fill(t.raised)
+                .child(text("#").font(t.ty.small_strong).color(t.muted));
+            items = items.child(pick_row(
+                format!("add-col/topic/{}", topic.id),
+                hash_badge,
+                topic.name.clone(),
+                tags_preview,
+                FeedColumn::Topic(topic.name.clone()),
+            ));
+        }
+    }
+
+    let spaces = feed.spaces();
+    if !spaces.is_empty() {
+        items = items.child(section_label("Spaces"));
+        for space in spaces {
+            items = items.child(pick_row(
+                format!("add-col/space/{}", space.id),
+                avatar(s, space, 22.0, t),
+                space.name.clone(),
+                None,
+                FeedColumn::Profile(space.id.clone()),
+            ));
+        }
+    }
+
+    let mut agents: Vec<_> = feed.agents.iter().collect();
+    agents.sort_by_key(|a| a.name.to_lowercase());
+    if !agents.is_empty() {
+        items = items.child(section_label("Agents"));
+        for agent in agents {
+            items = items.child(pick_row(
+                format!("add-col/agent/{}", agent.id),
+                avatar(s, agent, 22.0, t),
+                agent.name.clone(),
+                None,
+                FeedColumn::Profile(agent.id.clone()),
+            ));
+        }
+    }
+
+    let card = col()
+        .key("add-col/list")
+        .w(menu_w)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(18.0)
+        .continuous_corners()
+        .fill(t.surface)
+        .border(1.0, t.line)
+        .shadow(
+            12.0,
+            32.0,
+            Color::BLACK.alpha(if t.dark { 0.36 } else { 0.14 }),
+        )
+        .on_press(|_: &mut State| {})
+        .child(items);
+
+    col()
+        .key("add-col/scrim")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .pt(y)
+        .pl(x)
+        .on_press(|s: &mut State| s.add_column_menu = None)
+        .child(card)
+}
+
+fn space_notif_drawer(s: &State, feed: &FeedState, space_id: &str, t: &Theme) -> El {
+    let current = s.space_notification_level(feed, space_id);
+    let mut menu = col()
+        .key("space-notif/list")
+        .w_full()
+        .px(16.0)
+        .py(10.0)
+        .gap(2.0)
+        .fill(t.surface)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(
+            text("Notify me about")
+                .font(t.ty.tiny)
+                .color(t.muted)
+                .px(10.0)
+                .pb(4.0),
+        );
+    for (level, label, desc) in [
+        ("all", "All new posts", "Every post, plus tags and replies"),
+        (
+            "default",
+            "Tags and replies",
+            "Only posts that tag or reply to you",
+        ),
+        ("off", "Off", "Nothing from this space"),
+    ] {
+        let on = current == level;
+        let sid = space_id.to_owned();
+        menu = menu.child(
+            row()
+                .key(format!("space-notif/{level}"))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(10.0)
+                .center_y()
+                .radius(8.0)
+                .fill(if on { t.raised } else { Color::TRANSPARENT })
+                .hover_fill(t.raised)
+                .role("radio")
+                .checked(on)
+                .label(label)
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.space_notif_open = false;
+                    s.set_space_notification_level(&sid, level);
+                })
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(text(label).font(t.ty.small_strong).color(t.text))
+                        .child(text(desc).font(t.ty.tiny).color(t.muted)),
+                )
+                .child(if on {
+                    icon(&glyphs::CHECK, 16.0).color(t.link)
+                } else {
+                    el()
+                }),
+        );
+    }
+    menu
+}
+
 fn title(s: &State, feed: &FeedState) -> String {
     match &s.route {
-        Route::Feed => "Latest".into(),
+        Route::Feed => s.active_topic.clone().unwrap_or_else(|| "Latest".into()),
         Route::Profile(id) => feed
             .actor(id)
             .map_or_else(|| "Profile".into(), |a| a.name.clone()),
@@ -119,6 +1012,11 @@ fn title(s: &State, feed: &FeedState) -> String {
         Route::Spaces => "Spaces".into(),
         Route::Contacts => "Contacts".into(),
         Route::Search => "Search".into(),
+        Route::Channel(id) => feed
+            .channels
+            .iter()
+            .find(|c| c.id == *id)
+            .map_or_else(|| "Channel".into(), |c| c.name.clone()),
     }
 }
 
@@ -129,18 +1027,23 @@ fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
         .w(t.size.recent)
         .ml(24.0)
         .mt(top + t.size.header)
-        .px(12.0)
-        .py(16.0)
+        .px(14.0)
+        .py(18.0)
         .radius(20.0)
         .border(1.0, t.line)
         .role("complementary")
         .label("Recently used")
         .child(
             text("Recently used")
-                .font(t.ty.body_strong)
+                .font(rune::TextStyle {
+                    size: 17.0,
+                    line_height: 22.0,
+                    weight: 650.0,
+                    ..t.ty.body
+                })
                 .color(t.text)
                 .mx(6.0)
-                .mb(8.0),
+                .mb(10.0),
         );
     for space in recent_spaces(s, feed) {
         let id = space.id.clone();
@@ -148,27 +1051,28 @@ fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
             row()
                 .key(format!("recent/{}", space.id))
                 .w_full()
-                .min_h(48.0)
-                .padding(6.0)
-                .gap(10.0)
+                .min_h(56.0)
+                .padding(8.0)
+                .gap(12.0)
                 .center_y()
-                .radius(10.0)
+                .radius(12.0)
                 .hover_fill(t.raised)
                 .role("button")
                 .label(format!("{} Space", space.name))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.go(Route::Profile(id.clone())))
-                .child(avatar(s, space, 24.0, t))
+                .child(avatar(s, space, 30.0, t))
                 .child(
                     col()
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
+                        .gap(1.0)
                         .child(
                             text(space.name.clone())
                                 .font(rune::TextStyle {
-                                    size: 14.0,
-                                    line_height: 18.0,
+                                    size: 15.5,
+                                    line_height: 20.0,
                                     weight: 600.0,
                                     ..t.ty.body
                                 })
@@ -178,8 +1082,8 @@ fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
                         .child(
                             text("Space")
                                 .font(rune::TextStyle {
-                                    size: 12.0,
-                                    line_height: 15.0,
+                                    size: 13.5,
+                                    line_height: 17.0,
                                     ..t.ty.body
                                 })
                                 .color(t.muted),
@@ -192,10 +1096,16 @@ fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
 }
 
 fn recent_spaces<'a>(s: &State, feed: &'a FeedState) -> Vec<&'a feed_model::Actor> {
-    let mut spaces: Vec<&feed_model::Actor> =
-        s.recent.iter().filter_map(|id| feed.actor(id)).collect();
-    if spaces.is_empty() {
-        spaces = feed.spaces();
+    let mut spaces: Vec<&feed_model::Actor> = s
+        .recent
+        .iter()
+        .filter_map(|id| feed.actor(id))
+        .filter(|a| a.is_space() && !a.archived)
+        .collect();
+    for space in feed.spaces() {
+        if !spaces.iter().any(|existing| existing.id == space.id) {
+            spaces.push(space);
+        }
     }
     spaces.truncate(8);
     spaces
@@ -203,26 +1113,18 @@ fn recent_spaces<'a>(s: &State, feed: &'a FeedState) -> Vec<&'a feed_model::Acto
 
 /// The sidebar: the rail, or open over the page with labels and the lists under them.
 fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer: bool) -> El {
-    let unread = feed.unread_notifications();
+    let unread = s.unread_notifications(feed);
     let is = |r: Route| s.route == r;
     let me = feed.me.id.clone();
-    let mut nav = col()
-        .key("sidebar")
-        .w(if open { t.size.sidebar } else { t.size.rail })
-        .h_full()
-        .pt(top + 20.0)
-        .pl(if open { 15.0 } else { 16.0 })
-        .pr(if open { 15.0 } else { 0.0 })
-        .fill(t.canvas)
-        .role("navigation")
-        .label("Zo Feed navigation")
-        .child(brand(s, feed, t, open));
-    if open && s.settings_open {
-        nav = nav.child(settings_menu(s, t));
-    }
-    nav = nav
+    let mut list = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(4.0)
+        .scroll(ScrollSpec::default())
         .child(
             nav_row(
+                s,
                 t,
                 open,
                 "nav/feed",
@@ -231,11 +1133,22 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 is(Route::Feed),
                 0,
             )
-            .on_press(|s: &mut State| s.go(Route::Feed)),
+            .on_press(|s: &mut State| {
+                s.select_topic(None);
+                s.go(Route::Feed);
+            }),
         )
-        .child(nav_row(t, open, "nav/new", &glyphs::PLUS, "New post", false, 0).on_press(compose))
+        .child(
+            nav_row(s, t, open, "nav/new", &glyphs::PLUS, "New post", false, 0).on_press_tx(
+                |s: &mut State, tx| {
+                    s.open_new_composer(None);
+                    tx.focus_when_shown("composer/input", false);
+                },
+            ),
+        )
         .child(
             nav_row(
+                s,
                 t,
                 open,
                 "nav/search",
@@ -244,10 +1157,14 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 is(Route::Search),
                 0,
             )
-            .on_press(|s: &mut State| s.go(Route::Search)),
+            .on_press_tx(|s: &mut State, tx| {
+                s.go(Route::Search);
+                tx.focus_when_shown("search/input", false);
+            }),
         )
         .child(
             nav_row(
+                s,
                 t,
                 open,
                 "nav/activity",
@@ -260,6 +1177,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
         )
         .child(
             nav_row(
+                s,
                 t,
                 open,
                 "nav/profile",
@@ -272,6 +1190,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
         )
         .child(
             nav_row(
+                s,
                 t,
                 open,
                 "nav/spaces",
@@ -284,6 +1203,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
         )
         .child(
             nav_row(
+                s,
                 t,
                 open,
                 "nav/contacts",
@@ -295,158 +1215,752 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
             .on_press(|s: &mut State| s.go(Route::Contacts)),
         );
     if open {
-        let recent: Vec<&feed_model::Actor> = recent_spaces(s, feed).into_iter().take(5).collect();
+        let spaces: Vec<&feed_model::Actor> = recent_spaces(s, feed);
         let agents: Vec<&feed_model::Actor> = feed.agents.iter().collect();
-        for (label, actors) in [("Recent Spaces", recent), ("Your agents", agents)] {
-            if actors.is_empty() {
+        let apps: Vec<&feed_model::Actor> = feed.apps();
+        for (label, actors) in [("Spaces", spaces), ("Agents", agents), ("Apps", apps)] {
+            let is_agents = label == "Agents";
+            if actors.is_empty() && !(is_agents && feed.is_owner) {
                 continue;
             }
-            nav = nav.child(
-                text(label)
+            if is_agents && feed.is_owner {
+                list = list.child(
+                    row()
+                        .key("nav/section/agents")
+                        .mx(10.0)
+                        .mt(20.0)
+                        .mb(6.0)
+                        .gap(4.0)
+                        .center_y()
+                        .child(text(label).font(t.ty.section).color(t.muted))
+                        .child(
+                            row()
+                                .key("nav/agents/add")
+                                .size(22.0, 22.0)
+                                .radius(6.0)
+                                .center()
+                                .hover_fill(t.raised)
+                                .role("button")
+                                .label("Connect an agent")
+                                .focusable(true)
+                                .on_press(|s: &mut State| {
+                                    s.open_connect_agent();
+                                })
+                                .child(icon(&glyphs::PLUS, 14.0).color(t.muted)),
+                        ),
+                );
+            } else {
+                list = list.child(
+                    text(label)
+                        .font(t.ty.section)
+                        .color(t.muted)
+                        .mx(10.0)
+                        .mt(20.0)
+                        .mb(6.0),
+                );
+            }
+            for a in actors {
+                let id = a.id.clone();
+                let key = format!("nav/actor/{}", a.id);
+                let on = is(Route::Profile(a.id.clone()));
+                let mut lead = avatar(s, a, 24.0, t);
+                if a.connected_now {
+                    lead = row().size(24.0, 24.0).child(lead).child(
+                        el().size(8.0, 8.0)
+                            .radius(4.0)
+                            .fill(rune::color::hex("#22c55e").unwrap_or(t.accent))
+                            .border(1.5, t.canvas)
+                            .absolute(16.5, 16.5),
+                    );
+                }
+                list = list.child(
+                    bridged_pill(s, t, open, &key, &a.name, on, lead, 0)
+                        .on_press(move |s: &mut State| s.go(Route::Profile(id.clone()))),
+                );
+            }
+            // Channels section right below Agents (for owners or whenever channels exist).
+            if is_agents && (!feed.channels.is_empty() || feed.is_owner) {
+                let mut ch_header = row()
+                    .key("nav/section/channels")
+                    .mx(10.0)
+                    .mt(20.0)
+                    .mb(6.0)
+                    .gap(4.0)
+                    .center_y()
+                    .child(text("Channels").font(t.ty.section).color(t.muted));
+                if feed.is_owner {
+                    ch_header = ch_header.child(
+                        row()
+                            .key("nav/channels/add")
+                            .size(22.0, 22.0)
+                            .radius(6.0)
+                            .center()
+                            .hover_fill(t.raised)
+                            .role("button")
+                            .label("Set up a channel")
+                            .focusable(true)
+                            .on_press(|s: &mut State| s.open_setup_channel())
+                            .child(icon(&glyphs::PLUS, 14.0).color(t.muted)),
+                    );
+                }
+                list = list.child(ch_header);
+                for ch in &feed.channels {
+                    let cid = ch.id.clone();
+                    let key = format!("nav/channel/{}", ch.id);
+                    let on = is(Route::Channel(ch.id.clone()));
+                    let dot_color = match ch.status.as_str() {
+                        "connected" => rune::color::hex("#22c55e").unwrap_or(t.success),
+                        "paused" => t.muted,
+                        _ => rune::color::hex("#f59e0b").unwrap_or(t.warning),
+                    };
+                    let lead = row()
+                        .size(24.0, 24.0)
+                        .center()
+                        .child(crate::avatar::channel_badge(&ch.kind, 20.0))
+                        .child(
+                            el().size(8.0, 8.0)
+                                .radius(4.0)
+                                .fill(dot_color)
+                                .border(1.5, t.canvas)
+                                .absolute(16.0, 16.0),
+                        );
+                    let label = if ch.trigger_tag.trim().is_empty() {
+                        ch.name.as_str()
+                    } else {
+                        ch.trigger_tag.as_str()
+                    };
+                    list = list.child(
+                        bridged_pill(s, t, open, &key, label, on, lead, 0)
+                            .on_press(move |s: &mut State| s.go(Route::Channel(cid.clone()))),
+                    );
+                }
+            }
+        }
+        let mode_label = match s.appearance {
+            Appearance::System => "Auto",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        };
+        let theme_glyph = if t.dark { &glyphs::MOON } else { &glyphs::SUN };
+        list = list
+            .child(
+                text("Settings")
                     .font(t.ty.section)
                     .color(t.muted)
                     .mx(10.0)
-                    .mt(28.0)
-                    .mb(8.0),
+                    .mt(20.0)
+                    .mb(6.0),
+            )
+            .child(
+                bridged_pill(
+                    s,
+                    t,
+                    open,
+                    "nav/settings/appearance",
+                    mode_label,
+                    false,
+                    icon(theme_glyph, 20.0).color(t.text),
+                    0,
+                )
+                .label(format!("Appearance: {mode_label}. Click to toggle."))
+                .on_press(|s: &mut State| {
+                    s.appearance = match s.appearance {
+                        Appearance::System => Appearance::Light,
+                        Appearance::Light => Appearance::Dark,
+                        Appearance::Dark => Appearance::System,
+                    };
+                }),
             );
-            for a in actors {
-                let id = a.id.clone();
-                let on = is(Route::Profile(a.id.clone()));
-                nav = nav.child(
-                    row()
-                        .key(format!("nav/actor/{}", a.id))
-                        .h(32.0)
-                        .radius(8.0)
-                        .center_y()
-                        .fill(if on { t.raised } else { Color::TRANSPARENT })
-                        .hover_fill(t.raised)
-                        .role("button")
-                        .label(a.name.clone())
-                        .focusable(true)
-                        .on_press(move |s: &mut State| s.go(Route::Profile(id.clone())))
-                        .child(row().size(36.0, 32.0).center().child(avatar(s, a, 24.0, t)))
-                        .child(
-                            text(a.name.clone())
-                                .font(if on { t.ty.nav_strong() } else { t.ty.nav })
-                                .color(t.text)
-                                .truncate()
-                                .pl(12.0)
-                                .pr(15.0),
-                        ),
+        if cfg!(target_arch = "wasm32") {
+            list = list.child(
+                bridged_pill(
+                    s,
+                    t,
+                    open,
+                    "nav/settings/native-app",
+                    "Native app",
+                    false,
+                    icon(&glyphs::DOWNLOAD, 20.0).color(t.text),
+                    0,
+                )
+                .on_press(|s: &mut State| {
+                    s.modal = Some(Modal::NativeApp);
+                }),
+            );
+        }
+        if let Some(net) = &s.net {
+            let docs_url = format!("{}/docs", net.server.origin);
+            list = list
+                .child(
+                    bridged_pill(
+                        s,
+                        t,
+                        open,
+                        "nav/settings/docs",
+                        "Docs",
+                        false,
+                        icon(&glyphs::EXTERNAL, 20.0).color(t.text),
+                        0,
+                    )
+                    .on_press_tx(move |_: &mut State, tx| {
+                        tx.open_url(&docs_url).ok();
+                    }),
+                )
+                .child(
+                    bridged_pill(
+                        s,
+                        t,
+                        open,
+                        "nav/settings/sign-out",
+                        "Sign out",
+                        false,
+                        icon(&glyphs::LOGOUT, 20.0).color(t.text),
+                        0,
+                    )
+                    .on_press(link::sign_out),
                 );
-            }
         }
     }
-    let nav = nav.scroll(ScrollSpec::default());
+
+    let mut nav = col()
+        .key("sidebar")
+        .w(if open { t.size.sidebar } else { t.size.rail })
+        .h_full()
+        .pt(top)
+        .pb(16.0)
+        .pl(17.0)
+        .pr(if open { 15.0 } else { 0.0 })
+        .frame_motion(Spring::new(0.28, 0.04))
+        .role("navigation")
+        .label("Pronto navigation")
+        .child(
+            row()
+                .w_full()
+                .h(t.size.header)
+                .center_y()
+                .child(brand_item(s, feed, t, open)),
+        )
+        .child(list);
+
     if drawer {
+        nav = nav.fill(t.canvas);
         return nav;
     }
-    // The rail opens while the pointer is on it, as the web's does.
     nav.on_hover_change(|s: &mut State, on: bool, _| {
-        s.sidebar_open = on;
-        if !on {
-            s.settings_open = false;
+        s.sidebar_hovered = on;
+        if !on && !s.settings_open && !s.workspace_menu_open {
+            s.brand_hovered = false;
+            s.hovered_nav = None;
         }
     })
 }
 
-fn brand(s: &State, feed: &FeedState, t: &Theme, open: bool) -> El {
-    let mut r = row()
-        .key("brand")
-        .h(34.0)
-        .mb(31.0)
-        .gap(4.0)
-        .center_y()
-        .child(
-            row()
-                .size(36.0, 34.0)
-                .center()
-                .role("button")
-                .label("Feed")
-                .focusable(true)
-                .on_press(|s: &mut State| s.go(Route::Feed))
-                .child(icon(&glyphs::LOGO, 32.0).color(t.text)),
-        );
+/// Studio logo + name in the sidebar's top header band, matching page title size and alignment
+/// ("Latest"). Shows the full name statically whenever it fits; only fades and hover-scrolls if
+/// a very long workspace name exceeds the sidebar width.
+fn brand_item(s: &State, feed: &FeedState, t: &Theme, open: bool) -> El {
+    const ICON_W: f32 = 38.0;
+    const GAP_W: f32 = 6.0;
+    const ITEM_H: f32 = 38.0;
+    let multi_ws = s
+        .net
+        .as_ref()
+        .and_then(|n| n.session.as_ref())
+        .is_some_and(|sess| sess.workspaces.iter().filter(|w| w.ready).count() > 1);
+    let name = if feed.studio_name.is_empty() {
+        "Pronto"
+    } else {
+        feed.studio_name.as_str()
+    };
+
+    let hovered = s.brand_hovered;
+    let max_label_w = (t.size.sidebar - 32.0 - ICON_W - GAP_W).max(48.0);
+    let chevron_w = if multi_ws { 22.0 } else { 0.0 };
+    let est_text_w = estimate_tab_label_width(name, t.ty.title.size, true) - 28.0;
+    let max_inner_w = (max_label_w - 14.0 - chevron_w).max(24.0);
+    let overflow = (est_text_w - max_inner_w).max(0.0);
+    let total_w = if open {
+        ICON_W + GAP_W + max_label_w
+    } else {
+        ICON_W
+    };
+
+    let icon_pill = row()
+        .size(ICON_W, ITEM_H)
+        .center()
+        .child(icon(&glyphs::LOGO, 24.0).color(t.text));
+
+    let mut content = row().size(total_w, ITEM_H).center_y().child(icon_pill);
     if open {
-        r = r
-            .w_full()
-            .child(
-                text(feed.studio_name.clone())
-                    .font(t.ty.brand)
-                    .color(t.text)
-                    .truncate()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0),
+        let label_inner = if overflow > 0.0 {
+            let shift = if hovered { -(overflow + 8.0) } else { 0.0 };
+            let scroll_motion = if hovered {
+                let secs = (overflow / 26.0).clamp(2.4, 6.0);
+                Curve::tween_proportional(secs, Easing::EASE_IN_OUT)
+            } else {
+                Curve::tween_proportional(0.65, Easing::EASE_IN_OUT)
+            };
+            let mut brand_clip = row()
+                .key("brand/text-clip")
+                .size(max_inner_w, ITEM_H)
+                .center_y()
+                .clip_rounded(0.0)
+                .child(
+                    text(name.to_owned())
+                        .key("brand/text")
+                        .font(t.ty.title)
+                        .color(t.text)
+                        .offset(shift, 0.0)
+                        .offset_motion(scroll_motion),
+                );
+            if !hovered {
+                brand_clip = brand_clip.child(
+                    el().key("brand/fade")
+                        .w(20.0)
+                        .h(ITEM_H)
+                        .absolute((max_inner_w - 18.0).max(0.0), 0.0)
+                        .linear_gradient(
+                            std::f32::consts::FRAC_PI_2,
+                            [
+                                (0.0, t.canvas.alpha(0.0)),
+                                (0.85, t.canvas),
+                                (1.0, t.canvas),
+                            ],
+                        ),
+                );
+            }
+            brand_clip
+        } else {
+            row().h(ITEM_H).center_y().child(
+                text(name.to_owned())
+                    .key("brand/text")
+                    .font(t.ty.title)
+                    .color(t.text),
             )
-            .child(
-                row()
-                    .key("settings")
-                    .size(34.0, 34.0)
-                    .center()
-                    .radius(8.0)
-                    .hover_fill(t.raised)
-                    .fill(if s.settings_open {
-                        t.raised
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .role("button")
-                    .label("Settings")
-                    .focusable(true)
-                    .on_press(|s: &mut State| s.settings_open = !s.settings_open)
-                    .child(icon(&glyphs::MENU, 24.0).color(t.text)),
-            );
+        };
+
+        let mut label_pill = row()
+            .h(ITEM_H)
+            .max_w(max_label_w)
+            .ml(GAP_W)
+            .pl(12.0)
+            .pr(2.0)
+            .gap(6.0)
+            .center_y()
+            .child(label_inner);
+        if multi_ws {
+            label_pill = label_pill.child(icon(&glyphs::CHEVRON, 16.0).color(t.muted));
+        }
+        content = content.child(label_pill);
     }
-    r
+
+    row()
+        .key("brand")
+        .size(total_w, ITEM_H)
+        .center_y()
+        .role("button")
+        .label(if multi_ws {
+            format!("{name} · Switch workspace")
+        } else {
+            name.to_owned()
+        })
+        .focusable(true)
+        .on_hover_change(|s: &mut State, entered: bool, _| {
+            s.brand_hovered = entered;
+        })
+        .on_press(move |s: &mut State| {
+            if multi_ws {
+                s.workspace_menu_open = !s.workspace_menu_open;
+                s.settings_open = false;
+            } else {
+                s.select_topic(None);
+                s.go(Route::Feed);
+            }
+        })
+        .child(content)
 }
 
-fn settings_menu(s: &State, t: &Theme) -> El {
-    let item = |key: &str, label: String| {
+fn workspace_popover(s: &State, t: &Theme, top: f32) -> El {
+    let Some(net) = &s.net else { return el() };
+    let Some(sess) = &net.session else {
+        return el();
+    };
+    let mut card = col()
+        .key("workspace-menu")
+        .w(228.0)
+        .padding(6.0)
+        .gap(2.0)
+        .radius(16.0)
+        .continuous_corners()
+        .fill(t.surface)
+        .border(1.0, t.line)
+        .shadow(
+            12.0,
+            32.0,
+            Color::BLACK.alpha(if t.dark { 0.36 } else { 0.14 }),
+        )
+        .on_press(|_: &mut State| {});
+    for ws in sess.workspaces.iter().filter(|w| w.ready) {
+        let on = net.workspace.as_deref() == Some(ws.id.as_str());
+        let wid = ws.id.clone();
+        card = card.child(
+            row()
+                .key(format!("ws/{}", ws.id))
+                .w_full()
+                .h(38.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .radius(10.0)
+                .continuous_corners()
+                .fill(if on { t.raised } else { Color::TRANSPARENT })
+                .hover_fill(t.raised)
+                .role("button")
+                .label(ws.name.clone())
+                .focusable(true)
+                .on_press(move |s: &mut State| link::switch_workspace(s, wid.clone()))
+                .child(
+                    text(ws.name.clone())
+                        .font(if on { t.ty.body_strong } else { t.ty.body })
+                        .color(t.text)
+                        .grow(1.0)
+                        .truncate(),
+                )
+                .child(if on {
+                    icon(&glyphs::CHECK, 15.0).color(t.link)
+                } else {
+                    el()
+                }),
+        );
+    }
+    col()
+        .key("workspace-menu/scrim")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .pt(top + (t.size.header - 28.0) / 2.0 + 34.0)
+        .pl(17.0)
+        .on_press(|s: &mut State| s.workspace_menu_open = false)
+        .child(card)
+}
+
+/// Floating Settings & Appearance popover matching the web app's `SettingsMenu`.
+fn settings_popover(s: &State, t: &Theme, top: f32) -> El {
+    let seg_active = if t.dark {
+        Theme::mix(Color::WHITE, 0.14, t.raised)
+    } else {
+        t.canvas
+    };
+    let seg_btn = |key: &str, glyph: Option<&'static Icon>, label: &str, mode: Appearance| {
+        let on = s.appearance == mode;
+        let mut b = row()
+            .key(key.to_owned())
+            .grow(1.0)
+            .h(34.0)
+            .px(6.0)
+            .gap(4.0)
+            .radius(8.0)
+            .continuous_corners()
+            .center()
+            .fill(if on { seg_active } else { Color::TRANSPARENT })
+            .role("radio")
+            .label(label.to_owned())
+            .checked(on)
+            .focusable(true)
+            .on_press(move |s: &mut State| s.appearance = mode);
+        if on {
+            b = b.shadow(
+                1.0,
+                4.0,
+                Color::BLACK.alpha(if t.dark { 0.30 } else { 0.12 }),
+            );
+        } else {
+            b = b.hover_fill(t.text.alpha(0.06));
+        }
+        if let Some(g) = glyph {
+            b = b.child(icon(g, 15.0).color(if on { t.text } else { t.muted }));
+        }
+        b.child(
+            text(label.to_owned())
+                .font(t.ty.tiny)
+                .color(if on { t.text } else { t.muted }),
+        )
+    };
+
+    let appearance = col()
+        .w_full()
+        .px(6.0)
+        .pt(6.0)
+        .pb(4.0)
+        .gap(6.0)
+        .child(text("Appearance").font(t.ty.tiny).color(t.muted).px(4.0))
+        .child(
+            row()
+                .w_full()
+                .padding(3.0)
+                .gap(3.0)
+                .radius(11.0)
+                .continuous_corners()
+                .fill(t.raised)
+                .child(seg_btn(
+                    "settings/light",
+                    Some(&glyphs::SUN),
+                    "Light",
+                    Appearance::Light,
+                ))
+                .child(seg_btn(
+                    "settings/dark",
+                    Some(&glyphs::MOON),
+                    "Dark",
+                    Appearance::Dark,
+                ))
+                .child(seg_btn("settings/auto", None, "Auto", Appearance::System)),
+        );
+
+    let item = |key: &str, glyph: &'static Icon, label: &str, color: Color| {
         row()
             .key(key.to_owned())
             .w_full()
-            .h(36.0)
+            .h(38.0)
             .px(10.0)
+            .gap(10.0)
             .center_y()
-            .radius(8.0)
+            .radius(10.0)
+            .continuous_corners()
             .hover_fill(t.raised)
             .role("button")
-            .label(label.clone())
+            .label(label.to_owned())
             .focusable(true)
-            .child(text(label).font(t.ty.body).color(t.text))
+            .child(icon(glyph, 16.0).color(color))
+            .child(text(label.to_owned()).font(t.ty.small_strong).color(color))
     };
-    let appearance = match s.appearance {
-        Appearance::System => "Appearance: System",
-        Appearance::Light => "Appearance: Light",
-        Appearance::Dark => "Appearance: Dark",
-    };
-    let mut menu = col()
+
+    let mut card = col()
         .key("settings-menu")
-        .w_full()
-        .mt(-20.0)
-        .mb(16.0)
-        .padding(4.0)
-        .radius(12.0)
+        .w(236.0)
+        .padding(6.0)
+        .gap(4.0)
+        .radius(16.0)
+        .continuous_corners()
         .fill(t.surface)
         .border(1.0, t.line)
-        .child(
-            item("settings/appearance", appearance.into()).on_press(|s: &mut State| {
-                s.appearance = match s.appearance {
-                    Appearance::System => Appearance::Light,
-                    Appearance::Light => Appearance::Dark,
-                    Appearance::Dark => Appearance::System,
-                }
-            }),
-        );
-    if s.net.is_some() {
-        menu = menu.child(item("settings/sign-out", "Sign out".into()).on_press(link::sign_out));
+        .shadow(
+            12.0,
+            32.0,
+            Color::BLACK.alpha(if t.dark { 0.36 } else { 0.14 }),
+        )
+        .on_press(|_: &mut State| {})
+        .child(appearance);
+    if cfg!(target_arch = "wasm32") || s.net.is_some() {
+        card = card.child(el().w_full().h(1.0).my(2.0).fill(t.line));
     }
-    menu
+    if cfg!(target_arch = "wasm32") {
+        card = card.child(
+            item("settings/native-app", &glyphs::DOWNLOAD, "Native app", t.text).on_press(
+                |s: &mut State| {
+                    s.settings_open = false;
+                    s.modal = Some(Modal::NativeApp);
+                },
+            ),
+        );
+    }
+
+    if let Some(net) = &s.net {
+        let docs_url = format!("{}/docs", net.server.origin);
+        card = card
+            .child(
+                item("settings/refresh", &glyphs::REFRESH, "Refresh", t.text).on_press(
+                    |s: &mut State| {
+                        s.settings_open = false;
+                        link::reset_digest(s);
+                        link::read_feed(s);
+                        s.show_notice("Refreshing…");
+                    },
+                ),
+            )
+            .child(
+                item("settings/docs", &glyphs::EXTERNAL, "Docs", t.text).on_press_tx(
+                    move |s: &mut State, tx| {
+                        s.settings_open = false;
+                        tx.open_url(&docs_url).ok();
+                    },
+                ),
+            )
+            .child(
+                item("settings/sign-out", &glyphs::LOGOUT, "Sign out", t.text)
+                    .on_press(link::sign_out),
+            );
+    }
+
+    let _ = top;
+    col()
+        .key("settings-menu/scrim")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .pb(52.0)
+        .pl(17.0)
+        .on_press(|s: &mut State| s.settings_open = false)
+        .child(el().grow(1.0))
+        .child(card)
 }
 
-/// One place to go: an 18-point glyph in a 36 × 32 pill, its label beside it when open.
+/// One continuous contour matching Draft's tabs: `36pt` height, `9pt` outer corners,
+/// and `6pt` cubic-Bezier scooped necks between lobes.
+fn draft_pill_path(widths: &[f32]) -> (f32, Path) {
+    let (r, h, g, k) = (9.0_f32, 36.0_f32, 6.0_f32, 0.5522848_f32);
+    let width = widths.iter().sum::<f32>() + g * widths.len().saturating_sub(1) as f32;
+    let mut p = Path::new().move_to([r, 0.0]);
+    let mut x = 0.0;
+    let mut joins = Vec::new();
+    for w in widths.iter().take(widths.len().saturating_sub(1)) {
+        let a = x + w;
+        let b = a + g;
+        let q = g / 2.0;
+        joins.push((a, b));
+        p = p
+            .line_to([a - r, 0.0])
+            .cubic_to([a - r + r * k, 0.0], [a, r - r * k], [a, r])
+            .cubic_to([a, r + q * k], [a + q - q * k, r + q], [a + q, r + q])
+            .cubic_to([b - q + q * k, r + q], [b, r + q * k], [b, r])
+            .cubic_to([b, r - r * k], [b + r - r * k, 0.0], [b + r, 0.0]);
+        x = b;
+    }
+    p = p
+        .line_to([width - r, 0.0])
+        .cubic_to([width - r + r * k, 0.0], [width, r - r * k], [width, r])
+        .line_to([width, h - r])
+        .cubic_to(
+            [width, h - r + r * k],
+            [width - r + r * k, h],
+            [width - r, h],
+        );
+    for (a, b) in joins.into_iter().rev() {
+        let q = g / 2.0;
+        p = p
+            .line_to([b + r, h])
+            .cubic_to([b + r - r * k, h], [b, h - r + r * k], [b, h - r])
+            .cubic_to(
+                [b, h - r - q * k],
+                [b - q + q * k, h - r - q],
+                [b - q, h - r - q],
+            )
+            .cubic_to([a + q - q * k, h - r - q], [a, h - r - q * k], [a, h - r])
+            .cubic_to([a, h - r + r * k], [a - r + r * k, h], [a - r, h]);
+    }
+    p = p
+        .line_to([r, h])
+        .cubic_to([r - r * k, h], [0.0, h - r + r * k], [0.0, h - r])
+        .line_to([0.0, r])
+        .cubic_to([0.0, r - r * k], [r - r * k, 0.0], [r, 0.0])
+        .close();
+    (width, p)
+}
+
+fn estimate_tab_label_width(label: &str, font_size: f32, bold: bool) -> f32 {
+    let mut units = 0.0_f32;
+    for ch in label.chars() {
+        units += match ch {
+            'i' | 'l' | 'I' | 'j' | '!' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.36,
+            'f' | 'r' | 't' | '(' | ')' | '[' | ']' | '-' => 0.46,
+            ' ' => 0.34,
+            'm' | 'w' | 'M' | 'W' | 'G' | 'O' | 'Q' | 'D' | 'H' | 'N' | 'U' => 0.92,
+            c if c.is_ascii_uppercase() => 0.78,
+            _ => 0.66,
+        };
+    }
+    let weight_factor = if bold { 1.06 } else { 1.0 };
+    units * font_size * weight_factor + 28.0
+}
+
+/// Pinched-bridge combined icon + label pill in Draft's `28pt` tab shape:
+/// one continuous `7pt`-cornered contour with a `5.25pt` cubic-Bezier scooped waist,
+/// flat solid fill drawn directly on the row so children never unmount/remount or flicker on hover.
+#[allow(clippy::too_many_arguments)]
+fn bridged_pill(
+    s: &State,
+    t: &Theme,
+    open: bool,
+    key: &str,
+    label: &str,
+    on: bool,
+    leading: El,
+    badge: usize,
+) -> El {
+    const ICON_W: f32 = 38.0;
+    const GAP_W: f32 = 6.0;
+    const PILL_H: f32 = 36.0;
+    let hovered = s.hovered_nav.as_deref() == Some(key);
+    let lit = on || hovered;
+    let max_label_w = (t.size.sidebar - 32.0 - ICON_W - GAP_W).max(56.0);
+    let label_w = estimate_tab_label_width(label, 15.0, on).clamp(52.0, max_label_w);
+    let total_w = if open {
+        ICON_W + GAP_W + label_w
+    } else {
+        ICON_W
+    };
+
+    let mut icon_pill = row()
+        .key("icon")
+        .size(ICON_W, PILL_H)
+        .center()
+        .child(leading);
+    if badge > 0 {
+        icon_pill = icon_pill.child(count_badge(badge, t).absolute(20.0, -2.0));
+    }
+
+    let mut content = row()
+        .key("content")
+        .size(total_w, PILL_H)
+        .center_y()
+        .child(icon_pill);
+    if open {
+        let label_pill = row()
+            .key("label")
+            .size(label_w, PILL_H)
+            .ml(GAP_W)
+            .px(12.0)
+            .center_y()
+            .child(
+                text(label.to_owned())
+                    .key("text")
+                    .font(TextStyle::new(15.0, if on { 600.0 } else { 500.0 }))
+                    .color(t.text)
+                    .truncate(),
+            );
+        content = content.child(label_pill);
+    }
+
+    let hover_key = key.to_owned();
+    let mut r = row()
+        .key(key.to_owned())
+        .size(total_w, PILL_H)
+        .center_y()
+        .role("button")
+        .label(label.to_owned())
+        .checked(on)
+        .focusable(true)
+        .on_hover_change(move |s: &mut State, entered: bool, _| {
+            if entered {
+                s.hovered_nav = Some(hover_key.clone());
+            } else if s.hovered_nav.as_deref() == Some(hover_key.as_str()) {
+                s.hovered_nav = None;
+            }
+        });
+
+    if lit {
+        let widths: &[f32] = if open { &[ICON_W, label_w] } else { &[ICON_W] };
+        let (_, outline) = draft_pill_path(widths);
+        r = r.shape(Shape::new().fill_path(&outline, t.raised));
+    }
+
+    r.child(content)
+}
+
+/// One place to go: a 20-point glyph in a 38 × 36 lobe, bridged to its label lobe when open.
+#[allow(clippy::too_many_arguments)]
 fn nav_row(
+    s: &State,
     t: &Theme,
     open: bool,
     key: &str,
@@ -455,44 +1969,17 @@ fn nav_row(
     on: bool,
     badge: usize,
 ) -> El {
-    let mut mark = row()
-        .size(36.0, 32.0)
-        .center()
-        .child(icon(if on { solid(glyph) } else { glyph }, 18.0).color(t.text));
-    if badge > 0 {
-        mark = mark.child(count_badge(badge, t).absolute(22.0, -2.0));
-    }
-    let mut r = row()
-        .key(key.to_owned())
-        .h(32.0)
-        .radius(8.0)
-        .center_y()
-        .fill(if on { t.raised } else { Color::TRANSPARENT })
-        .hover_fill(t.raised)
-        .role("button")
-        .label(label.to_owned())
-        .checked(on)
-        .focusable(true)
-        .child(mark);
-    if open {
-        r = r.child(
-            text(label.to_owned())
-                .font(if on { t.ty.nav_strong() } else { t.ty.nav })
-                .color(t.text)
-                .pl(12.0)
-                .pr(15.0),
-        );
-    }
-    r
+    let leading = icon(if on { solid(glyph) } else { glyph }, 20.0).color(t.text);
+    bridged_pill(s, t, open, key, label, on, leading, badge)
 }
 
 /// The web's `.navBadge`: a red pill with a white count, ringed in the page colour.
 pub fn count_badge(n: usize, t: &Theme) -> El {
     row()
-        .h(14.0)
-        .min_w(14.0)
-        .px(3.0)
-        .radius(7.0)
+        .h(20.0)
+        .min_w(20.0)
+        .px(5.0)
+        .radius(10.0)
         .center()
         .fill(t.badge)
         .border(1.5, t.canvas)
@@ -507,19 +1994,109 @@ pub fn count_badge(n: usize, t: &Theme) -> El {
         )
 }
 
-fn compose(s: &mut State) {
-    s.notice = Some("Writing Posts isn't in this app yet. Post from the web for now.".into());
-}
-
-/// The phone layout: top bar, the screen, and the tab bar.
-fn phone(s: &State, feed: &FeedState, t: &Theme, top: f32, bottom: f32) -> El {
+/// The phone layout: grouped-card push sidebar underneath, main page gliding right on a spring,
+/// and a floating frosted-glass capsule tab bar hovering over the live scrolling feed.
+fn phone(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    width: f32,
+    height: f32,
+    top: f32,
+    bottom: f32,
+    keyboard: f32,
+) -> El {
     let leading = if s.back.is_empty() {
-        icon_button("menu", &glyphs::MENU, "Menu", t)
-            .on_press(|s: &mut State| s.sidebar_open = true)
+        icon_button("menu", &glyphs::MENU, "Menu", t).on_press(|s: &mut State| {
+            s.close_popovers();
+            s.sidebar_open = !s.sidebar_open;
+        })
     } else {
         icon_button("back", &glyphs::BACK, "Back", t).on_press(|s: &mut State| s.go_back())
     };
     let me = feed.me.id.clone();
+    let center_title = if s.route == Route::Feed {
+        row()
+            .key("phone/feed-menu")
+            .h(36.0)
+            .px(10.0)
+            .gap(4.0)
+            .center_y()
+            .radius(10.0)
+            .hover_fill(t.raised)
+            .role("button")
+            .label("Choose feed")
+            .focusable(true)
+            .on_press(|s: &mut State| {
+                let next = !s.feed_menu_open;
+                s.close_popovers();
+                s.feed_menu_open = next;
+            })
+            .child(
+                text(title(s, feed))
+                    .font(rune::TextStyle {
+                        size: 19.0,
+                        ..t.ty.title
+                    })
+                    .color(t.text)
+                    .role("heading")
+                    .truncate(),
+            )
+            .child(icon(&glyphs::CHEVRON, 16.0).color(t.muted))
+    } else {
+        text(title(s, feed))
+            .font(rune::TextStyle {
+                size: 19.0,
+                ..t.ty.title
+            })
+            .color(t.text)
+            .role("heading")
+            .truncate()
+    };
+
+    let trailing = match &s.route {
+        Route::Profile(id) if feed.actor(id).is_some_and(|a| a.is_space()) => {
+            let level = s.space_notification_level(feed, id);
+            icon_button(
+                "phone/space-notif",
+                if level == "off" {
+                    &glyphs::BELL_OFF
+                } else {
+                    &glyphs::BELL
+                },
+                "Space notifications",
+                t,
+            )
+            .on_press(|s: &mut State| {
+                let next = !s.space_notif_open;
+                s.close_popovers();
+                s.space_notif_open = next;
+            })
+        }
+        Route::Spaces if feed.is_owner => {
+            icon_button("phone/new-space", &glyphs::PLUS, "New space", t).on_press_tx(
+                |s: &mut State, tx| {
+                    s.close_popovers();
+                    s.modal = Some(Modal::SpaceEditor(Box::new(SpaceEditorState::new_space())));
+                    tx.focus_when_shown("space-ed/name", false);
+                },
+            )
+        }
+        Route::Activity if s.unread_notifications(feed) > 0 => {
+            icon_button("phone/mark-all", &glyphs::CHECK, "Mark all read", t)
+                .on_press(|s: &mut State| s.mark_notification_read(None))
+        }
+        _ => row()
+            .key("me")
+            .size(44.0, 44.0)
+            .center()
+            .role("button")
+            .label("Profile")
+            .focusable(true)
+            .on_press(move |s: &mut State| s.go(Route::Profile(me.clone())))
+            .child(avatar(s, &feed.me, 28.0, t)),
+    };
+
     let bar = row()
         .key("header")
         .w_full()
@@ -529,31 +2106,32 @@ fn phone(s: &State, feed: &FeedState, t: &Theme, top: f32, bottom: f32) -> El {
         .center_y()
         .child(leading)
         .child(
-            row().grow(1.0).shrink().min_w(0.0).center().child(
-                text(title(s, feed))
-                    .font(rune::TextStyle {
-                        size: 19.0,
-                        ..t.ty.title
-                    })
-                    .color(t.text)
-                    .role("heading")
-                    .truncate(),
-            ),
-        )
-        .child(
             row()
-                .key("me")
-                .size(44.0, 44.0)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
                 .center()
-                .role("button")
-                .label("Profile")
-                .focusable(true)
-                .on_press(move |s: &mut State| s.go(Route::Profile(me.clone())))
-                .child(avatar(s, &feed.me, 28.0, t)),
-        );
-    let mut body = col().w_full().grow(1.0).min_h(0.0);
+                .child(center_title),
+        )
+        .child(trailing);
+
+    let kb_open = keyboard > 0.0;
+    let bar_bottom = (bottom - 14.0).max(14.0);
+    let scroll_pad_bottom = if kb_open { 24.0 } else { bar_bottom + 84.0 };
+
+    let mut body = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pb(if kb_open { keyboard } else { 0.0 });
     if let Link::Offline(why) = &s.link {
         body = body.child(offline_banner(why, t));
+    }
+    if s.space_notif_open
+        && let Route::Profile(id) = &s.route
+        && feed.actor(id).is_some_and(|a| a.is_space())
+    {
+        body = body.child(space_notif_drawer(s, feed, id, t));
     }
     body = body.child(
         col()
@@ -562,71 +2140,747 @@ fn phone(s: &State, feed: &FeedState, t: &Theme, top: f32, bottom: f32) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(screens::screen(s, feed, t, true).pb(16.0)),
+            .child(screens::screen(s, feed, t, true).pb(scroll_pad_bottom)),
     );
-    let page = col()
+
+    let drawer_w = (width - 88.0).clamp(250.0, 296.0);
+    let overlay_w = width;
+    let slide_spring = Spring::new(0.30, 0.06);
+    let open_threshold = (drawer_w * 0.25).min(72.0);
+    let close_threshold = (drawer_w * 0.22).min(64.0);
+
+    let mut page = col()
+        .key("phone/page")
         .w_full()
         .h_full()
+        .fill(t.canvas)
         .child(bar)
-        .child(body)
-        .child(tab_bar(s, feed, t, bottom));
-    if !s.sidebar_open {
-        return page;
+        .child(body);
+    if !kb_open {
+        page = page.child(floating_tab_bar(s, feed, t, height, bar_bottom));
     }
-    // The menu opens the sidebar as a drawer over a dimmed page.
-    row().w_full().h_full().child(page).child(
-        row()
-            .key("drawer")
-            .w_full()
-            .h_full()
-            .absolute(0.0, 0.0)
-            .fill(Color::BLACK.alpha(0.4))
-            .on_press(|s: &mut State| {
-                s.sidebar_open = false;
-                s.settings_open = false;
-            })
-            .child(sidebar(s, feed, t, top, true, true).on_press(|_: &mut State| {})),
-    )
+
+    let drawer_visible = s.sidebar_open || s.sidebar_drag.is_some();
+    let drawer_x = s
+        .sidebar_drag
+        .unwrap_or(if s.sidebar_open { 0.0 } else { -overlay_w });
+    let mut drawer_el = phone_sidebar(s, feed, t, drawer_w, overlay_w, top, bottom)
+        .offset(drawer_x, 0.0);
+    if s.sidebar_drag.is_none() {
+        drawer_el = drawer_el.offset_motion(slide_spring);
+    }
+    if s.sidebar_open {
+        drawer_el = drawer_el
+            .claims_drag_axis(true)
+            .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                Phase::Down => {
+                    s.sidebar_drag = Some(0.0);
+                }
+                Phase::Move => {
+                    s.sidebar_drag = Some(d.dx.clamp(-drawer_w, 0.0));
+                }
+                Phase::Up => {
+                    s.sidebar_drag = None;
+                    if !d.cancelled() && d.dx <= -close_threshold {
+                        s.sidebar_open = false;
+                        s.settings_open = false;
+                        s.workspace_menu_open = false;
+                        tx.haptic(Haptic::Selection);
+                    }
+                }
+            });
+    }
+    if !drawer_visible {
+        drawer_el = drawer_el.inert().a11y_hidden();
+    }
+
+    let mut root = row()
+        .key("phone/root")
+        .w_full()
+        .h_full()
+        .fill(t.canvas)
+        .child(page);
+
+    if !s.sidebar_open {
+        root = root.on_edge_drag(
+            SwipeEdge::Left,
+            28.0,
+            move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                Phase::Down => {
+                    s.close_popovers();
+                    s.sidebar_drag = Some(-drawer_w);
+                }
+                Phase::Move => {
+                    s.sidebar_drag = Some((-drawer_w + d.dx.max(0.0)).min(0.0));
+                }
+                Phase::Up => {
+                    s.sidebar_drag = None;
+                    if !d.cancelled() && d.dx >= open_threshold {
+                        s.sidebar_open = true;
+                        tx.haptic(Haptic::Selection);
+                    }
+                }
+            },
+        );
+    }
+
+    if s.sidebar_open {
+        root = root.child(
+            el().key("phone/dismiss")
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .role("button")
+                .label("Close menu")
+                .on_press(|s: &mut State| {
+                    s.sidebar_open = false;
+                    s.sidebar_drag = None;
+                    s.settings_open = false;
+                    s.workspace_menu_open = false;
+                })
+                .claims_drag_axis(true)
+                .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                    Phase::Down => {
+                        s.sidebar_drag = Some(0.0);
+                    }
+                    Phase::Move => {
+                        s.sidebar_drag = Some(d.dx.clamp(-overlay_w, 0.0));
+                    }
+                    Phase::Up => {
+                        s.sidebar_drag = None;
+                        if !d.cancelled() && d.dx <= -close_threshold {
+                            s.sidebar_open = false;
+                            s.settings_open = false;
+                            s.workspace_menu_open = false;
+                            tx.haptic(Haptic::Selection);
+                        }
+                    }
+                }),
+        );
+    }
+
+    root.child(drawer_el)
 }
 
-/// The phone's bottom bar: Feed, Spaces, New post, Activity and Search.
-fn tab_bar(s: &State, feed: &FeedState, t: &Theme, bottom: f32) -> El {
-    let unread = feed.unread_notifications();
+/// Translucent iOS overlay sidebar that slides on top of the page with a softly feathered
+/// right edge so the feed remains faintly visible behind it.
+fn phone_sidebar(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    drawer_w: f32,
+    overlay_w: f32,
+    top: f32,
+    bottom: f32,
+) -> El {
+    let grouped_bg = t.canvas;
+    let card_hover = if t.dark {
+        Color::WHITE.alpha(0.07)
+    } else {
+        Color::BLACK.alpha(0.05)
+    };
+    let unread = s.unread_notifications(feed);
+    let me = feed.me.id.clone();
+
+    let sidebar_focus = s.sidebar_open;
+    let section_group = |rows: Vec<El>| {
+        let mut group = col().w_full().gap(2.0);
+        for item in rows {
+            group = group.child(item.radius(12.0).continuous_corners());
+        }
+        group
+    };
+    let section_title = |title: &str| {
+        text(title.to_owned())
+            .font(t.ty.section)
+            .color(t.muted)
+            .px(14.0)
+            .pt(16.0)
+            .pb(4.0)
+    };
+
+    let row_font = rune::TextStyle {
+        size: 16.0,
+        line_height: 20.0,
+        weight: 600.0,
+        ..t.ty.body
+    };
+
+    // Header: bold workspace name (workspace switcher if multiple) + compose button.
+    let workspaces: Vec<&feed_client::Workspace> = s
+        .net
+        .as_ref()
+        .and_then(|n| n.session.as_ref())
+        .map(|sess| sess.workspaces.iter().filter(|w| w.ready).collect())
+        .unwrap_or_default();
+    let ws_name = if feed.studio_name.is_empty() {
+        "Pronto".to_owned()
+    } else {
+        feed.studio_name.clone()
+    };
+    let mut header_left = row()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(6.0)
+        .center_y()
+        .child(
+            text(ws_name)
+                .font(rune::TextStyle {
+                    size: 18.0,
+                    line_height: 22.0,
+                    weight: 700.0,
+                    ..t.ty.title
+                })
+                .color(t.text)
+                .truncate(),
+        );
+    if workspaces.len() > 1 {
+        header_left = header_left
+            .role("button")
+            .label("Switch workspace")
+            .focusable(sidebar_focus)
+            .on_press(|s: &mut State| s.workspace_menu_open = !s.workspace_menu_open)
+            .child(icon(&glyphs::CHEVRON, 16.0).color(t.muted));
+    }
+    let header = row()
+        .w_full()
+        .px(14.0)
+        .pb(4.0)
+        .center_y()
+        .child(header_left);
+
+    let mut content = col()
+        .w_full()
+        .px(8.0)
+        .pt(top + 16.0)
+        .pb(bottom + 28.0)
+        .gap(4.0)
+        .child(header);
+
+    if s.workspace_menu_open && workspaces.len() > 1 {
+        let current = s.net.as_ref().and_then(|n| n.workspace.as_deref());
+        let mut ws_rows = Vec::new();
+        for ws in workspaces {
+            let active = current == Some(ws.id.as_str());
+            let id = ws.id.clone();
+            ws_rows.push(
+                row()
+                    .key(format!("phone-nav/ws/{}", ws.id))
+                    .w_full()
+                    .h(48.0)
+                    .px(18.0)
+                    .center_y()
+                    .hover_fill(card_hover)
+                    .role("button")
+                    .label(ws.name.clone())
+                    .focusable(sidebar_focus)
+                    .on_press(move |s: &mut State| {
+                        s.workspace_menu_open = false;
+                        s.sidebar_open = false;
+                        link::switch_workspace(s, id.clone());
+                    })
+                    .child(
+                        text(ws.name.clone())
+                            .font(row_font)
+                            .color(t.text)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(if active {
+                        icon(&glyphs::CHECK, 18.0).color(t.text)
+                    } else {
+                        el()
+                    }),
+            );
+        }
+        content = content.child(section_group(ws_rows));
+    }
+
+    let icon_slot = |glyph: &'static Icon, size: f32, color: Color| {
+        row()
+            .size(26.0, 26.0)
+            .center()
+            .child(icon(glyph, size).color(color))
+    };
+
+    // Section 1: Primary navigation with left-aligned icons and badge on the Activity bell.
+    let dir_row = |key: &str, label: &str, glyph: &'static Icon, badge: usize| {
+        let mut mark = icon_slot(glyph, 20.0, t.text);
+        if badge > 0 {
+            mark = mark.child(count_badge(badge, t).absolute(12.0, -5.0));
+        }
+        row()
+            .key(key.to_owned())
+            .w_full()
+            .h(48.0)
+            .px(14.0)
+            .gap(12.0)
+            .center_y()
+            .hover_fill(card_hover)
+            .role("button")
+            .label(label.to_owned())
+            .focusable(sidebar_focus)
+            .child(mark)
+            .child(
+                text(label.to_owned())
+                    .font(row_font)
+                    .color(t.text)
+                    .grow(1.0),
+            )
+    };
+    let feed_glyph = if s.route == Route::Feed {
+        &glyphs::HOME_FILLED
+    } else {
+        &glyphs::HOME
+    };
+    content = content.child(col().w_full().pt(6.0).child(section_group(vec![
+            dir_row("phone-nav/feed", "Feed", feed_glyph, 0).on_press(|s: &mut State| {
+                s.select_topic(None);
+                s.go(Route::Feed);
+            }),
+            dir_row("phone-nav/spaces", "Spaces", &glyphs::SQUARE, 0)
+                .on_press(|s: &mut State| s.go(Route::Spaces)),
+            dir_row("phone-nav/contacts", "Contacts", &glyphs::AT, 0)
+                .on_press(|s: &mut State| s.go(Route::Contacts)),
+            dir_row("phone-nav/profile", "Profile", &glyphs::PROFILE, 0)
+                .on_press(move |s: &mut State| s.go(Route::Profile(me.clone()))),
+            dir_row("phone-nav/activity", "Activity", &glyphs::BELL, unread)
+                .on_press(|s: &mut State| s.go(Route::Activity)),
+        ])));
+
+    // Section 2: Spaces (all spaces).
+    let spaces = recent_spaces(s, feed);
+    if !spaces.is_empty() {
+        let space_rows: Vec<El> = spaces
+            .into_iter()
+            .map(|space| {
+                let id = space.id.clone();
+                let on = s.route == Route::Profile(id.clone());
+                row()
+                    .key(format!("phone-nav/space/{id}"))
+                    .w_full()
+                    .h(46.0)
+                    .px(14.0)
+                    .gap(12.0)
+                    .center_y()
+                    .hover_fill(card_hover)
+                    .role("button")
+                    .label(space.name.clone())
+                    .focusable(sidebar_focus)
+                    .on_press(move |s: &mut State| s.go(Route::Profile(id.clone())))
+                    .child(avatar(s, space, 26.0, t))
+                    .child(
+                        text(space.name.clone())
+                            .font(row_font)
+                            .color(t.text)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+                    .child(if on {
+                        icon(&glyphs::CHECK, 17.0).color(t.link)
+                    } else {
+                        el()
+                    })
+            })
+            .collect();
+        content = content
+            .child(section_title("Spaces"))
+            .child(section_group(space_rows));
+    }
+
+    // Section 3: Agents (all agents, with + button right after title for owners).
+    let agents: Vec<&feed_model::Actor> = feed.agents.iter().collect();
+    if !agents.is_empty() || feed.is_owner {
+        let agents_header = if feed.is_owner {
+            row()
+                .key("phone-nav/section/agents")
+                .px(14.0)
+                .pt(16.0)
+                .pb(4.0)
+                .gap(4.0)
+                .center_y()
+                .child(text("Agents").font(t.ty.section).color(t.muted))
+                .child(
+                    row()
+                        .key("phone-nav/agents/add")
+                        .size(22.0, 22.0)
+                        .radius(6.0)
+                        .center()
+                        .hover_fill(card_hover)
+                        .role("button")
+                        .label("Connect an agent")
+                        .focusable(sidebar_focus)
+                        .on_press(|s: &mut State| {
+                            s.sidebar_open = false;
+                            s.open_connect_agent();
+                        })
+                        .child(icon(&glyphs::PLUS, 14.0).color(t.muted)),
+                )
+        } else {
+            section_title("Agents")
+        };
+        let agent_rows: Vec<El> = agents
+            .into_iter()
+            .map(|actor| {
+                let id = actor.id.clone();
+                let mut lead = avatar(s, actor, 26.0, t);
+                if actor.connected_now {
+                    lead = row().size(26.0, 26.0).child(lead).child(
+                        el().size(8.0, 8.0)
+                            .radius(4.0)
+                            .fill(rune::color::hex("#22c55e").unwrap_or(t.accent))
+                            .border(1.5, grouped_bg)
+                            .absolute(18.0, 18.0),
+                    );
+                }
+                row()
+                    .key(format!("phone-nav/actor/{id}"))
+                    .w_full()
+                    .h(46.0)
+                    .px(14.0)
+                    .gap(12.0)
+                    .center_y()
+                    .hover_fill(card_hover)
+                    .role("button")
+                    .label(actor.name.clone())
+                    .focusable(sidebar_focus)
+                    .on_press(move |s: &mut State| s.go(Route::Profile(id.clone())))
+                    .child(lead)
+                    .child(
+                        text(actor.name.clone())
+                            .font(row_font)
+                            .color(t.text)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+            })
+            .collect();
+        content = content
+            .child(agents_header)
+            .child(section_group(agent_rows));
+    }
+
+    // Section 3b: Channels right below Agents.
+    if !feed.channels.is_empty() || feed.is_owner {
+        let mut channels_header = row()
+            .key("phone-nav/section/channels")
+            .px(14.0)
+            .pt(16.0)
+            .pb(4.0)
+            .gap(4.0)
+            .center_y()
+            .child(text("Channels").font(t.ty.section).color(t.muted));
+        if feed.is_owner {
+            channels_header = channels_header.child(
+                row()
+                    .key("phone-nav/channels/add")
+                    .size(22.0, 22.0)
+                    .radius(6.0)
+                    .center()
+                    .hover_fill(card_hover)
+                    .role("button")
+                    .label("Set up a channel")
+                    .focusable(sidebar_focus)
+                    .on_press(|s: &mut State| {
+                        s.sidebar_open = false;
+                        s.open_setup_channel();
+                    })
+                    .child(icon(&glyphs::PLUS, 14.0).color(t.muted)),
+            );
+        }
+        let channel_rows: Vec<El> = feed
+            .channels
+            .iter()
+            .map(|ch| {
+                let cid = ch.id.clone();
+                let dot_color = match ch.status.as_str() {
+                    "connected" => rune::color::hex("#22c55e").unwrap_or(t.success),
+                    "paused" => t.muted,
+                    _ => rune::color::hex("#f59e0b").unwrap_or(t.warning),
+                };
+                let lead = row()
+                    .size(26.0, 26.0)
+                    .center()
+                    .child(crate::avatar::channel_badge(&ch.kind, 22.0))
+                    .child(
+                        el().size(8.0, 8.0)
+                            .radius(4.0)
+                            .fill(dot_color)
+                            .border(1.5, grouped_bg)
+                            .absolute(18.0, 18.0),
+                    );
+                row()
+                    .key(format!("phone-nav/channel/{cid}"))
+                    .w_full()
+                    .h(46.0)
+                    .px(14.0)
+                    .gap(12.0)
+                    .center_y()
+                    .hover_fill(card_hover)
+                    .role("button")
+                    .label(format!("{} {}", ch.name, ch.trigger_tag))
+                    .focusable(sidebar_focus)
+                    .on_press(move |s: &mut State| s.go(Route::Channel(cid.clone())))
+                    .child(lead)
+                    .child(
+                        text(if ch.trigger_tag.trim().is_empty() {
+                            ch.name.clone()
+                        } else {
+                            ch.trigger_tag.clone()
+                        })
+                            .font(row_font)
+                            .color(t.text)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+            })
+            .collect();
+        content = content.child(channels_header);
+        if !channel_rows.is_empty() {
+            content = content.child(section_group(channel_rows));
+        }
+    }
+
+    let apps: Vec<&feed_model::Actor> = feed.apps();
+    if !apps.is_empty() {
+        let app_rows: Vec<El> = apps
+            .into_iter()
+            .map(|actor| {
+                let id = actor.id.clone();
+                row()
+                    .key(format!("phone-nav/actor/{id}"))
+                    .w_full()
+                    .h(46.0)
+                    .px(14.0)
+                    .gap(12.0)
+                    .center_y()
+                    .hover_fill(card_hover)
+                    .role("button")
+                    .label(actor.name.clone())
+                    .focusable(sidebar_focus)
+                    .on_press(move |s: &mut State| s.go(Route::Profile(id.clone())))
+                    .child(avatar(s, actor, 26.0, t))
+                    .child(
+                        text(actor.name.clone())
+                            .font(row_font)
+                            .color(t.text)
+                            .grow(1.0)
+                            .truncate(),
+                    )
+            })
+            .collect();
+        content = content
+            .child(section_title("Apps"))
+            .child(section_group(app_rows));
+    }
+
+    let mode_label = match s.appearance {
+        Appearance::System => "Auto",
+        Appearance::Light => "Light",
+        Appearance::Dark => "Dark",
+    };
+    let mode_icon = if t.dark { &glyphs::MOON } else { &glyphs::SUN };
+    let mut settings_rows = vec![
+        row()
+            .key("phone-nav/appearance")
+            .w_full()
+            .h(46.0)
+            .px(14.0)
+            .gap(12.0)
+            .center_y()
+            .hover_fill(card_hover)
+            .role("button")
+            .label(format!("Appearance: {mode_label}. Tap to switch."))
+            .focusable(sidebar_focus)
+            .on_press(|s: &mut State| {
+                s.appearance = match s.appearance {
+                    Appearance::System => Appearance::Light,
+                    Appearance::Light => Appearance::Dark,
+                    Appearance::Dark => Appearance::System,
+                };
+            })
+            .child(icon_slot(mode_icon, 19.0, t.text))
+            .child(text(mode_label).font(row_font).color(t.text).grow(1.0)),
+    ];
+    if cfg!(target_arch = "wasm32") {
+        settings_rows.push(
+            row()
+                .key("phone-nav/native-app")
+                .w_full()
+                .h(46.0)
+                .px(14.0)
+                .gap(12.0)
+                .center_y()
+                .hover_fill(card_hover)
+                .role("button")
+                .label("Native app")
+                .focusable(sidebar_focus)
+                .on_press(|s: &mut State| {
+                    s.sidebar_open = false;
+                    s.modal = Some(Modal::NativeApp);
+                })
+                .child(icon_slot(&glyphs::DOWNLOAD, 19.0, t.text))
+                .child(text("Native app").font(row_font).color(t.text).grow(1.0)),
+        );
+    }
+    if s.net.is_some() {
+        settings_rows.push(
+            row()
+                .key("phone-nav/sign-out")
+                .w_full()
+                .h(46.0)
+                .px(14.0)
+                .gap(12.0)
+                .center_y()
+                .hover_fill(card_hover)
+                .role("button")
+                .label("Sign out")
+                .focusable(sidebar_focus)
+                .on_press(|s: &mut State| {
+                    s.sidebar_open = false;
+                    link::sign_out(s);
+                })
+                .child(icon_slot(&glyphs::LOGOUT, 19.0, t.text))
+                .child(text("Sign out").font(row_font).color(t.text).grow(1.0)),
+        );
+    }
+    content = content
+        .child(section_title("Settings"))
+        .child(section_group(settings_rows));
+
+    let bg_fade = el()
+        .key("phone/sidebar-bg")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .linear_gradient(
+            std::f32::consts::FRAC_PI_2,
+            [
+                (0.00, grouped_bg.alpha(1.0)),
+                (0.56, grouped_bg.alpha(1.0)),
+                (0.64, grouped_bg.alpha(0.97)),
+                (0.72, grouped_bg.alpha(0.88)),
+                (0.80, grouped_bg.alpha(0.70)),
+                (0.87, grouped_bg.alpha(0.44)),
+                (0.93, grouped_bg.alpha(0.18)),
+                (0.97, grouped_bg.alpha(0.05)),
+                (1.00, grouped_bg.alpha(0.0)),
+            ],
+        );
+
+    let scroll_col = col()
+        .key("phone/sidebar-scroll")
+        .w(drawer_w)
+        .h_full()
+        .scroll(ScrollSpec::default())
+        .on_press(|_: &mut State| {})
+        .role("navigation")
+        .label("Pronto navigation")
+        .child(content);
+
+    row()
+        .key("phone/sidebar")
+        .w(overlay_w)
+        .h_full()
+        .absolute(0.0, 0.0)
+        .child(bg_fade)
+        .child(scroll_col)
+}
+
+/// Floating frosted-glass pill bottom bar hovering over the live scrolling feed.
+fn floating_tab_bar(s: &State, feed: &FeedState, t: &Theme, height: f32, bar_bottom: f32) -> El {
+    let unread = s.unread_notifications(feed);
+    let active_pill_fill = if t.dark {
+        Color::WHITE.alpha(0.14)
+    } else {
+        Color::BLACK.alpha(0.075)
+    };
+    let hover_pill_fill = if t.dark {
+        Color::WHITE.alpha(0.07)
+    } else {
+        Color::BLACK.alpha(0.04)
+    };
+    let inactive_ink = t.text.alpha(0.82);
+
     let tab = |key: &str, glyph: &'static Icon, label: &str, on: bool, badge: usize| {
         let mut mark = row().size(44.0, 44.0).center().child(
             icon(if on { solid(glyph) } else { glyph }, 24.0).color(if on {
                 t.text
             } else {
-                t.muted
+                inactive_ink
             }),
         );
         if badge > 0 {
-            mark = mark.child(count_badge(badge, t).absolute(24.0, 6.0));
+            mark = mark.child(count_badge(badge, t).absolute(23.0, 3.0));
         }
-        row()
+        let mut slot = row()
             .key(key.to_owned())
             .grow(1.0)
-            .h(54.0)
+            .h(52.0)
+            .radius(26.0)
+            .continuous_corners()
             .center()
             .role("tab")
             .label(label.to_owned())
             .checked(on)
-            .focusable(true)
-            .child(mark)
+            .focusable(true);
+        if on {
+            slot = slot.child(
+                el().key("phone/tab-indicator")
+                    .w_full()
+                    .h_full()
+                    .absolute(0.0, 0.0)
+                    .radius(26.0)
+                    .continuous_corners()
+                    .fill(active_pill_fill)
+                    .matched("phone/tab-indicator")
+                    .matched_in_place()
+                    .matched_motion(Spring::new(0.28, 0.14)),
+            );
+        } else {
+            slot = slot.hover_fill(hover_pill_fill);
+        }
+        slot.child(mark)
     };
+
     let in_spaces = matches!(s.route, Route::Spaces)
         || matches!(&s.route, Route::Profile(id) if feed.actor(id).is_some_and(|a| a.is_space()));
-    col()
-        .key("tabs")
+
+    let glass_fill = if t.dark {
+        hex("#1c1c1e").unwrap_or(t.surface).alpha(0.76)
+    } else {
+        Color::WHITE.alpha(0.78)
+    };
+    let glass_border = if t.dark {
+        Color::WHITE.alpha(0.14)
+    } else {
+        Color::BLACK.alpha(0.08)
+    };
+    let pill_h = 62.0;
+
+    row()
+        .key("phone/tabs-wrap")
         .w_full()
-        .fill(t.canvas)
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .px(16.0)
+        .absolute(0.0, (height - pill_h - bar_bottom).max(0.0))
         .child(
             row()
+                .key("tabs")
                 .w_full()
-                .px(8.0)
-                .pt(4.0)
-                .pb(5.0 + bottom)
+                .h(pill_h)
+                .px(5.0)
+                .center_y()
+                .radius(pill_h / 2.0)
+                .continuous_corners()
+                .backdrop_blur(20.0)
+                .fill(glass_fill)
+                .border(1.0, glass_border)
+                .shadow(
+                    8.0,
+                    28.0,
+                    Color::BLACK.alpha(if t.dark { 0.44 } else { 0.13 }),
+                )
                 .role("tablist")
                 .child(
                     tab("tab/feed", &glyphs::HOME, "Feed", s.route == Route::Feed, 0)
@@ -640,17 +2894,19 @@ fn tab_bar(s: &State, feed: &FeedState, t: &Theme, bottom: f32) -> El {
                     row()
                         .key("tab/new")
                         .grow(1.0)
-                        .h(44.0)
-                        .mx(7.0)
-                        .my(5.0)
-                        .radius(12.0)
+                        .h(52.0)
+                        .radius(26.0)
+                        .continuous_corners()
                         .center()
-                        .fill(t.raised)
+                        .hover_fill(hover_pill_fill)
                         .role("button")
                         .label("New post")
                         .focusable(true)
-                        .on_press(compose)
-                        .child(icon(&glyphs::PLUS, 24.0).color(t.muted)),
+                        .on_press_tx(|s: &mut State, tx| {
+                            s.open_new_composer(None);
+                            tx.focus_when_shown("composer/input", false);
+                        })
+                        .child(icon(&glyphs::PLUS, 24.0).color(inactive_ink)),
                 )
                 .child(
                     tab(
@@ -733,62 +2989,425 @@ fn toast(message: &str, t: &Theme, width: f32, top: f32) -> El {
         )
 }
 
-/// What shows before there is a feed: signing in, connecting, or why it can't open.
-fn status(s: &State, t: &Theme, top: f32) -> El {
+/// Full-bleed native onboarding & pre-feed status screen (sign-in, connecting, code fallback, offline).
+fn status(s: &State, t: &Theme, height: f32, top: f32, bottom: f32, keyboard: f32) -> El {
+    // On the web, index.html's animated Pronto splash covers Link::Connecting until the feed or
+    // sign-in screen is ready, so keep the canvas blank underneath to avoid a duplicate static logo.
+    if cfg!(target_arch = "wasm32") && matches!(s.link, Link::Connecting) {
+        return col()
+            .w_full()
+            .h_full()
+            .fill(if t.dark { Color::BLACK } else { Color::WHITE });
+    }
+
     type Action = Option<(&'static str, fn(&mut State, &mut rune::Tx))>;
+    let is_signed_out = matches!(s.link, Link::SignedOut { .. });
+    let is_signing_in = matches!(s.link, Link::SigningIn);
+    let remote_sign_in = match &s.link {
+        Link::RemoteSignIn {
+            url,
+            copied,
+            busy,
+            error,
+        } => Some((url.clone(), *copied, *busy, error.clone())),
+        _ => None,
+    };
+    let is_remote = remote_sign_in.is_some();
+    let problem_banner = match &s.link {
+        Link::SignedOut { problem } => problem.clone(),
+        Link::RemoteSignIn { error, .. } => error.clone(),
+        _ => None,
+    };
+
     let (heading, body, action): (&str, String, Action) = match &s.link {
-        Link::Sample | Link::Connecting | Link::Live => ("Opening your workspace…", String::new(), None),
-        Link::SignedOut { problem } => (
-            "Sign in to Zo Feed",
-            problem
-                .clone()
-                .unwrap_or_else(|| "Zo Feed opens your Zo workspace as you. Sign in with Zo, then approve Zo Feed.".into()),
-            Some(("Sign in with Zo", link::sign_in)),
+        Link::Sample | Link::Connecting | Link::Live => (
+            "Pronto",
+            "Opening your workspace…".into(),
+            None,
+        ),
+        Link::SignedOut { .. } => (
+            "Pronto",
+            "A private social feed for your people and your agents".into(),
+            Some(("Continue with Zo", link::sign_in)),
         ),
         Link::SigningIn => (
-            "Finish signing in in your browser",
-            "Approve Zo Feed on Zo's page, then come back here.".into(),
-            Some(("Cancel", |s: &mut State, _: &mut rune::Tx| s.link = Link::SignedOut { problem: None })),
+            "Pronto",
+            if cfg!(target_os = "ios") {
+                "Approve Pronto in Safari — you’ll return here automatically.".into()
+            } else {
+                "Approve Pronto in the browser tab that just opened.".into()
+            },
+            Some((
+                "Cancel",
+                |s: &mut State, _: &mut rune::Tx| s.link = Link::SignedOut { problem: None },
+            )),
+        ),
+        Link::RemoteSignIn { .. } => (
+            "Sign in with code",
+            if cfg!(target_os = "ios") {
+                "Approve Pronto in Safari or on another device, then paste the code below.".into()
+            } else {
+                "Open this link on another device, approve Zo, then paste the code below.".into()
+            },
+            None,
         ),
         Link::NotSetUp => (
-            "Zo Feed isn't set up yet",
-            "None of the workspaces you approved has Zo Feed. An owner sets it up from the web app, then it opens here.".into(),
+            "Pronto isn’t set up yet",
+            "None of the workspaces you approved has Pronto enabled. Set it up once from the web app, then it opens right here.".into(),
             Some(("Sign out", |s: &mut State, _: &mut rune::Tx| link::sign_out(s))),
         ),
         Link::Offline(why) => (
-            "Zo Feed can't be reached",
+            "Couldn’t reach Pronto",
             why.clone(),
             Some(("Try again", |s: &mut State, _: &mut rune::Tx| link::start(s))),
         ),
     };
-    let mut card = col()
+
+    let kb_open = keyboard > 0.0;
+    let is_brand_hero = is_signed_out || is_signing_in || matches!(s.link, Link::Connecting | Link::Sample | Link::Live);
+
+    let title_style = rune::TextStyle {
+        size: if is_brand_hero { 33.0 } else if kb_open { 22.0 } else { 26.0 },
+        line_height: if is_brand_hero { 38.0 } else if kb_open { 28.0 } else { 32.0 },
+        weight: 700.0,
+        tracking: if is_brand_hero { -0.75 } else { -0.45 },
+        ..t.ty.title
+    };
+    let subtitle_style = rune::TextStyle {
+        size: 15.0,
+        line_height: 22.0,
+        weight: 400.0,
+        ..t.ty.body
+    };
+
+    let primary_hover = if t.dark {
+        Color::WHITE.alpha(0.88)
+    } else {
+        Color::BLACK.alpha(0.84)
+    };
+
+    // Horizontal brand lockup: Pronto mark to the left of "Pronto" (or screen heading).
+    let logo_size = if is_brand_hero {
+        if kb_open { 32.0 } else { 38.0 }
+    } else if kb_open {
+        24.0
+    } else {
+        28.0
+    };
+    let brand_row = row()
+        .gap(11.0)
+        .center_y()
+        .child(icon(&glyphs::LOGO, logo_size).color(t.text))
+        .child(
+            text(heading)
+                .font(title_style)
+                .color(t.text)
+                .role("heading"),
+        );
+
+    let mut hero = col()
         .key("status")
         .w_full()
         .max_w(380.0)
-        .px(24.0)
-        .gap(12.0)
         .items_center()
-        .child(icon(&glyphs::LOGO, 56.0).color(t.text).mb(8.0))
-        .child(text(heading).font(t.ty.title).color(t.text).role("heading"));
+        .gap(if kb_open { 10.0 } else { 14.0 })
+        .child(brand_row);
+
+    if is_signing_in {
+        hero = hero.child(
+            row()
+                .px(11.0)
+                .py(5.0)
+                .gap(7.0)
+                .center_y()
+                .radius(99.0)
+                .fill(Theme::mix(t.accent, 0.14, t.canvas))
+                .border(1.0, Theme::mix(t.accent, 0.28, t.canvas))
+                .child(el().size(7.0, 7.0).radius(3.5).fill(t.accent))
+                .child(
+                    text("Waiting for approval")
+                        .font(t.ty.tiny)
+                        .color(t.link),
+                ),
+        );
+    }
+
     if !body.is_empty() {
-        card = card.child(
+        hero = hero.child(
             text(body)
-                .font(t.ty.body)
+                .font(subtitle_style)
                 .color(t.muted)
                 .wrap()
+                .max_w(300.0)
                 .align(rune::Align::Center),
         );
     }
-    if let Some((label, act)) = action {
-        card = card.child(
+
+    if let Some(err) = problem_banner {
+        hero = hero.child(
             row()
-                .key("status/action")
-                .mt(12.0)
-                .h(44.0)
-                .px(20.0)
+                .w_full()
+                .mt(2.0)
+                .px(14.0)
+                .py(10.0)
+                .gap(9.0)
+                .center_y()
+                .radius(14.0)
+                .continuous_corners()
+                .fill(Theme::mix(t.danger, 0.12, t.canvas))
+                .border(1.0, Theme::mix(t.danger, 0.26, t.canvas))
+                .child(icon(&glyphs::ALERT, 16.0).color(t.danger))
+                .child(
+                    text(err)
+                        .font(t.ty.small)
+                        .color(t.danger)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink(),
+                ),
+        );
+    }
+
+    // Desktop QR code when signing in from another device.
+    if let Some((ref remote_url, copied, _, _)) = remote_sign_in
+        && !cfg!(target_os = "ios")
+        && !kb_open
+    {
+        let copy_url = remote_url.clone();
+        hero = hero.child(
+            col()
+                .w_full()
+                .mt(4.0)
+                .padding(14.0)
+                .gap(10.0)
+                .items_center()
+                .radius(18.0)
+                .continuous_corners()
+                .fill(t.raised)
+                .border(1.0, t.line)
+                .child(crate::qr::qr_card(remote_url, 148.0, t))
+                .child(
+                    row()
+                        .key("status/remote/copy-url")
+                        .w_full()
+                        .h(36.0)
+                        .px(14.0)
+                        .radius(10.0)
+                        .center()
+                        .fill(t.surface)
+                        .hover_fill(t.hover)
+                        .border(1.0, t.line)
+                        .role("button")
+                        .label("Copy sign-in link")
+                        .focusable(true)
+                        .on_press_tx(move |s: &mut State, tx| {
+                            tx.copy(copy_url.clone());
+                            if let Link::RemoteSignIn { copied, .. } = &mut s.link {
+                                *copied = true;
+                            }
+                            s.show_notice("Copied sign-in link");
+                        })
+                        .child(
+                            text(if copied {
+                                "Copied sign-in link!"
+                            } else {
+                                "Copy sign-in link"
+                            })
+                            .font(t.ty.small_strong)
+                            .color(t.text),
+                        ),
+                ),
+        );
+    }
+
+    // Bottom thumb-zone dock.
+    let mut dock = col()
+        .w_full()
+        .max_w(380.0)
+        .items_center()
+        .gap(12.0);
+
+    if let Some((remote_url, _, busy, _)) = remote_sign_in {
+        let open_url = remote_url.clone();
+        dock = dock
+            .child(
+                row()
+                    .key("status/remote/code-box")
+                    .w_full()
+                    .h(48.0)
+                    .px(16.0)
+                    .center_y()
+                    .radius(14.0)
+                    .continuous_corners()
+                    .fill(t.raised)
+                    .border(1.0, t.line)
+                    .child(
+                        rune::text_input(&s.remote_auth_code, t.ty.body)
+                            .key("status/remote/code")
+                            .single_line()
+                            .label("Approval code")
+                            .placeholder("Paste approval code", t.muted)
+                            .color(t.text)
+                            .w_full()
+                            .on_edit(|s: &mut State| &mut s.remote_auth_code)
+                            .on_submit(|s: &mut State, _| link::submit_remote_sign_in(s)),
+                    ),
+            )
+            .child(
+                row()
+                    .key("status/remote/submit")
+                    .w_full()
+                    .h(50.0)
+                    .px(20.0)
+                    .radius(25.0)
+                    .continuous_corners()
+                    .center()
+                    .fill(if busy { t.raised } else { t.text })
+                    .hover_fill(if busy { t.raised } else { primary_hover })
+                    .role("button")
+                    .label("Finish sign-in")
+                    .focusable(!busy)
+                    .on_press(|s: &mut State| link::submit_remote_sign_in(s))
+                    .child(
+                        text(if busy {
+                            "Signing in…"
+                        } else {
+                            "Finish sign-in"
+                        })
+                        .font(t.ty.body_strong)
+                        .color(if busy { t.muted } else { t.canvas }),
+                    ),
+            );
+
+        let mut links = row().gap(10.0).center_y();
+        if cfg!(target_os = "ios") {
+            links = links
+                .child(
+                    row()
+                        .key("status/remote/open-browser")
+                        .h(34.0)
+                        .px(10.0)
+                        .radius(10.0)
+                        .center()
+                        .hover_fill(t.raised)
+                        .role("button")
+                        .label("Open Safari")
+                        .focusable(!busy)
+                        .on_press_tx(move |_: &mut State, tx| {
+                            tx.open_url(&open_url).ok();
+                        })
+                        .child(text("Open Safari").font(t.ty.small_strong).color(t.muted)),
+                )
+                .child(text("·").font(t.ty.small).color(t.muted.alpha(0.5)));
+        }
+        links = links.child(
+            row()
+                .key("status/remote/back")
+                .h(34.0)
+                .px(10.0)
                 .radius(10.0)
                 .center()
+                .hover_fill(t.raised)
+                .role("button")
+                .label("Back")
+                .focusable(!busy)
+                .on_press(|s: &mut State| link::cancel_remote_sign_in(s))
+                .child(text("Back").font(t.ty.small_strong).color(t.muted)),
+        );
+        dock = dock.child(links);
+    } else if is_signing_in {
+        if cfg!(target_os = "ios") {
+            dock = dock.child(
+                row()
+                    .key("status/reopen-browser")
+                    .w_full()
+                    .h(50.0)
+                    .px(20.0)
+                    .radius(25.0)
+                    .continuous_corners()
+                    .center()
+                    .fill(t.text)
+                    .hover_fill(primary_hover)
+                    .role("button")
+                    .label("Open Safari again")
+                    .focusable(true)
+                    .on_press_tx(|s: &mut State, tx| link::reopen_sign_in_browser(s, tx))
+                    .child(
+                        text("Open Safari again")
+                            .font(t.ty.body_strong)
+                            .color(t.canvas),
+                    ),
+            );
+            dock = dock.child(
+                row()
+                    .gap(10.0)
+                    .center_y()
+                    .child(
+                        row()
+                            .key("status/action")
+                            .h(34.0)
+                            .px(10.0)
+                            .radius(10.0)
+                            .center()
+                            .hover_fill(t.raised)
+                            .role("button")
+                            .label("Cancel")
+                            .focusable(true)
+                            .on_press(|s: &mut State| s.link = Link::SignedOut { problem: None })
+                            .child(text("Cancel").font(t.ty.small_strong).color(t.muted)),
+                    )
+                    .child(text("·").font(t.ty.small).color(t.muted.alpha(0.5)))
+                    .child(
+                        row()
+                            .key("status/remote")
+                            .h(34.0)
+                            .px(10.0)
+                            .radius(10.0)
+                            .center()
+                            .hover_fill(t.raised)
+                            .role("button")
+                            .label("Use code instead")
+                            .focusable(true)
+                            .on_press(|s: &mut State| link::start_remote_sign_in(s))
+                            .child(
+                                text("Use code instead")
+                                    .font(t.ty.small_strong)
+                                    .color(t.muted),
+                            ),
+                    ),
+            );
+        } else if let Some((label, act)) = action {
+            dock = dock.child(
+                row()
+                    .key("status/action")
+                    .w_full()
+                    .h(46.0)
+                    .px(20.0)
+                    .radius(23.0)
+                    .continuous_corners()
+                    .center()
+                    .fill(t.raised)
+                    .hover_fill(t.hover)
+                    .border(1.0, t.line)
+                    .role("button")
+                    .label(label)
+                    .focusable(true)
+                    .on_press_tx(act)
+                    .child(text(label).font(t.ty.body_strong).color(t.text)),
+            );
+        }
+    } else if let Some((label, act)) = action {
+        dock = dock.child(
+            row()
+                .key("status/action")
+                .w_full()
+                .h(50.0)
+                .px(20.0)
+                .radius(25.0)
+                .continuous_corners()
+                .center()
                 .fill(t.text)
+                .hover_fill(primary_hover)
                 .role("button")
                 .label(label)
                 .focusable(true)
@@ -796,13 +3415,275 @@ fn status(s: &State, t: &Theme, top: f32) -> El {
                 .child(text(label).font(t.ty.body_strong).color(t.canvas)),
         );
     }
-    col()
+
+    if is_signed_out {
+        let demo_link = row()
+            .key("status/demo")
+            .h(34.0)
+            .px(10.0)
+            .radius(10.0)
+            .center()
+            .hover_fill(t.raised)
+            .role("button")
+            .label("Explore demo")
+            .focusable(true)
+            .on_press(|s: &mut State| {
+                let handle = s.handle.take();
+                let images = s.images.take();
+                let share_dir = s.share_dir.take();
+                *s = State::sample();
+                s.handle = handle;
+                s.images = images;
+                s.share_dir = share_dir;
+                crate::photos::want(s);
+            })
+            .child(text("Explore demo").font(t.ty.small_strong).color(t.muted));
+
+        let mut links = row().gap(8.0).center_y().child(demo_link);
+        if !cfg!(target_arch = "wasm32") {
+            links = links
+                .child(text("·").font(t.ty.small).color(t.muted.alpha(0.5)))
+                .child(
+                    row()
+                        .key("status/remote")
+                        .h(34.0)
+                        .px(10.0)
+                        .radius(10.0)
+                        .center()
+                        .hover_fill(t.raised)
+                        .role("button")
+                        .label("Sign in with code")
+                        .focusable(true)
+                        .on_press(|s: &mut State| link::start_remote_sign_in(s))
+                        .child(
+                            text("Sign in with code")
+                                .font(t.ty.small_strong)
+                                .color(t.muted),
+                        ),
+                );
+        }
+        dock = dock.child(links);
+    }
+
+    if (is_signed_out || is_signing_in || is_remote) && !kb_open {
+        let host = s
+            .net
+            .as_ref()
+            .map(|n| {
+                n.server
+                    .origin
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+            })
+            .filter(|h| !h.is_empty())
+            .unwrap_or("pronto.ooo");
+        dock = dock.child(
+            text(format!("Connects to {host}"))
+                .font(t.ty.tiny)
+                .color(t.muted.alpha(0.7)),
+        );
+    }
+
+    // Subtle top-right appearance switcher so users can toggle Dark / Light / Auto on sign-in.
+    let mode_label = match s.appearance {
+        Appearance::System => "Auto",
+        Appearance::Light => "Light",
+        Appearance::Dark => "Dark",
+    };
+    let theme_glyph = if t.dark { &glyphs::MOON } else { &glyphs::SUN };
+    let top_bar = row()
         .w_full()
-        .h_full()
-        .pt(top)
-        .center()
-        .fill(t.canvas)
-        .child(card)
+        .px(20.0)
+        .pt(top.max(14.0))
+        .pb(8.0)
+        .center_y()
+        .child(el().grow(1.0))
+        .child(
+            row()
+                .key("status/theme")
+                .h(32.0)
+                .px(11.0)
+                .gap(6.0)
+                .center_y()
+                .radius(16.0)
+                .continuous_corners()
+                .fill(t.raised)
+                .border(1.0, t.line)
+                .hover_fill(t.hover)
+                .role("button")
+                .label(format!("Appearance: {mode_label}"))
+                .focusable(true)
+                .on_press(|s: &mut State| {
+                    s.appearance = match s.appearance {
+                        Appearance::System => Appearance::Light,
+                        Appearance::Light => Appearance::Dark,
+                        Appearance::Dark => Appearance::System,
+                    };
+                })
+                .child(icon(theme_glyph, 14.0).color(t.muted))
+                .child(text(mode_label).font(t.ty.tiny).color(t.muted)),
+        );
+
+    let top_bar_h = top.max(14.0) + 40.0;
+    let pad_bottom = if kb_open {
+        keyboard + 10.0
+    } else {
+        bottom.max(18.0)
+    };
+    let avail_h = (height - top_bar_h - pad_bottom).max(120.0);
+
+    // Full-bleed layout: hero floats cleanly in the upper-middle, action dock sits in the thumb zone.
+    let mut inner = col()
+        .w_full()
+        .min_h(avail_h)
+        .px(24.0)
+        .pt(if kb_open { 10.0 } else { 16.0 })
+        .pb(if kb_open { 12.0 } else { 14.0 })
+        .items_center()
+        .gap(if kb_open { 16.0 } else { 24.0 });
+
+    if kb_open {
+        inner = inner.child(hero).child(dock);
+    } else {
+        inner = inner
+            .child(el().grow(1.0).min_h(16.0))
+            .child(hero)
+            .child(el().grow(1.25).min_h(24.0))
+            .child(dock);
+    }
+
+    col().w_full().h_full().fill(t.canvas).child(top_bar).child(
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .pb(pad_bottom)
+            .child(
+                col()
+                    .key("status/scroll")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .child(inner),
+            ),
+    )
+}
+
+/// Global keyboard shortcuts (window-wide capture, plus mirrored in macOS native menus).
+pub fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape {
+        if s.modal.is_some() {
+            let busy = s.composer.as_ref().is_some_and(|c| c.busy);
+            if !busy {
+                s.close_modal();
+            }
+            return true;
+        }
+        if s.any_popover_open() {
+            s.close_popovers();
+            return true;
+        }
+        if s.sidebar_open {
+            s.sidebar_open = false;
+            return true;
+        }
+        return false;
+    }
+
+    if ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift {
+        if s.composer.is_some() {
+            s.submit_composer();
+            return true;
+        }
+        if s.modal.is_none() && s.reply.as_ref().is_some_and(|r| r.open) {
+            s.submit_inline_reply();
+            return true;
+        }
+    }
+
+    if s.feed.is_none() || ev.mods.shift || ev.mods.alt || s.modal.is_some() {
+        return false;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    if ev.is_command('n') {
+        open_new_post(s, tx);
+        return true;
+    }
+    if ev.is_command('k') {
+        open_search(s, tx);
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if ev.is_command('r') && s.net.is_some() {
+        refresh_feed(s, tx);
+        return true;
+    }
+    if ev.is_command(',') {
+        toggle_settings(s, tx);
+        return true;
+    }
+    if ev.is_command('1') {
+        s.select_topic(None);
+        s.go(Route::Feed);
+        return true;
+    }
+    if ev.is_command('2') {
+        s.go(Route::Spaces);
+        return true;
+    }
+    if ev.is_command('3') {
+        s.go(Route::Activity);
+        return true;
+    }
+    if ev.is_command('4') {
+        s.go(Route::Contacts);
+        return true;
+    }
+    if ev.is_command('5') {
+        if let Some(me_id) = s.feed.as_ref().map(|f| f.me.id.clone()) {
+            s.go(Route::Profile(me_id));
+        }
+        return true;
+    }
+    false
+}
+
+pub fn open_new_post(s: &mut State, tx: &mut Tx) {
+    if s.feed.is_none() || s.modal.is_some() {
+        return;
+    }
+    s.open_new_composer(None);
+    tx.focus_when_shown("composer/input", false);
+}
+
+pub fn open_search(s: &mut State, tx: &mut Tx) {
+    if s.feed.is_none() || s.modal.is_some() {
+        return;
+    }
+    s.go(Route::Search);
+    tx.focus_when_shown("search/input", false);
+}
+
+pub fn refresh_feed(s: &mut State, _tx: &mut Tx) {
+    if s.net.is_some() {
+        link::reset_digest(s);
+        link::read_feed(s);
+        s.show_notice("Refreshing…");
+    }
+}
+
+pub fn toggle_settings(s: &mut State, _tx: &mut Tx) {
+    if s.feed.is_none() || s.modal.is_some() {
+        return;
+    }
+    let next = !s.settings_open;
+    s.close_popovers();
+    s.settings_open = next;
+    if next {
+        s.sidebar_open = true;
+    }
 }
 
 pub fn icon_button(key: &str, glyph: &'static Icon, label: &str, t: &Theme) -> El {
@@ -830,7 +3711,6 @@ fn solid(glyph: &'static Icon) -> &'static Icon {
         "zf-home" => &glyphs::HOME_FILLED,
         "zf-bell" => &glyphs::BELL_FILLED,
         "zf-profile" => &glyphs::PROFILE_FILLED,
-        "zf-square" => &glyphs::SQUARE_FILLED,
         _ => glyph,
     }
 }

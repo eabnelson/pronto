@@ -587,7 +587,7 @@ export function MentionText({
     if (word.startsWith("#")) {
       parts.push(
         <span key={`hashtag-${start}`} className={s.postTag}>
-          #{hashtags.get(word.slice(1).toLowerCase())}
+          {hashtags.get(word.slice(1).toLowerCase())}
         </span>,
       );
       last = start + word.length;

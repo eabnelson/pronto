@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Builds and bundles Pronto.app for macOS with the compiled AppIcon.icon (AppIcon.icns + Assets.car).
+#   scripts/mac-app                  # debug bundle in target/mac/Pronto.app
+#   scripts/mac-app --release        # release bundle
+#   scripts/mac-app --open           # build and open Pronto.app
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROFILE="debug"
+OPEN_APP=0
+OUT_DIR=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --release) PROFILE="release" ;;
+    --debug) PROFILE="debug" ;;
+    --open) OPEN_APP=1 ;;
+    --out) shift; OUT_DIR="$1" ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+CARGO_ARGS=(--manifest-path "$ROOT/Cargo.toml" -p zo-feed-mac --bin zo-feed)
+[ "$PROFILE" = "release" ] && CARGO_ARGS+=(--release)
+
+echo "Building zo-feed-mac ($PROFILE)..."
+cargo build "${CARGO_ARGS[@]}"
+
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+BIN="$TARGET_DIR/$PROFILE/zo-feed"
+[ -n "$OUT_DIR" ] || OUT_DIR="$TARGET_DIR/mac"
+APP="$OUT_DIR/Pronto.app"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
+cp "$BIN" "$APP/Contents/MacOS/zo-feed"
+chmod +x "$APP/Contents/MacOS/zo-feed"
+
+# Bundle the standalone channel relay helper (iMessage + WhatsApp) inside Zo Feed.app so
+# macOS attributes Full Disk Access, Contacts, and Messages Automation directly to Zo Feed.app.
+HELPER_CACHE="$TARGET_DIR/mac-helper/pronto-channel"
+if [ -d "$ROOT/packages/channels/src" ] && command -v bun >/dev/null 2>&1; then
+  REBUILD_HELPER=0
+  if [ ! -x "$HELPER_CACHE" ]; then
+    REBUILD_HELPER=1
+  elif find "$ROOT/packages/channels/src" "$ROOT/packages/channels/package.json" -newer "$HELPER_CACHE" 2>/dev/null | grep -q .; then
+    REBUILD_HELPER=1
+  fi
+  if [ "$REBUILD_HELPER" -eq 1 ]; then
+    echo "Building bundled pronto-channel helper..."
+    mkdir -p "$(dirname "$HELPER_CACHE")"
+    (cd "$ROOT/packages/channels" && bun build --compile --minify ./src/cli.ts --outfile "$HELPER_CACHE") >/dev/null
+  fi
+  cp "$HELPER_CACHE" "$APP/Contents/Helpers/pronto-channel"
+  chmod +x "$APP/Contents/Helpers/pronto-channel"
+fi
+
+if [ -d "$ROOT/apps/mac/AppIcon.icon" ] && command -v xcrun >/dev/null 2>&1; then
+  PARTIAL="$(mktemp "${TMPDIR:-/tmp}/zofeed-mac-actool.XXXXXX.plist")"
+  trap 'rm -f "$PARTIAL"' EXIT
+  xcrun actool "$ROOT/apps/mac/AppIcon.icon" \
+    --compile "$APP/Contents/Resources" \
+    --platform macosx \
+    --minimum-deployment-target 14.0 \
+    --app-icon AppIcon \
+    --output-partial-info-plist "$PARTIAL" >/dev/null
+elif [ -f "$ROOT/apps/mac/AppIcon.icns" ]; then
+  cp "$ROOT/apps/mac/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+fi
+
+VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$ROOT/Cargo.toml")"
+[ -n "$VERSION" ] || VERSION="0.1.0"
+
+cat >"$APP/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Pronto</string>
+  <key>CFBundleExecutable</key>
+  <string>zo-feed</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundleIconName</key>
+  <string>AppIcon</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.zofeed.mac</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Pronto</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${VERSION}</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>CFBundleURLName</key>
+      <string>dev.zofeed.mac</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>zofeed</string>
+      </array>
+    </dict>
+  </array>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Pronto sends agent replies back through Messages when you turn on iMessage.</string>
+  <key>NSContactsUsageDescription</key>
+  <string>Pronto reads macOS Contacts to show names for people in your iMessage chats.</string>
+</dict>
+</plist>
+EOF
+
+SIGN_IDENTITY="${ZO_FEED_CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_IDENTITY" ] && command -v security >/dev/null 2>&1; then
+  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/{print $2; exit}')"
+fi
+if [ -z "$SIGN_IDENTITY" ]; then
+  SIGN_IDENTITY="-"
+fi
+if [ -x "$APP/Contents/Helpers/pronto-channel" ]; then
+  codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/Helpers/pronto-channel" >/dev/null
+fi
+codesign --force --deep --sign "$SIGN_IDENTITY" "$APP" >/dev/null
+echo "Built Mac app bundle: $APP (signed: $SIGN_IDENTITY)"
+
+if [ "$OPEN_APP" -eq 1 ]; then
+  open "$APP"
+fi

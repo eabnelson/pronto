@@ -19,6 +19,7 @@ import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
 import { zoDirectory, zoGroups } from "./directory";
 import { answer } from "./envelope";
 import { zoFiles, type FileStore } from "./files";
+import { handleMcpRequest } from "./mcp";
 import { catchUp, copyFeed, filesToMove, moveFiles, stillToMove, untouchedSinceCopy } from "./move";
 import { zoTags } from "./tags";
 
@@ -54,8 +55,10 @@ const files: FileStore | null = CONFIG.uploadsFolderId ? zoFiles(zo, CONFIG.uplo
 let settled = false;
 /** Set once the server has started, so `/health` never waits on a start or a copy. */
 let live = false;
-function serverFor(ctx: Context): Promise<Server> {
+let publicOrigin: string | undefined;
+function serverFor(ctx: Context, origin?: string): Promise<Server> {
   currentZo = ctx.zo;
+  if (origin && !publicOrigin) publicOrigin = origin;
   if (!ready) {
     const starting = migrate(db)
       // An earlier install's rows come over before anyone is served, so nobody sees an empty feed.
@@ -68,6 +71,9 @@ function serverFor(ctx: Context): Promise<Server> {
             workspaceId: CONFIG.workspaceId,
             agentsGroupId: CONFIG.agentsGroupId,
             functionId: process.env.ZO_RESOURCE_ID,
+            get publicOrigin() {
+              return publicOrigin;
+            },
           },
           agents: zoAgents(zo),
           groups: zoGroups(zo, CONFIG.workspaceId),
@@ -188,17 +194,19 @@ const reply = (status: number, body: unknown) =>
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
 
-/** HTTP: the apps' way in. */
+/** HTTP: the apps' and external/local agents' way in. */
 export default async function handler(request: Request, ctx: Context): Promise<Response> {
   const started = Date.now();
-  const path = new URL(request.url).pathname.replace(/\/+$/, "");
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "");
+  const origin = url.origin;
   try {
     // Anyone can read this, so it names no workspace: a caller asks whether this is the server for one it already knows.
     if (request.method === "GET" && path.endsWith("/health"))
       return reply(200, {
         service: "zo-feed",
         version: CONFIG.version,
-        serves: new URL(request.url).searchParams.get("workspace") === CONFIG.workspaceId,
+        serves: url.searchParams.get("workspace") === CONFIG.workspaceId,
         // The sign-in clients this server takes tokens from. An app that is not among them asks an owner to add it.
         clients: CONFIG.clientIds,
         template: CONFIG.template ?? null,
@@ -208,11 +216,183 @@ export default async function handler(request: Request, ctx: Context): Promise<R
         moving: await stillMoving(),
       });
     const auth = request.headers.get("authorization") ?? "";
+    const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+
+    // Connected local & external agents: poll pending mentions, complete turns, or speak Streamable HTTP MCP.
+    if (path.endsWith("/agent/poll") && request.method === "POST") {
+      const server = await serverFor(ctx, origin);
+      const agent = bearer ? await server.authenticateExternalAgent(bearer) : null;
+      if (!agent) return reply(401, { ok: false, message: "Invalid or revoked agent token." });
+      const body = (await request.json().catch(() => ({}))) as {
+        machineName?: string;
+        model?: string;
+        cwd?: string;
+        claim?: boolean;
+      };
+      const polled = await server.pollExternalAgent(agent.id, body);
+      if (!polled) return reply(404, { ok: false, message: "Agent no longer exists." });
+      return reply(200, {
+        ok: true,
+        workspaceId: CONFIG.workspaceId,
+        workspaceName: CONFIG.workspaceName,
+        agent: {
+          id: polled.agent.id,
+          name: polled.agent.display_name,
+          runtime: polled.agent.runtime,
+          model: polled.agent.model,
+          machineName: polled.agent.machine_name,
+          cwd: polled.agent.cwd,
+          accessMode: polled.agent.access_mode,
+          paused: polled.agent.paused,
+        },
+        turns: polled.turns,
+      });
+    }
+    if (path.endsWith("/agent/turn") && request.method === "POST") {
+      const server = await serverFor(ctx, origin);
+      const agent = bearer ? await server.authenticateExternalAgent(bearer) : null;
+      if (!agent) return reply(401, { ok: false, message: "Invalid or revoked agent token." });
+      const body = (await request.json().catch(() => ({}))) as {
+        turnId?: string;
+        status?: "answered" | "failed";
+        text?: string;
+        reason?: string;
+        recap?: string;
+        attachments?: Array<{ name: string; mimeType: string; dataBase64?: string; url?: string }>;
+      };
+      const result = await server.completeExternalAgentTurn(agent.id, {
+        turnId: String(body.turnId ?? ""),
+        status: body.status === "failed" ? "failed" : "answered",
+        ...(typeof body.text === "string" ? { text: body.text } : {}),
+        ...(typeof body.reason === "string" ? { reason: body.reason } : {}),
+        ...(typeof body.recap === "string" ? { recap: body.recap } : {}),
+        ...(Array.isArray(body.attachments) ? { attachments: body.attachments } : {}),
+      });
+      return reply(200, result);
+    }
+
+    // Channel relays (iMessage, WhatsApp): heartbeat, poll outbound queue, ingest tagged messages, ack deliveries.
+    if (path.endsWith("/channels/poll") && request.method === "POST") {
+      const server = await serverFor(ctx, origin);
+      const channel = bearer ? await server.authenticateChannel(bearer) : null;
+      if (!channel) return reply(401, { ok: false, message: "Invalid or revoked channel token." });
+      const body = (await request.json().catch(() => ({}))) as {
+        hostName?: string | null;
+        whatsappQr?: string | null;
+        teamName?: string | null;
+        ownerHandles?: Array<{
+          handle: string;
+          displayName?: string | null;
+          firstName?: string | null;
+          lastName?: string | null;
+          phone?: string | null;
+          email?: string | null;
+          avatarUrl?: string | null;
+        }>;
+      };
+      const polled = await server.pollChannel(channel.id, body);
+      if (!polled) return reply(404, { ok: false, message: "Channel no longer exists." });
+      return reply(200, {
+        ok: true,
+        workspaceId: CONFIG.workspaceId,
+        workspaceName: CONFIG.workspaceName,
+        channel: {
+          id: polled.channel.id,
+          kind: polled.channel.kind,
+          name: polled.channel.name,
+          triggerTag: polled.channel.trigger_tag,
+          dmWithoutTag: polled.channel.dm_without_tag,
+          paused: polled.channel.paused,
+        },
+        outbox: polled.outbox,
+      });
+    }
+    if (path.endsWith("/channels/ingest") && request.method === "POST") {
+      const server = await serverFor(ctx, origin);
+      const channel = bearer ? await server.authenticateChannel(bearer) : null;
+      if (!channel) return reply(401, { ok: false, message: "Invalid or revoked channel token." });
+      const body = (await request.json().catch(() => null)) as Parameters<typeof server.ingestChannelMessage>[1] | null;
+      if (!body || typeof body.externalChatId !== "string" || !body.sender?.handle) {
+        return reply(400, { ok: false, message: "Missing externalChatId or sender.handle." });
+      }
+      const result = await server.ingestChannelMessage(channel.id, body);
+      return reply(200, result);
+    }
+    if (path.endsWith("/channels/ack") && request.method === "POST") {
+      const server = await serverFor(ctx, origin);
+      const channel = bearer ? await server.authenticateChannel(bearer) : null;
+      if (!channel) return reply(401, { ok: false, message: "Invalid or revoked channel token." });
+      const body = (await request.json().catch(() => ({}))) as {
+        results?: Array<{ id: string; status: "sent" | "failed"; error?: string }>;
+      };
+      const result = await server.ackChannelOutbox(channel.id, Array.isArray(body.results) ? body.results : []);
+      return reply(200, result);
+    }
+    if (path.endsWith("/channels/slack/events") && request.method === "POST") {
+      const channelId = url.searchParams.get("channel") ?? "";
+      if (!channelId) return reply(400, { ok: false, message: "Missing ?channel=<id> query parameter." });
+      const server = await serverFor(ctx, origin);
+      const rawBody = await request.text();
+      const handled = await server.handleSlackEvent(channelId, rawBody, {
+        timestamp: request.headers.get("x-slack-request-timestamp"),
+        signature: request.headers.get("x-slack-signature"),
+      });
+      return reply(handled.status, handled.body);
+    }
+    if (path.endsWith("/channels/notify") && request.method === "POST") {
+      const server = await serverFor(ctx, origin);
+      const caller = bearer.startsWith("zfagent_")
+        ? await server
+            .authenticateExternalAgent(bearer)
+            .then((agent) => (agent ? ({ kind: "agent" as const, id: agent.id, via: { kind: "agent", label: agent.runtime } }) : null))
+        : bearer
+          ? await personFrom(bearer).then((id) => (id ? ({ kind: "person" as const, id, via: { kind: "http", label: "Notify" } }) : null))
+          : null;
+      if (!caller) return reply(401, { ok: false, message: "Provide Authorization: Bearer <owner or agent token>." });
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const result = await server.handle(caller, "cloud.channel.notify", body);
+      return reply(200, result);
+    }
+    if (request.method === "GET" && path.includes("/sites/")) {
+      const slug = path.slice(path.lastIndexOf("/sites/") + 7).replace(/[^a-z0-9-]/giu, "");
+      if (!slug) return new Response("Not found", { status: 404 });
+      const server = await serverFor(ctx, origin);
+      const site = await server.readSpaceSite(slug);
+      if (!site) return new Response("Not found", { status: 404 });
+      return new Response(site.html, {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "public, max-age=60",
+          "content-security-policy": "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https:;",
+        },
+      });
+    }
+
+    if (path.endsWith("/mcp")) {
+      if (request.method === "GET" || request.method === "DELETE") return new Response(null, { status: 405 });
+      if (request.method !== "POST") return reply(405, { ok: false, message: "Method not allowed." });
+      const server = await serverFor(ctx, origin);
+      const actor = bearer.startsWith("zfagent_")
+        ? await server.authenticateExternalAgent(bearer).then((agent) => (agent ? ({ kind: "agent", agent } as const) : null))
+        : bearer
+          ? await personFrom(bearer).then((id) => (id ? ({ kind: "person", id } as const) : null))
+          : null;
+      if (!actor) return reply(401, { ok: false, message: "Provide Authorization: Bearer <agent or owner token>." });
+      const headerBound = request.headers.get("x-pronto-bound-space")?.trim() || null;
+      const serverBound = actor.kind === "agent" ? await server.activeGuestBoundSpace(actor.agent.id) : null;
+      const boundSpaceId = serverBound ?? headerBound;
+      const body = await request.json().catch(() => ({}));
+      const mcp = await handleMcpRequest(server, actor, body, { boundSpaceId });
+      if (mcp.status === 202) return new Response(null, { status: 202 });
+      return reply(mcp.status, mcp.body);
+    }
+
     // An owner's app moves an earlier install's files into the workspace's folder, a few at a time.
     if (request.method === "POST" && path.endsWith("/move")) {
-      const owner = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;
+      const owner = bearer ? await personFrom(bearer) : null;
       if (!owner) return reply(401, { ok: false, message: "Sign in with Zo again." });
-      await serverFor(ctx);
+      await serverFor(ctx, origin);
       const directory = zoDirectory(zo, CONFIG);
       if (!(await directory.groupMembers(CONFIG.ownersGroupId)).has(owner))
         return reply(403, { ok: false, message: "Only a workspace owner can do this." });
@@ -244,24 +424,35 @@ export default async function handler(request: Request, ctx: Context): Promise<R
     }
     // The apps watch this count, as someone signed in, and read again when it moves.
     if (request.method === "GET" && path.endsWith("/changes")) {
-      const reader = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;
+      const server = await serverFor(ctx, origin);
+      const reader = bearer
+        ? ((await personFrom(bearer)) ?? (await server.authenticateExternalAgent(bearer))?.id ?? null)
+        : null;
       if (!reader) return reply(401, { ok: false, message: "Sign in with Zo again." });
-      return reply(200, { mark: await (await serverFor(ctx)).changeMark() });
+      return reply(200, { mark: await server.changeMark() });
     }
     if (request.method !== "POST" || !path.endsWith("/actions"))
       return reply(404, { ok: false, message: "Not found." });
-    const person = auth.startsWith("Bearer ") ? await personFrom(auth.slice(7)) : null;
-    if (!person)
+    const server = await serverFor(ctx, origin);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    let caller: Caller | null = null;
+    if (bearer.startsWith("zfagent_")) {
+      const agent = await server.authenticateExternalAgent(bearer);
+      if (agent) caller = { kind: "agent", id: agent.id, via: { kind: "agent", label: agent.runtime } };
+    } else if (bearer) {
+      const person = await personFrom(bearer);
+      if (person) {
+        // The app asks Zo, as the person, which agents they can see. Without that answer they are shown none.
+        const seen = Array.isArray(body.agentIds) ? body.agentIds.filter((id) => typeof id === "string") : [];
+        caller = { kind: "person", id: person, via: { kind: "web", label: null }, agents: new Set(seen) };
+      }
+    }
+    if (!caller)
       return reply(401, {
         ok: false,
         error: { code: "signed_out", message: "Sign in with Zo again." },
         message: "Sign in with Zo again.",
       });
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    const server = await serverFor(ctx);
-    // The app asks Zo, as the person, which agents they can see. Without that answer they are shown none.
-    const seen = Array.isArray(body.agentIds) ? body.agentIds.filter((id) => typeof id === "string") : [];
-    const caller: Caller = { kind: "person", id: person, via: { kind: "web", label: null }, agents: new Set(seen) };
     const result = await answer(server, caller, body, CONFIG.workspaceId, reporter(ctx));
     if (result.ok) return reply(200, result);
     const { status, ...rest } = result;

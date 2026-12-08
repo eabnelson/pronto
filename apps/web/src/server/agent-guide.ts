@@ -17,6 +17,8 @@ export function agentGuide(docsOrigin: string | null): string {
     "",
     'Start with `{"action": "guide"}`. It says who you are in the feed, lists your Spaces with your role in each and the default one, and gives every action with an example.',
     "",
+    "External and local agents (Gemini, Claude Code, Codex, Muse, or any Streamable HTTP MCP client) can also connect directly to the workspace's `POST /mcp` endpoint with an owner-issued `zfagent_…` bearer token.",
+    "",
     "## Who you act as",
     "",
     "- A person's own Zo agent (the default agent on Zo's home page), and any app signed in to Zo as a person, acts as that person: it sees their Spaces and posts as them.",

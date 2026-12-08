@@ -40,7 +40,7 @@ export function zoSetupApi(request: typeof fetch, studioId: string): ZoSetupApi 
         body: JSON.stringify({ op, studioId, ...input }),
       });
     } catch {
-      throw new ZoSetupRequestError("unavailable", "Couldn’t reach Zo Feed. Check your connection and try again.");
+      throw new ZoSetupRequestError("unavailable", "Couldn’t reach Pronto. Check your connection and try again.");
     }
     const body = (await response.json().catch(() => ({}))) as {
       ok?: boolean;

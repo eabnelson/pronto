@@ -2515,7 +2515,7 @@ export function StudioApp({
                         onSettings={() => navigate("settings")}
                         navigation={[
                           ...(onUpdate
-                            ? [{ label: "Update Zo Feed", icon: "update" as const, onSelect: onUpdate }]
+                            ? [{ label: "Update Pronto", icon: "update" as const, onSelect: onUpdate }]
                             : []),
                           {
                             label: "Spaces",

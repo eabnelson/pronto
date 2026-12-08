@@ -296,6 +296,135 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       )`,
     ],
   },
+  {
+    name: "0014-local-agents",
+    statements: [
+      // Local (Mac/Linux CLI) and external MCP agents (Gemini, Claude Code, Codex, Muse, custom)
+      // connected to this workspace's feed. Holds only the SHA-256 hash of each agent's bearer token.
+      `create table external_agent (
+        id text primary key,
+        display_name text not null,
+        description text not null default '',
+        runtime text not null check (runtime in ('gemini', 'claude', 'codex', 'muse', 'custom')),
+        model text,
+        avatar text,
+        machine_name text,
+        cwd text,
+        access_mode text not null default 'full' check (access_mode in ('full', 'contained')),
+        paused boolean not null default false,
+        token_hash text not null unique,
+        created_by text not null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        last_seen_at timestamptz
+      )`,
+      // Space roles for external/local agents ('*' means every Space, matching workspace_role).
+      `create table external_agent_access (
+        agent_id text not null references external_agent(id) on delete cascade,
+        space_id text not null,
+        role text not null check (role in ('editor', 'viewer')),
+        updated_at timestamptz not null default now(),
+        primary key (agent_id, space_id)
+      )`,
+      // Pull-delivery columns on agent_turn for local/external agents.
+      `alter table agent_turn add column delivery text not null default 'zo' check (delivery in ('zo', 'pull'))`,
+      `alter table agent_turn add column prompt_text text`,
+      `alter table agent_turn add column claimed_at timestamptz`,
+      `alter table agent_turn add column claimed_by text`,
+      `create index agent_turn_pull on agent_turn (agent_id, created_at) where status = 'running' and delivery = 'pull'`,
+    ],
+  },
+  {
+    name: "0015-channels",
+    statements: [
+      // Messaging channels (iMessage, WhatsApp, Slack) bridged to this workspace's feed and agents.
+      `create table channel (
+        id text primary key,
+        kind text not null check (kind in ('imessage', 'whatsapp', 'slack')),
+        name text not null,
+        trigger_tag text not null default '@pronto',
+        agent_id text not null,
+        fallback_agent_id text,
+        dm_without_tag boolean not null default true,
+        paused boolean not null default false,
+        host_name text,
+        token_hash text not null unique,
+        config jsonb not null default '{}'::jsonb,
+        created_by text not null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        last_seen_at timestamptz
+      )`,
+      // Contacts imported from iMessage, WhatsApp, or Slack; optionally linked to a Zo workspace Person.
+      `create table channel_contact (
+        id text primary key,
+        channel_kind text not null check (channel_kind in ('imessage', 'whatsapp', 'slack')),
+        handle text not null,
+        display_name text not null,
+        first_name text,
+        last_name text,
+        phone text,
+        email text,
+        avatar_url text,
+        linked_person_id text,
+        metadata jsonb not null default '{}'::jsonb,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        unique (channel_kind, handle)
+      )`,
+      // Maps each external DM or group chat to a dedicated Space in this workspace.
+      `create table channel_chat (
+        id text primary key,
+        channel_id text not null references channel(id) on delete cascade,
+        external_chat_id text not null,
+        title text not null,
+        is_group boolean not null default false,
+        space_id text not null references space(id) on delete cascade,
+        has_guests boolean not null default true,
+        participants jsonb not null default '[]'::jsonb,
+        notify_enabled boolean not null default true,
+        last_message_at timestamptz,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        unique (channel_id, external_chat_id)
+      )`,
+      // Outbound replies and proactive notifications (e.g. NFL Pick'em alerts) waiting for delivery.
+      `create table channel_outbox (
+        id text primary key,
+        channel_id text not null references channel(id) on delete cascade,
+        chat_id text not null references channel_chat(id) on delete cascade,
+        turn_id text,
+        reply_to_external_id text,
+        text text not null default '',
+        attachments jsonb not null default '[]'::jsonb,
+        status text not null default 'pending' check (status in ('pending', 'sent', 'failed')),
+        error text,
+        created_at timestamptz not null default now(),
+        sent_at timestamptz
+      )`,
+      `create index channel_outbox_pending on channel_outbox (channel_id, created_at) where status = 'pending'`,
+      // Mini static websites published by agents inside a Space (including contained guest Spaces).
+      `create table space_site (
+        slug text primary key,
+        space_id text not null references space(id) on delete cascade,
+        title text not null,
+        html text not null,
+        created_by text not null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      )`,
+      // Channel context, guest containment, fallback agent, and inbound attachments on agent_turn.
+      `alter table agent_turn add column channel_id text`,
+      `alter table agent_turn add column channel_chat_id text`,
+      `alter table agent_turn add column guest_mode boolean not null default false`,
+      `alter table agent_turn add column bound_space_id text`,
+      `alter table agent_turn add column fallback_agent_id text`,
+      `alter table agent_turn add column used_fallback boolean not null default false`,
+      `alter table agent_turn add column reply_to_external_id text`,
+      `alter table agent_turn add column sender_contact_id text`,
+      `alter table agent_turn add column inbound_attachments jsonb not null default '[]'::jsonb`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

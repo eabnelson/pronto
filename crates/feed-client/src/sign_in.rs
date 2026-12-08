@@ -24,6 +24,102 @@ pub struct SignIn {
     pub url: String,
 }
 
+/// Cross-device or iOS URL-scheme sign-in (PKCE, no localhost port needed).
+#[derive(Clone)]
+pub struct RemoteSignIn {
+    state: String,
+    verifier: String,
+    /// What to open in Safari or on another laptop/phone.
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthCallback {
+    Code { state: String, code: String },
+    Error { state: String, error: String },
+}
+
+impl RemoteSignIn {
+    pub fn start(origin: &str) -> Result<RemoteSignIn, String> {
+        let (state, verifier) = (random()?, random()?);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let url = format!("{origin}/api/auth/native?mode=copy&state={state}&challenge={challenge}");
+        Ok(RemoteSignIn {
+            state,
+            verifier,
+            url,
+        })
+    }
+
+    pub fn start_ios(origin: &str) -> Result<RemoteSignIn, String> {
+        let (state, verifier) = (random()?, random()?);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let url = format!("{origin}/api/auth/native?mode=ios&state={state}&challenge={challenge}");
+        Ok(RemoteSignIn {
+            state,
+            verifier,
+            url,
+        })
+    }
+
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+
+    /// Trades a pasted or callback approval code and this session's PKCE verifier for the app's token.
+    pub fn redeem(&self, origin: &str, code: &str) -> Result<String, String> {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return Err("Paste the approval code from your browser.".into());
+        }
+        redeem_code(origin, trimmed, &self.verifier)
+    }
+}
+
+/// Parses `pronto://auth/callback?code=...&state=...` (or `error=...`) returned by iOS Safari.
+pub fn parse_auth_callback(raw_url: &str) -> Option<AuthCallback> {
+    let trimmed = raw_url.trim();
+    let rest = trimmed
+        .strip_prefix("pronto://auth/callback?")
+        .or_else(|| trimmed.strip_prefix("zofeed://auth/callback?"))?;
+    let params = parse_query(rest);
+    let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let state = get("state").unwrap_or_default();
+    if let Some(error) = get("error").filter(|s| !s.is_empty()) {
+        return Some(AuthCallback::Error { state, error });
+    }
+    let code = get("code").filter(|s| !s.is_empty())?;
+    Some(AuthCallback::Code { state, code })
+}
+
+fn redeem_code(origin: &str, code: &str, verifier: &str) -> Result<String, String> {
+    let body = serde_json::json!({ "code": code, "verifier": verifier }).to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::send(
+        &Server {
+            origin: origin.to_owned(),
+            token: None,
+        },
+        Request {
+            method: "POST",
+            path: "/api/auth/native/token".into(),
+            body: Some(body),
+        },
+        move |reply| {
+            tx.send(reply).ok();
+        },
+    );
+    let reply: Reply = rx.recv().map_err(|e| e.to_string())??;
+    let answer: serde_json::Value =
+        serde_json::from_str(&reply.body).map_err(|_| format!("HTTP {}", reply.status))?;
+    answer["token"].as_str().map(str::to_owned).ok_or_else(|| {
+        answer["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| "That approval code didn’t work or expired. Try again.".into())
+    })
+}
+
 /// How long the browser has to come back before the app stops waiting.
 pub const WAIT: Duration = Duration::from_secs(10 * 60);
 
@@ -52,29 +148,7 @@ impl SignIn {
     /// Blocks until the browser comes back (or [`WAIT`] passes), then returns the app's token.
     pub fn finish(self, origin: &str) -> Result<String, String> {
         let code = self.wait()?;
-        let body = serde_json::json!({ "code": code, "verifier": self.verifier }).to_string();
-        let (tx, rx) = std::sync::mpsc::channel();
-        crate::send(
-            &Server {
-                origin: origin.to_owned(),
-                token: None,
-            },
-            Request {
-                method: "POST",
-                path: "/api/auth/native/token".into(),
-                body: Some(body),
-            },
-            move |reply| {
-                tx.send(reply).ok();
-            },
-        );
-        let reply: Reply = rx.recv().map_err(|e| e.to_string())??;
-        let answer: serde_json::Value =
-            serde_json::from_str(&reply.body).map_err(|_| format!("HTTP {}", reply.status))?;
-        answer["token"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "Zo Feed didn't finish the sign-in. Try again.".into())
+        redeem_code(origin, &code, &self.verifier)
     }
 
     fn wait(&self) -> Result<String, String> {
@@ -118,7 +192,7 @@ impl SignIn {
                 );
                 return Err(match problem {
                     "cancelled" => "The sign-in was cancelled.".into(),
-                    "no_workspace" => "That sign-in has no workspace Zo Feed can use.".into(),
+                    "no_workspace" => "That sign-in has no workspace Pronto can use.".into(),
                     _ => "The sign-in didn't finish. Try again.".into(),
                 });
             }
@@ -129,7 +203,7 @@ impl SignIn {
             respond(
                 &mut stream,
                 200,
-                "You're signed in to Zo Feed. You can close this tab.",
+                "You're signed in to Pronto. You can close this tab.",
             );
             return Ok(code.to_owned());
         }
@@ -138,7 +212,7 @@ impl SignIn {
 
 fn respond(stream: &mut std::net::TcpStream, status: u16, message: &str) {
     let page = format!(
-        "<!doctype html><meta charset=utf-8><title>Zo Feed</title>\
+        "<!doctype html><meta charset=utf-8><title>Pronto</title>\
          <body style=\"font:17px system-ui;display:grid;place-items:center;height:90vh\"><p>{message}</p>"
     );
     let reason = if status == 200 { "OK" } else { "Error" };
@@ -200,6 +274,25 @@ mod tests {
         assert_eq!(q[0], ("code".into(), "abc.d-e_f".into()));
         assert_eq!(q[1], ("state".into(), "xyz=".into()));
         assert_eq!(decode("100%"), "100%");
+    }
+
+    #[test]
+    fn parses_ios_auth_callback_urls() {
+        assert_eq!(
+            parse_auth_callback("pronto://auth/callback?code=abc.123&state=st_1"),
+            Some(AuthCallback::Code {
+                state: "st_1".into(),
+                code: "abc.123".into(),
+            })
+        );
+        assert_eq!(
+            parse_auth_callback("pronto://auth/callback?error=cancelled&state=st_2"),
+            Some(AuthCallback::Error {
+                state: "st_2".into(),
+                error: "cancelled".into(),
+            })
+        );
+        assert_eq!(parse_auth_callback("pronto://post/123"), None);
     }
 
     #[test]

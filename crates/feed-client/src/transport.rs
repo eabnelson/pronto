@@ -116,25 +116,204 @@ async fn fetch(url: &str, request: &Request) -> Result<Reply, String> {
     })
 }
 
-/// A picture's bytes (an avatar), fetched with no sign-in: at most 4 MB, https only.
+/// Uploads a file's raw bytes to a reserved `/api/studio/uploads/…` path.
+/// Files larger than 3 MB are sent in 256 KB pieces (`x-upload-range`), matching the server route.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn put_bytes(
+    server: &Server,
+    path: &str,
+    bytes: Vec<u8>,
+    done: impl FnOnce(Result<Option<String>, String>) + Send + 'static,
+) {
+    let url = if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_owned()
+    } else {
+        format!("{}{}", server.origin, path)
+    };
+    let token = server.token.clone();
+    let work = move || done(blocking_put(&url, &bytes, token.as_deref()));
+    if let Err(e) = std::thread::Builder::new()
+        .name("zo-feed-upload".into())
+        .spawn(work)
+    {
+        eprintln!("zo-feed: couldn't start an upload: {e}");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn blocking_put(url: &str, bytes: &[u8], token: Option<&str>) -> Result<Option<String>, String> {
+    use std::time::Duration;
+    const SINGLE_MAX: usize = 3 * 1024 * 1024;
+    const CHUNK: usize = 256 * 1024;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(60)))
+        .http_status_as_error(false)
+        .user_agent(concat!("zo-feed/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into();
+    let auth = token.map(|t| format!("Bearer {t}"));
+    let mut renewed = None;
+    let send_one = |slice: &[u8], range: Option<String>| -> Result<Option<String>, String> {
+        let mut req = agent
+            .put(url)
+            .header("content-type", "application/octet-stream");
+        if let Some(a) = &auth {
+            req = req.header("authorization", a);
+        }
+        if let Some(r) = &range {
+            req = req.header("x-upload-range", r);
+        }
+        let mut resp = req.send(slice).map_err(|e| e.to_string())?;
+        let status = resp.status().as_u16();
+        let tok = resp
+            .headers()
+            .get(crate::TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        if !(200..300).contains(&status) {
+            let body = resp.body_mut().read_to_string().unwrap_or_default();
+            return Err(if body.is_empty() {
+                format!("Upload failed (HTTP {status}).")
+            } else {
+                format!("Upload failed (HTTP {status}): {body}")
+            });
+        }
+        Ok(tok)
+    };
+    if bytes.len() <= SINGLE_MAX {
+        renewed = send_one(bytes, None)?;
+    } else {
+        let total = bytes.len();
+        let mut offset = 0;
+        while offset < total {
+            let end = (offset + CHUNK).min(total);
+            let range = format!("{offset}-{}/{total}", end - 1);
+            if let Some(tok) = send_one(&bytes[offset..end], Some(range))? {
+                renewed = Some(tok);
+            }
+            offset = end;
+        }
+    }
+    Ok(renewed)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn put_bytes(
+    server: &Server,
+    path: &str,
+    bytes: Vec<u8>,
+    done: impl FnOnce(Result<Option<String>, String>) + 'static,
+) {
+    let url = if path.starts_with("http://") || path.starts_with("https://") {
+        path.to_owned()
+    } else {
+        format!("{}{}", server.origin, path)
+    };
+    wasm_bindgen_futures::spawn_local(async move { done(fetch_put(&url, &bytes).await) });
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_put(url: &str, bytes: &[u8]) -> Result<Option<String>, String> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+    const SINGLE_MAX: usize = 3 * 1024 * 1024;
+    const CHUNK: usize = 256 * 1024;
+    let show = |e: wasm_bindgen::JsValue| format!("{e:?}");
+    let window = web_sys::window().ok_or("no window")?;
+    let send_one = |slice: &[u8], range: Option<String>| {
+        let window = window.clone();
+        let url = url.to_owned();
+        let arr = js_sys::Uint8Array::from(slice);
+        async move {
+            let headers = web_sys::Headers::new().map_err(show)?;
+            headers
+                .set("content-type", "application/octet-stream")
+                .map_err(show)?;
+            if let Some(r) = &range {
+                headers.set("x-upload-range", r).map_err(show)?;
+            }
+            let init = web_sys::RequestInit::new();
+            init.set_method("PUT");
+            init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+            init.set_headers(&headers);
+            init.set_body(&arr.into());
+            let response: web_sys::Response =
+                JsFuture::from(window.fetch_with_str_and_init(&url, &init))
+                    .await
+                    .map_err(show)?
+                    .dyn_into()
+                    .map_err(|_| "not a response".to_string())?;
+            let status = response.status();
+            if !(200..300).contains(&status) {
+                return Err(format!("Upload failed (HTTP {status})."));
+            }
+            Ok(())
+        }
+    };
+    if bytes.len() <= SINGLE_MAX {
+        send_one(bytes, None).await?;
+    } else {
+        let total = bytes.len();
+        let mut offset = 0;
+        while offset < total {
+            let end = (offset + CHUNK).min(total);
+            let range = format!("{offset}-{}/{total}", end - 1);
+            send_one(&bytes[offset..end], Some(range)).await?;
+            offset = end;
+        }
+    }
+    Ok(None)
+}
+
+/// A picture's bytes (an avatar or attachment): at most 12 MB.
+/// Relative `/…` paths resolve against `server.origin` with the app's Bearer token;
+/// external `https://…` URLs never receive the app's token.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_bytes(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
-    let url = url.to_owned();
+    fetch_bytes_with_server(None, url, done);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_bytes_with_server(
+    server: Option<&Server>,
+    url: &str,
+    done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
+) {
+    let (resolved, auth) = if url.starts_with('/') {
+        let Some(server) = server else {
+            done(Err("no server for relative picture".to_string()));
+            return;
+        };
+        if server.origin.is_empty() {
+            done(Err("no server origin".to_string()));
+            return;
+        }
+        (
+            format!("{}{}", server.origin, url),
+            server.token.as_ref().map(|t| format!("Bearer {t}")),
+        )
+    } else if url.starts_with("https://") {
+        (url.to_owned(), None)
+    } else {
+        done(Err("not https".to_string()));
+        return;
+    };
     let work = move || {
         let result = (|| {
-            if !url.starts_with("https://") {
-                return Err("not https".to_string());
-            }
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_global(Some(std::time::Duration::from_secs(20)))
                 .max_redirects(3)
                 .build()
                 .into();
-            let mut response = agent.get(&url).call().map_err(|e| e.to_string())?;
+            let mut req = agent.get(&resolved);
+            if let Some(auth) = &auth {
+                req = req.header("authorization", auth);
+            }
+            let mut response = req.call().map_err(|e| e.to_string())?;
             response
                 .body_mut()
                 .with_config()
-                .limit(4 * 1024 * 1024)
+                .limit(12 * 1024 * 1024)
                 .read_to_vec()
                 .map_err(|e| e.to_string())
         })();

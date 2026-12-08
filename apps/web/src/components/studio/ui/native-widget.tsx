@@ -1,5 +1,5 @@
 "use client";
-import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useContext, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import { WIDGET_CONTROL_STYLE, WIDGET_RSVP_CHOICES } from "@zo-feed/live";
 import type { NativeMutation, NativeWidgetSnapshot } from "@zo-feed/contracts";
 import { nativeWidgetClosed, nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
@@ -38,6 +38,7 @@ function NativeOptions({
   total,
   checklist,
   several = false,
+  showResults = true,
   disabled,
   onSelect,
 }: {
@@ -46,56 +47,24 @@ function NativeOptions({
   checklist: boolean;
   /** Each person may pick several rows, so each is a checkbox. */
   several?: boolean;
+  showResults?: boolean;
   disabled: boolean;
   onSelect: (id: string) => void;
 }) {
   const actors = [...useContext(MentionActors).values()];
-  const list = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ width: 0, label: 0 });
-  const labels = rows.map((row) => row.label).join("\n");
-  useLayoutEffect(() => {
-    const element = list.current;
-    if (!element) return;
-    const measure = () => {
-      const width = element.clientWidth;
-      const label = Math.max(
-        0,
-        ...Array.from(element.querySelectorAll<HTMLElement>("[data-native-measure]")).map(
-          (node) => node.getBoundingClientRect().width,
-        ),
-      );
-      setSize((old) => (old.width === width && old.label === label ? old : { width, label }));
-    };
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(element);
-    return () => observer?.disconnect();
-  }, [labels]);
-  const base = Math.min(size.width, Math.max(120, size.label + 24 + 32));
+  const scrollableChecklist = checklist && rows.length > 5;
   return (
-    <div ref={list} className={s.nativeOptions}>
-      <div className={s.nativeMeasure} aria-hidden="true">
-        {rows.map((row) => (
-          <span key={row.id} data-native-measure>
-            {row.label}
-          </span>
-        ))}
-      </div>
+    <div className={`${s.nativeOptions} ${scrollableChecklist ? s.nativeChecklistScroll : ""}`}>
       {rows.map((row) => {
         const visible = row.people.slice(-4);
         const remaining = Math.max(0, row.count - visible.length);
-        const avatarWidth = (visible.length + (remaining > 0 ? 1 : 0)) * 18 + 6;
-        const width = Math.min(
-          size.width,
-          Math.max(
-            size.label + 24 + (avatarWidth > 6 ? avatarWidth + 8 : 0),
-            base + (size.width - base) * (checklist || !total ? 0 : row.count / total),
-          ),
-        );
+        const pct = !checklist && showResults && total > 0 ? Math.round((row.count / total) * 100) : null;
+        const barWidth = pct !== null && row.count > 0 ? Math.max(4, pct) : 0;
         return (
           <button
             key={row.id}
-            className={s.nativeChoice}
+            type="button"
+            className={`${s.nativeChoice} ${row.selected ? s.nativeSelected : ""}`}
             role={checklist || several ? "checkbox" : undefined}
             aria-label={row.label}
             aria-checked={checklist || several ? row.selected : undefined}
@@ -104,29 +73,26 @@ function NativeOptions({
             disabled={disabled}
             onClick={() => onSelect(row.id)}
           >
-            <span
-              className={`${s.nativePill} ${row.selected ? s.nativeSelected : ""}`}
-              style={{ width: size.width ? width : "80%" }}
-            >
-              <span className={s.nativeChoiceLabel}>{row.label}</span>
-              <span className={s.nativeAvatars} aria-hidden="true">
-                {remaining > 0 && <span className={s.nativeAvatar}>+{remaining}</span>}
-                {visible.map((person) => {
-                  const actor = actors.find((actor) => actor.kind === "person" && actor.ownerId === person.principalId);
-                  return (
-                    <span key={person.principalId} className={s.nativeAvatar} title={person.name}>
-                      <IdentityBadge
-                        value={actor ? actor.avatarUrl : person.avatarUrl}
-                        name={person.name}
-                        seed={actor?.id ?? person.principalId}
-                        size={20}
-                        round
-                      />
-                    </span>
-                  );
-                })}
-              </span>
+            {barWidth > 0 && <span className={s.nativeBar} style={{ width: `${barWidth}%` }} aria-hidden="true" />}
+            <span className={s.nativeChoiceLabel}>{row.label}</span>
+            <span className={s.nativeAvatars} aria-hidden="true">
+              {remaining > 0 && <span className={`${s.nativeAvatar} ${s.nativeAvatarOverflow}`}>+{remaining}</span>}
+              {visible.map((person) => {
+                const actor = actors.find((actor) => actor.kind === "person" && actor.ownerId === person.principalId);
+                return (
+                  <span key={person.principalId} className={s.nativeAvatar} title={person.name}>
+                    <IdentityBadge
+                      value={actor ? actor.avatarUrl : person.avatarUrl}
+                      name={person.name}
+                      seed={actor?.id ?? person.principalId}
+                      size={28}
+                      round
+                    />
+                  </span>
+                );
+              })}
             </span>
+            {pct !== null && <span className={s.nativePct}>{pct}%</span>}
           </button>
         );
       })}
@@ -161,7 +127,6 @@ export function NativeWidget({
     [note, setNote] = useState(""),
     [draft, setDraft] = useState<Record<string, string> | null>(null),
     [pick, setPick] = useState(""),
-    [showAll, setShowAll] = useState(false),
     [editingBusy, setBusy] = useState(false),
     [editError, setError] = useState("");
   const busy = editingBusy || response.saving;
@@ -310,6 +275,7 @@ export function NativeWidget({
             total={total}
             checklist={false}
             several={several}
+            showResults={current.counts !== null}
             disabled={participationDisabled || closed || !current.canParticipate}
             onSelect={(choiceId) =>
               several
@@ -461,7 +427,7 @@ export function NativeWidget({
                       value={person.avatarUrl ?? null}
                       name={person.name}
                       seed={person.principalId}
-                      size={22}
+                      size={28}
                       round
                     />
                     <div>
@@ -491,7 +457,7 @@ export function NativeWidget({
       {d.type === "checklist" && (
         <>
           <NativeOptions
-            rows={items.slice(0, all ? 100 : 6).map((item) => ({
+            rows={items.map((item) => ({
               ...item,
               selected: current.completed[item.id] ?? false,
               count: current.completed[item.id] ? 1 : 0,
@@ -502,11 +468,6 @@ export function NativeWidget({
             disabled={participationDisabled || !current.canParticipate}
             onSelect={(itemId) => void save({ operation: "check", itemId, completed: !current.completed[itemId] })}
           />
-          {!full && !preview && d.items.filter((i) => !i.archived).length > 6 && (
-            <button className={s.showMore} onClick={() => setShowAll((value) => !value)}>
-              {all ? "Show fewer items" : `Show all ${d.items.filter((i) => !i.archived).length} items`}
-            </button>
-          )}
           {!preview && current.canAdd && (
             <form
               className={s.nativeAdd}
@@ -542,7 +503,7 @@ export function NativeWidget({
                   value={decision.by.avatarUrl ?? null}
                   name={decision.by.name}
                   seed={decision.by.principalId}
-                  size={22}
+                  size={28}
                   round
                 />
                 <span>
@@ -634,7 +595,7 @@ export function NativeWidget({
                       value={person.avatarUrl}
                       name={person.name}
                       seed={person.principalId}
-                      size={22}
+                      size={28}
                       round
                     />
                     <span>{person.name}</span>
@@ -777,7 +738,7 @@ export function NativeWidget({
             {d.type === "approval" && menu}
           </header>
         )}
-        {controls(full || showAll || d.type !== "checklist")}
+        {controls(full || d.type !== "checklist")}
         {d.type === "approval" && <div className={s.nativeEnd} />}
         {d.type !== "event" && d.type !== "approval" && (
           <footer className={s.nativeFooter}>

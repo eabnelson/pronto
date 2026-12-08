@@ -7,7 +7,7 @@
 export const PRONTO_DOWNLOADS_ORIGIN = "https://downloads.pronto.ooo";
 
 /** The newest DMG, replaced by each release. Old releases keep their own key. */
-export const PRONTO_MAC_LATEST_DMG_KEY = "mac/Zo Feed.dmg";
+export const PRONTO_MAC_LATEST_DMG_KEY = "mac/Pronto.dmg";
 /** Sparkle's feed, signed with the release's EdDSA key. */
 export const PRONTO_MAC_APPCAST_KEY = "mac/appcast.xml";
 
@@ -22,9 +22,9 @@ export const PRONTO_MAC_DOWNLOAD_HOSTS = "(?:www\\.)?pronto\\.ooo";
 
 /** Each build's DMG, immutable once published. */
 export function prontoMacReleaseKey(build: number, version: string): string {
-  if (!Number.isSafeInteger(build) || build < 1) throw new Error("invalid Zo Feed for Mac build");
-  if (!/^\d+\.\d+\.\d+$/u.test(version)) throw new Error("invalid Zo Feed for Mac version");
-  return `mac/releases/${build}/Zo Feed-${version}.dmg`;
+  if (!Number.isSafeInteger(build) || build < 1) throw new Error("invalid Pronto for Mac build");
+  if (!/^\d+\.\d+\.\d+$/u.test(version)) throw new Error("invalid Pronto for Mac version");
+  return `mac/releases/${build}/Pronto-${version}.dmg`;
 }
 
 export interface ProntoMacAppcastItem {

@@ -10,6 +10,7 @@
 import {
   Add01Icon,
   CloudDownloadIcon,
+  Download01Icon,
   AddressBookIcon,
   UserAdd01Icon,
   BadgeIcon,
@@ -323,6 +324,7 @@ export const glyphs = {
   cancelled: CancelCircleIcon,
   question: MessageQuestionIcon,
   external: ArrowUpRight01Icon,
+  download: Download01Icon,
 } as const;
 export type Glyph = keyof typeof glyphs;
 

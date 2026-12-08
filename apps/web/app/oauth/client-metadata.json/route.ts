@@ -13,7 +13,7 @@ export function GET(): Response {
   return Response.json(
     {
       client_id: CLIENT_ID,
-      client_name: "Zo Feed",
+      client_name: "Pronto",
       client_uri: ORIGIN,
       redirect_uris: [`${ORIGIN}${CALLBACK_PATH}`],
       grant_types: ["authorization_code", "refresh_token"],

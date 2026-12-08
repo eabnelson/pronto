@@ -2,7 +2,7 @@
 //! or an icon on a chosen colour. People and agents are round; a Space is a rounded square.
 
 use feed_model::{Actor, ActorKind};
-use rune::{El, SurfaceFit, TextStyle, el, icon, row, text};
+use rune::{Color, El, SurfaceFit, TextStyle, el, icon, row, text};
 
 use crate::{State, Theme, glyphs};
 
@@ -23,7 +23,12 @@ pub fn badge(value: Option<&str>) -> Badge<'_> {
     let Some(value) = value.filter(|v| !v.is_empty()) else {
         return Badge::None;
     };
-    if value.starts_with("https://") || value.starts_with("data:image/") {
+    if value.starts_with("https://")
+        || value.starts_with("data:image/")
+        || value.starts_with("/api/studio/")
+        || value.starts_with("/artifacts/")
+        || value.starts_with("/agent-icons/")
+    {
         return Badge::Picture(value);
     }
     if let Some(rest) = value.strip_prefix("text:")
@@ -132,13 +137,15 @@ pub fn avatar(s: &State, actor: &Actor, size: f32, t: &Theme) -> El {
         size * 0.55
     } else if n > 2.0 {
         (size * 0.27).min(size * 1.25 / n).max(7.0)
+    } else if n > 1.0 {
+        size * 0.40
     } else {
-        size * 0.43
+        size * 0.46
     };
     frame.child(text(shown).color(ink).font(TextStyle {
         size: font_size,
         line_height: font_size * 1.2,
-        weight: 650.0,
+        weight: 700.0,
         ..t.ty.body
     }))
 }
@@ -155,6 +162,83 @@ pub fn verified(t: &Theme, size: f32) -> El {
                 .color(t.canvas)
                 .absolute(0.0, 0.0),
         )
+}
+
+/// Solid white iMessage speech bubble path centered on a 24×24 viewbox.
+static IMESSAGE_BUBBLE: rune::Icon = rune::Icon {
+    name: "zf-imessage-bubble",
+    view: 24.0,
+    body: r##"<path d="M12 4.154a8.809 7.337 0 0 1 8.809 7.338A8.809 7.337 0 0 1 12 18.828a8.809 7.337 0 0 1-2.492-.303A8.656 7.337 0 0 1 5.93 19.93a9.929 7.337 0 0 0 1.54-2.155 8.809 7.337 0 0 1-4.279-6.283A8.809 7.337 0 0 1 12 4.154Z" fill="currentColor" stroke="none"/>"##,
+};
+
+/// Official 4-color Slack octothorpe quadrants on a 24×24 viewbox.
+static SLACK_BLUE: rune::Icon = rune::Icon {
+    name: "zf-slack-blue",
+    view: 24.0,
+    body: r##"<rect x="3.2" y="7.5" width="7.2" height="3.5" rx="1.75" fill="currentColor"/><path d="M8.65 3.2A1.75 1.75 0 1 0 6.9 4.95a1.75 1.75 0 0 0 1.75 1.75h1.75V4.95A1.75 1.75 0 0 0 8.65 3.2Z" fill="currentColor"/>"##,
+};
+static SLACK_GREEN: rune::Icon = rune::Icon {
+    name: "zf-slack-green",
+    view: 24.0,
+    body: r##"<rect x="13.0" y="3.2" width="3.5" height="7.2" rx="1.75" fill="currentColor"/><path d="M19.05 6.9A1.75 1.75 0 0 0 17.3 8.65v1.75h1.75a1.75 1.75 0 1 0 0-3.5Z" fill="currentColor"/>"##,
+};
+static SLACK_YELLOW: rune::Icon = rune::Icon {
+    name: "zf-slack-yellow",
+    view: 24.0,
+    body: r##"<rect x="13.6" y="13.0" width="7.2" height="3.5" rx="1.75" fill="currentColor"/><path d="M15.35 17.3H13.6v1.75a1.75 1.75 0 1 0 1.75-1.75Z" fill="currentColor"/>"##,
+};
+static SLACK_RED: rune::Icon = rune::Icon {
+    name: "zf-slack-red",
+    view: 24.0,
+    body: r##"<rect x="7.5" y="13.6" width="3.5" height="7.2" rx="1.75" fill="currentColor"/><path d="M4.95 13.6a1.75 1.75 0 1 0 1.75 1.75V13.6H4.95Z" fill="currentColor"/>"##,
+};
+
+/// Crisp colored brand badge for iMessage, WhatsApp, and Slack.
+pub fn channel_badge(kind: &str, size: f32) -> El {
+    let radius = (size * 0.25).max(4.0);
+    match kind {
+        "imessage" => {
+            let green = rune::color::hex("#34C759").unwrap_or(Color::WHITE);
+            row()
+                .size(size, size)
+                .radius(radius)
+                .continuous_corners()
+                .center()
+                .fill(green)
+                .child(icon(&IMESSAGE_BUBBLE, size * 0.78).color(Color::WHITE))
+        }
+        "whatsapp" => {
+            let green = rune::color::hex("#25D366").unwrap_or(Color::WHITE);
+            row()
+                .size(size, size)
+                .radius(radius)
+                .continuous_corners()
+                .center()
+                .fill(green)
+                .child(icon(&glyphs::WHATSAPP, size * 0.72).color(Color::WHITE))
+        }
+        _ => {
+            let blue = rune::color::hex("#36C5F0").unwrap_or(Color::WHITE);
+            let green = rune::color::hex("#2EB67D").unwrap_or(Color::WHITE);
+            let yellow = rune::color::hex("#ECB22E").unwrap_or(Color::WHITE);
+            let red = rune::color::hex("#E01E5A").unwrap_or(Color::WHITE);
+            let inner = (size * 0.74).round().max(10.0);
+            let mark = row()
+                .size(inner, inner)
+                .child(icon(&SLACK_BLUE, inner).color(blue))
+                .child(icon(&SLACK_GREEN, inner).color(green).absolute(0.0, 0.0))
+                .child(icon(&SLACK_YELLOW, inner).color(yellow).absolute(0.0, 0.0))
+                .child(icon(&SLACK_RED, inner).color(red).absolute(0.0, 0.0));
+            row()
+                .size(size, size)
+                .radius(radius)
+                .continuous_corners()
+                .center()
+                .fill(Color::WHITE)
+                .border(0.75, Color::BLACK.alpha(0.10))
+                .child(mark)
+        }
+    }
 }
 
 #[cfg(test)]

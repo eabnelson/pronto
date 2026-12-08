@@ -1,7 +1,7 @@
 import "server-only";
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "./server-template.generated";
 import { seal, unseal, type Session } from "./session";
-import { advanceSetup, installMark, type SetupCursor, type SetupStep } from "./setup-core";
+import { advanceSetup, installMark, resetWorkspace, type SetupCursor, type SetupStep } from "./setup-core";
 import { health } from "./workspace";
 import { CLIENT_ID, zoInvoke } from "./zo";
 
@@ -65,6 +65,28 @@ export async function setupStep(session: Session, workspaceId: string, given: un
     return { state: "failed", message: progress.message, cursor: await keep(progress.cursor) };
   if (progress.state === "ready") return { state: "ready", host: progress.host };
   return progress;
+}
+
+export type ResetAnswer =
+  | { state: "reset"; cursor: string }
+  | { state: "not_owner" }
+  | { state: "failed"; message: string };
+
+/** Removes the workspace's existing Zo Feed data and returns a sealed fresh-setup cursor. */
+export async function resetSetup(session: Session, workspaceId: string): Promise<ResetAnswer> {
+  const result = await resetWorkspace(
+    {
+      zo: (action, input, query) => zoInvoke(session.accessToken, workspaceId, action, input, query),
+      health,
+    },
+    workspaceId,
+  );
+  if (result.state !== "reset") return result;
+  const cursor = await seal(
+    { who: session.person.id, workspace: workspaceId, cursor: { fresh: true } } satisfies Sealed,
+    Date.now() + KEEP_MS,
+  );
+  return { state: "reset", cursor };
 }
 
 /**
