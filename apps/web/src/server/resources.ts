@@ -1,4 +1,3 @@
-import "server-only";
 import { createHash } from "node:crypto";
 import type { CloudResolvedReference, ZoResource, ZoResourceType } from "@zo-feed/contracts";
 import type { ActionReply, ActionRequest } from "./workspace";

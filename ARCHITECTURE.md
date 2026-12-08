@@ -27,7 +27,7 @@ Pronto builds native macOS, iOS/iPadOS, and WebGPU browser apps from a single Ru
 
 | Path | Role |
 | --- | --- |
-| `apps/web` | Hosted Next.js app at `https://pronto.ooo`: OAuth 2.0 bridge, workspace installer/updater, link previews, media proxy, `/app` canvas host, and `/docs` |
+| `apps/web` | Lightweight Hono host at `https://pronto.ooo`: OAuth 2.0 bridge, workspace installer/updater, link previews, media proxy, root WebGPU canvas host, and `/docs` |
 | `apps/server` | Workspace-owned backend deployed as a Zo Function + Zo Database (`POST /mcp` Streamable HTTP MCP server, feeds, Spaces, widgets, channels) |
 | `packages/channels` | `pronto-channel` CLI & Mac helper bridging iMessage, WhatsApp, and Slack Socket Mode into Pronto Spaces |
 | `packages/local-agent` | `pronto-agent` connector daemon bridging local Claude Code, Codex, and Gemini harnesses over MCP |

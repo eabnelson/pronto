@@ -1,5 +1,5 @@
 # The native and canvas clients: one Rust workspace drawn with Rune, for macOS, iOS and the web.
-# The Next.js app (apps/web) and the workspace server (apps/server) stay TypeScript.
+# The Hono web host (apps/web) and the workspace server (apps/server) stay TypeScript.
 [workspace]
 resolver = "3"
 members = ["crates/feed-client", "crates/feed-model", "crates/feed-ui", "apps/mac", "apps/canvas", "apps/ios"]

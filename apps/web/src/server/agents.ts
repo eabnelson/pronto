@@ -1,4 +1,3 @@
-import "server-only";
 import { ZoError, zoInvoke } from "./zo";
 
 /**

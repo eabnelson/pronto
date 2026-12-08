@@ -1,0 +1,593 @@
+import { Hono } from "hono";
+import { renderAgentsHtml } from "./pages/agents";
+import { renderCanvasHtml } from "./pages/canvas";
+import { DOCS, rawDocResponse, renderDocHtml, type DocName } from "./pages/docs";
+import { renderLandingHtml } from "./pages/landing";
+import { renderSetupHtml } from "./pages/setup";
+import { CookieJar } from "./server/cookies";
+import { fileHeaders, findFile, MAX_UPLOAD_BYTES, storeUpload, storeUploadPiece } from "./server/files";
+import { knowledgeBytes, previewKnowledge } from "./server/knowledge";
+import { getLinkPreview } from "./server/link-preview";
+import { subscribe, watch } from "./server/live";
+import {
+  bearer,
+  copyCodeResponse,
+  copyFailureResponse,
+  iosCallbackResponse,
+  iosFailureResponse,
+  loopbackFailure,
+  loopbackRedirect,
+  NATIVE_TOKEN_HEADER,
+  nativeToken,
+  parseNativeRequest,
+  readNativeToken,
+  redeemNativeCode,
+} from "./server/native-sign-in";
+import {
+  clearSession,
+  freshSession,
+  readSession,
+  requestSession,
+  takePendingSignIn,
+  withTokens,
+  writeSession,
+  type Session,
+} from "./server/session";
+import { resetSetup, setupStep, updateReady } from "./server/setup";
+import { beginSignIn, elsewhere } from "./server/sign-in";
+import { act, LOCAL, LOCAL_SESSION, look } from "./server/workspace";
+import { CALLBACK_PATH, CLIENT_ID, ORIGIN, revoke, tokenRequest, ZO_AUTH, zoSession } from "./server/zo";
+import {
+  PRONTO_MAC_APPCAST_URL,
+  PRONTO_MAC_DOWNLOAD_PATH,
+  PRONTO_MAC_DOWNLOAD_URL,
+  PRONTO_MAC_FEED_PATH,
+} from "./shared/pronto-mac-release";
+
+const STREAM_MS = 10 * 60_000;
+const KEEPALIVE_MS = 25_000;
+
+const html = (body: string, status = 200, cacheControl = "private, no-store") =>
+  new Response(body, {
+    status,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": cacheControl },
+  });
+
+const json = (data: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...extraHeaders },
+  });
+
+export const app = new Hono();
+
+// ---------------------------------------------------------------------------
+// Root, Canvas, Landing, Setup, Demo & Download redirects
+// ---------------------------------------------------------------------------
+
+app.get("/", async (c) => {
+  const url = new URL(c.req.url);
+  if (url.searchParams.has("setup")) return html(renderSetupHtml());
+  if (LOCAL) return html(renderCanvasHtml());
+
+  const jar = new CookieJar(c.req.raw);
+  const signin = url.searchParams.get("signin");
+  if (signin) return html(renderLandingHtml(signin));
+
+  const session = await readSession(jar);
+  if (!session) {
+    if (jar.get("zf_session.0")) clearSession(jar);
+    return jar.apply(html(renderLandingHtml()));
+  }
+  if (!session.workspaces.some((workspace) => workspace.host !== null)) {
+    return html(renderSetupHtml());
+  }
+  return html(renderCanvasHtml());
+});
+
+app.get("/api/canvas", async (c) => {
+  if (LOCAL) return html(renderCanvasHtml());
+  const jar = new CookieJar(c.req.raw);
+  const session = await readSession(jar);
+  if (!session) {
+    clearSession(jar);
+    return jar.apply(Response.redirect(new URL("/", c.req.url), 307));
+  }
+  if (!session.workspaces.some((workspace) => workspace.host !== null)) {
+    return Response.redirect(new URL("/?setup=1", c.req.url), 307);
+  }
+  return html(renderCanvasHtml());
+});
+
+app.get("/demo", (c) => c.redirect("/app/index.html?sample=1", 307));
+
+app.get("/app", (c) => {
+  const url = new URL(c.req.url);
+  if (url.searchParams.has("sample")) return c.redirect(`/app/index.html${url.search}`, 307);
+  return c.redirect("/", 307);
+});
+
+app.get(PRONTO_MAC_DOWNLOAD_PATH, (c) => c.redirect(PRONTO_MAC_DOWNLOAD_URL, 307));
+app.get(PRONTO_MAC_FEED_PATH, (c) => c.redirect(PRONTO_MAC_APPCAST_URL, 307));
+
+// ---------------------------------------------------------------------------
+// Public Docs & Agents Pages
+// ---------------------------------------------------------------------------
+
+const DOC_ROUTES: Array<{ name: DocName; page: string; raw: string }> = [
+  { name: "index", page: "/docs", raw: "/docs.md" },
+  { name: "channels", page: "/docs/channels", raw: "/docs/channels.md" },
+  { name: "agents", page: "/docs/agents", raw: "/docs/agents.md" },
+  { name: "apps", page: "/docs/apps", raw: "/docs/apps.md" },
+];
+
+for (const route of DOC_ROUTES) {
+  app.get(route.page, async () => html(await renderDocHtml(route.name), 200, "public, max-age=300"));
+  app.get(route.raw, async () => rawDocResponse(route.name));
+}
+
+app.get("/agents", () => html(renderAgentsHtml()));
+
+// ---------------------------------------------------------------------------
+// OAuth Client Metadata & Auth Routes (Web, Mac, iOS)
+// ---------------------------------------------------------------------------
+
+app.get("/oauth/client-metadata.json", () => {
+  if (!ORIGIN) return new Response("Not found.", { status: 404 });
+  return json(
+    {
+      client_id: CLIENT_ID,
+      client_name: "Pronto",
+      client_uri: ORIGIN,
+      redirect_uris: [`${ORIGIN}${CALLBACK_PATH}`],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_methods_supported: ["none"],
+    },
+    200,
+    { "cache-control": "public, max-age=300" },
+  );
+});
+
+app.get("/api/auth/start", async (c) => {
+  const here = new URL(c.req.url);
+  if (LOCAL) return Response.redirect(new URL("/", here.origin), 307);
+  const jar = new CookieJar(c.req.raw);
+  return elsewhere(here) ?? beginSignIn(jar, here);
+});
+
+app.get("/api/auth/native", async (c) => {
+  const here = new URL(c.req.url);
+  const native = parseNativeRequest(here.searchParams);
+  if (!native) return new Response("This sign-in link is not complete. Start again from the app.", { status: 400 });
+  if (LOCAL) {
+    const day = 86_400_000;
+    const localSession: Session = {
+      refreshToken: "",
+      accessToken: "",
+      idToken: "",
+      tokensExpireAt: Date.now() + 30 * day,
+      expiresAt: Date.now() + 30 * day,
+      person: { ...LOCAL_SESSION.person, email: null },
+      workspaces: [],
+    };
+    if (native.mode === "copy") return copyCodeResponse(native, localSession);
+    if (native.mode === "ios") return iosCallbackResponse(native, localSession);
+    return Response.redirect(await loopbackRedirect(native, localSession), 307);
+  }
+  const jar = new CookieJar(c.req.raw);
+  return elsewhere(here) ?? beginSignIn(jar, here, native);
+});
+
+app.post("/api/auth/native/token", async (c) => {
+  const body = (await c.req.raw.json().catch(() => null)) as { code?: unknown; verifier?: unknown } | null;
+  const code = typeof body?.code === "string" ? body.code : "";
+  const verifier = typeof body?.verifier === "string" ? body.verifier : "";
+  const token = code && /^[A-Za-z0-9_-]{43,128}$/u.test(verifier) ? await redeemNativeCode(code, verifier) : null;
+  if (!token) return json({ ok: false, message: "Sign in again from the app." }, 400);
+  return json({ ok: true, token }, 200, { "cache-control": "no-store" });
+});
+
+app.get("/api/auth/callback", async (c) => {
+  const url = new URL(c.req.url);
+  const jar = new CookieJar(c.req.raw);
+  const pending = await takePendingSignIn(jar);
+  const native = pending?.native;
+  const returnPath = pending?.next && pending.next.startsWith("/") && !pending.next.startsWith("//") ? pending.next : "/";
+  const back = (problem?: string) => {
+    if (native?.mode === "copy") return jar.apply(copyFailureResponse(problem ?? "failed"));
+    if (native?.mode === "ios") return jar.apply(iosFailureResponse(native, problem ?? "failed"));
+    return jar.apply(
+      Response.redirect(
+        native && problem
+          ? loopbackFailure(native, problem)
+          : new URL(problem ? `${returnPath}?signin=${problem}` : returnPath, url.origin),
+        307,
+      ),
+    );
+  };
+  const params = url.searchParams;
+  if (!pending || params.get("state") !== pending.state) return back("expired");
+  if (params.get("iss") !== ZO_AUTH) return back("failed");
+  const code = params.get("code");
+  if (params.get("error") || !code) return back(params.get("error") === "access_denied" ? "cancelled" : "failed");
+  try {
+    const tokens = await tokenRequest({
+      grant_type: "authorization_code",
+      redirect_uri: pending.redirect,
+      code,
+      code_verifier: pending.verifier,
+    });
+    const zo = await zoSession(tokens.access_token);
+    const mine = zo.workspaces.filter(
+      (workspace) => workspace.subject?.type === "user" && workspace.subject.id === zo.approving_subject?.id,
+    );
+    if (zo.credential_kind !== "sign_in" || mine.length === 0) {
+      await revoke(tokens.refresh_token);
+      return back("no_workspace");
+    }
+    const workspaces = await Promise.all(
+      mine.map(async (workspace) => ({
+        id: workspace.workspace_id,
+        name: workspace.name,
+        ...(await look(tokens.access_token, workspace.workspace_id)),
+      })),
+    );
+    const empty: Session = {
+      refreshToken: "",
+      accessToken: "",
+      idToken: "",
+      tokensExpireAt: 0,
+      expiresAt: Date.parse(zo.expires_at) || Date.now() + 29 * 86_400_000,
+      person: { id: zo.approving_subject?.id ?? "", name: "", email: null },
+      workspaces,
+    };
+    const session = withTokens(empty, tokens);
+    if (native) {
+      if (native.mode === "copy") return jar.apply(await copyCodeResponse(native, session));
+      if (native.mode === "ios") return jar.apply(await iosCallbackResponse(native, session));
+      return jar.apply(Response.redirect(await loopbackRedirect(native, session), 307));
+    }
+    await writeSession(jar, session);
+    return back();
+  } catch {
+    return back("failed");
+  }
+});
+
+app.get("/api/auth/get-session", async (c) => {
+  const jar = new CookieJar(c.req.raw);
+  const person = LOCAL ? LOCAL_SESSION.person : (await readSession(jar))?.person;
+  return json(person ? { user: { id: person.id, name: person.name, emailVerified: true } } : null);
+});
+
+app.post("/api/auth/sign-out", async (c) => {
+  const token = bearer(c.req.raw);
+  if (token) {
+    const session = await readNativeToken(token);
+    if (session?.refreshToken) await revoke(session.refreshToken);
+    return json({ success: true });
+  }
+  const jar = new CookieJar(c.req.raw);
+  const session = await readSession(jar);
+  if (session) await revoke(session.refreshToken);
+  clearSession(jar);
+  return jar.apply(json({ success: true }));
+});
+
+// ---------------------------------------------------------------------------
+// Session, Setup & Live SSE
+// ---------------------------------------------------------------------------
+
+app.get("/api/session", async (c) => {
+  if (LOCAL) return json({ signedIn: true, ...LOCAL_SESSION }, 200, { "cache-control": "no-store" });
+  const jar = new CookieJar(c.req.raw);
+  const found = await requestSession(c.req.raw, jar);
+  let session = found.session;
+  let token = found.token;
+  if (!session) return jar.apply(json({ signedIn: false }, 200, { "cache-control": "no-store" }));
+  if (new URL(c.req.url).searchParams.has("refresh")) {
+    const access = session.accessToken;
+    const workspaces = await Promise.all(
+      session.workspaces.map(async (workspace) => ({ ...workspace, ...(await look(access, workspace.id)) })),
+    );
+    session = { ...session, workspaces };
+    if (bearer(c.req.raw)) token = await nativeToken(session);
+    else await writeSession(jar, session);
+  }
+  return jar.apply(
+    json(
+      {
+        signedIn: true,
+        person: { id: session.person.id, name: session.person.name },
+        workspaces: session.workspaces.map(({ id, name, host, installed, owner }) => ({
+          id,
+          name,
+          ready: host !== null,
+          installed: installed === true,
+          owner: owner === true,
+        })),
+      },
+      200,
+      { "cache-control": "no-store", ...(token ? { [NATIVE_TOKEN_HEADER]: token } : {}) },
+    ),
+  );
+});
+
+app.post("/api/setup", async (c) => {
+  if (c.req.header("x-studio-four-content") !== "1")
+    return json({ state: "failed", message: "Not allowed." }, 403);
+  if (LOCAL) return json({ state: "failed", message: "The sample workspace needs no setup." }, 404);
+  const body = (await c.req.raw.json().catch(() => null)) as {
+    workspaceId?: unknown;
+    cursor?: unknown;
+    reset?: unknown;
+  } | null;
+  const jar = new CookieJar(c.req.raw);
+  const found = await requestSession(c.req.raw, jar);
+  const session = found.session;
+  const headers: Record<string, string> = found.token ? { [NATIVE_TOKEN_HEADER]: found.token } : {};
+  if (!session) return jar.apply(json({ state: "failed", message: "Sign in again." }, 401));
+  const workspace = session.workspaces.find((candidate) => candidate.id === body?.workspaceId);
+  if (!workspace)
+    return jar.apply(json({ state: "failed", message: "That workspace is not part of this sign-in." }, 404, headers));
+  const hasCookie = !c.req.header("authorization");
+  if (body?.reset === true) {
+    const answer = await resetSetup(session, workspace.id);
+    if (answer.state === "reset" && hasCookie) {
+      await writeSession(jar, {
+        ...session,
+        workspaces: session.workspaces.map((candidate) =>
+          candidate.id === workspace.id ? { ...candidate, host: null, installed: false, owner: true } : candidate,
+        ),
+      });
+    }
+    return jar.apply(json(answer, 200, headers));
+  }
+  const answer = await setupStep(session, workspace.id, body?.cursor);
+  if (answer.state === "ready" && hasCookie) {
+    await writeSession(jar, {
+      ...session,
+      workspaces: session.workspaces.map((candidate) =>
+        candidate.id === workspace.id ? { ...candidate, host: answer.host, installed: true, owner: false } : candidate,
+      ),
+    });
+  }
+  return jar.apply(json(answer.state === "ready" ? { state: "ready" } : answer, 200, headers));
+});
+
+app.get("/api/setup", async (c) => {
+  if (LOCAL) return json({ update: false });
+  const jar = new CookieJar(c.req.raw);
+  const found = await requestSession(c.req.raw, jar);
+  const session = found.session;
+  const headers: Record<string, string> = found.token ? { [NATIVE_TOKEN_HEADER]: found.token } : {};
+  const id = new URL(c.req.url).searchParams.get("workspace");
+  const workspace = session?.workspaces.find((candidate) => candidate.id === id);
+  if (!session || !workspace?.host) return jar.apply(json({ update: false }, 200, headers));
+  return jar.apply(json({ update: await updateReady(session, workspace.id, workspace.host) }, 200, headers));
+});
+
+app.get("/api/live/events", async (c) => {
+  const jar = new CookieJar(c.req.raw);
+  const session = LOCAL ? null : await freshSession(jar);
+  if (!LOCAL && !session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
+  const workspaces = LOCAL
+    ? LOCAL_SESSION.workspaces.map((workspace) => workspace.id)
+    : session!.workspaces.filter((workspace) => workspace.host).map((workspace) => workspace.id);
+  const encoder = new TextEncoder();
+  let close = () => {};
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let open = true;
+      const send = (text: string) => {
+        if (!open) return;
+        try {
+          controller.enqueue(encoder.encode(text));
+        } catch {
+          close();
+        }
+      };
+      const stops = workspaces.map((id) => subscribe(id, (hint) => send(`data: ${JSON.stringify(hint)}\n\n`)));
+      if (session)
+        for (const workspace of session.workspaces)
+          if (workspace.host) stops.push(watch(workspace.id, workspace.host, session.idToken));
+      const keepalive = setInterval(() => send(": here\n\n"), KEEPALIVE_MS);
+      const life = session
+        ? Math.max(60_000, Math.min(STREAM_MS, session.tokensExpireAt - Date.now() - 30_000))
+        : STREAM_MS;
+      const end = setTimeout(() => close(), life);
+      close = () => {
+        if (!open) return;
+        open = false;
+        clearInterval(keepalive);
+        clearTimeout(end);
+        for (const stop of stops) stop();
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+      };
+      c.req.raw.signal.addEventListener("abort", close);
+      send("retry: 3000\n: connected\n\n");
+    },
+    cancel() {
+      close();
+    },
+  });
+  return jar.apply(
+    new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-store, no-transform",
+        "x-accel-buffering": "no",
+      },
+    }),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Studio Actions, Link Previews, Uploads, Artifacts & Knowledge Proxy
+// ---------------------------------------------------------------------------
+
+app.post("/api/studio/actions", async (c) => {
+  if (c.req.header("x-studio-four-content") !== "1") return json({ ok: false, message: "Not allowed." }, 403);
+  const body = (await c.req.raw.json().catch(() => null)) as {
+    studioId?: unknown;
+    actionId?: unknown;
+    input?: unknown;
+    knownDigest?: unknown;
+    as?: unknown;
+  } | null;
+  if (!body || typeof body.studioId !== "string" || typeof body.actionId !== "string")
+    return json({ ok: false, message: "That request was not understood." }, 400);
+  const jar = new CookieJar(c.req.raw);
+  const found = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
+  const reply = await act(found.session, body.studioId, body);
+  return jar.apply(
+    json(
+      reply.body,
+      reply.status,
+      "token" in found && found.token ? { [NATIVE_TOKEN_HEADER]: found.token } : undefined,
+    ),
+  );
+});
+
+app.post("/api/studio/link-preview", async (c) => {
+  if (!c.req.header("content-type")?.toLowerCase().startsWith("application/json"))
+    return json({ message: "Not allowed." }, 403);
+  const jar = new CookieJar(c.req.raw);
+  const auth = LOCAL ? { session: null, token: undefined } : await requestSession(c.req.raw, jar);
+  if (!LOCAL && !auth.session) return jar.apply(json({ message: "Sign in with Zo." }, 401));
+  const headers: Record<string, string> = auth.token ? { [NATIVE_TOKEN_HEADER]: auth.token } : {};
+  const body = (await c.req.raw.json().catch(() => null)) as { url?: unknown } | null;
+  if (typeof body?.url !== "string") return jar.apply(json({ message: "No link." }, 400, headers));
+  try {
+    return jar.apply(json(await getLinkPreview(body.url), 200, headers));
+  } catch {
+    return jar.apply(json({ unavailable: true }, 200, headers));
+  }
+});
+
+app.put("/api/studio/uploads/:id", async (c) => {
+  const id = c.req.param("id");
+  const workspaceId = new URL(c.req.url).searchParams.get("studio");
+  const refuse = (status: number, message: string) => json({ ok: false, message }, status);
+  if (!workspaceId) return refuse(400, "That request was not understood.");
+  const declared = Number(c.req.header("content-length") ?? 0);
+  if (declared > MAX_UPLOAD_BYTES) return refuse(413, "Choose files smaller than 50 MB.");
+  const jar = new CookieJar(c.req.raw);
+  const foundSession = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
+  const session = foundSession.session;
+  if (!LOCAL && !session) return jar.apply(refuse(401, "Sign in with Zo again."));
+  const tokenHeaders =
+    "token" in foundSession && foundSession.token ? { [NATIVE_TOKEN_HEADER]: foundSession.token } : {};
+  const range = c.req.header("x-upload-range");
+  const bytes = new Uint8Array(await c.req.raw.arrayBuffer());
+  if (bytes.length === 0) return jar.apply(refuse(400, "That file is empty."));
+  if (range !== undefined) {
+    const match = /^(\d{1,9})-(\d{1,9})\/(\d{1,9})$/.exec(range);
+    const [first, last, total] = match ? match.slice(1).map(Number) : [NaN, NaN, NaN];
+    const block = 256 * 1024;
+    if (
+      !match ||
+      total! > MAX_UPLOAD_BYTES ||
+      last! - first! + 1 !== bytes.length ||
+      last! >= total! ||
+      first! % block !== 0 ||
+      (last! + 1 !== total! && bytes.length % block !== 0)
+    )
+      return jar.apply(refuse(400, "That request was not understood."));
+    const stored = await storeUploadPiece(session, workspaceId, id, bytes, {
+      first: first!,
+      last: last!,
+      total: total!,
+    });
+    return jar.apply(
+      stored.ok ? new Response(null, { status: 204, headers: tokenHeaders }) : refuse(stored.status, stored.message),
+    );
+  }
+  if (bytes.length > MAX_UPLOAD_BYTES) return jar.apply(refuse(413, "Choose files smaller than 50 MB."));
+  const stored = await storeUpload(session, workspaceId, id, bytes);
+  return jar.apply(
+    stored.ok ? new Response(null, { status: 204, headers: tokenHeaders }) : refuse(stored.status, stored.message),
+  );
+});
+
+app.get("/api/studio/artifacts/:id", async (c) => {
+  const id = c.req.param("id");
+  const jar = new CookieJar(c.req.raw);
+  const foundSession = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
+  const session = foundSession.session;
+  if (!LOCAL && !session) return jar.apply(json({ ok: false, message: "Sign in with Zo again." }, 401));
+  const found = await findFile(session, id);
+  if (!found) return jar.apply(json({ ok: false, message: "This file is unavailable." }, 404));
+  return jar.apply(
+    json(
+      { ...found.details, avatarUrl: null },
+      200,
+      {
+        "cache-control": "no-store",
+        ...("token" in foundSession && foundSession.token ? { [NATIVE_TOKEN_HEADER]: foundSession.token } : {}),
+      },
+    ),
+  );
+});
+
+app.get("/artifacts/:id", async (c) => {
+  const id = c.req.param("id");
+  const jar = new CookieJar(c.req.raw);
+  const foundSession = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
+  const session = foundSession.session;
+  if (!LOCAL && !session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
+  const asked = new URL(c.req.url).searchParams;
+  const variant = asked.get("v") === "preview" ? "preview" : undefined;
+  const found = await findFile(session, id, { range: c.req.header("range") ?? null }, variant);
+  if (!found?.content) return jar.apply(new Response("This file is unavailable.", { status: 404 }));
+  const headers = fileHeaders(found.details, asked.get("download") === "1");
+  if ("token" in foundSession && foundSession.token) headers.set(NATIVE_TOKEN_HEADER, foundSession.token);
+  const packed = found.content.headers.has("content-encoding");
+  for (const name of ["content-length", "content-range", "accept-ranges", "etag", "last-modified"]) {
+    const value = found.content.headers.get(name);
+    if (value && !(packed && name === "content-length")) headers.set(name, value);
+  }
+  return jar.apply(new Response(found.content.body, { status: found.content.status === 206 ? 206 : 200, headers }));
+});
+
+app.get("/api/studio/knowledge/:id", async (c) => {
+  const id = c.req.param("id");
+  const jar = new CookieJar(c.req.raw);
+  const session = LOCAL ? null : await freshSession(jar);
+  if (!LOCAL && !session) return jar.apply(json({ ok: false, message: "Sign in with Zo again." }, 401));
+  const workspace = new URL(c.req.url).searchParams.get("workspace");
+  try {
+    const found = await previewKnowledge(session, id, workspace);
+    if (!found) return jar.apply(json({ ok: false, message: "This file is unavailable." }, 404));
+    return jar.apply(json(found, 200, { "cache-control": "private, max-age=30" }));
+  } catch {
+    return jar.apply(json({ ok: false, message: "Zo didn't answer. Try again." }, 502));
+  }
+});
+
+app.get("/knowledge/:id", async (c) => {
+  const id = c.req.param("id");
+  const jar = new CookieJar(c.req.raw);
+  const session = LOCAL ? null : await freshSession(jar);
+  if (!LOCAL && !session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
+  const asked = new URL(c.req.url).searchParams;
+  try {
+    const found = await knowledgeBytes(session, id, {
+      workspace: asked.get("workspace"),
+      range: c.req.header("range") ?? null,
+      download: asked.get("download") === "1",
+      versioned: Boolean(asked.get("v")),
+    });
+    return jar.apply(found ?? new Response("This file is unavailable.", { status: 404 }));
+  } catch {
+    return jar.apply(new Response("Zo didn't answer. Try again.", { status: 502 }));
+  }
+});
+
+export { DOCS };
+export default app;

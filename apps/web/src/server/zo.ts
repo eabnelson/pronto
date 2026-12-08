@@ -1,4 +1,3 @@
-import "server-only";
 
 /** Zo's sign-in and API, as the web app's own server routes call them. Nothing here logs a token. */
 export const ZO_AUTH = "https://auth.zo.computer";

@@ -1,4 +1,3 @@
-import "server-only";
 import type { Session } from "./session";
 import { fileHeaders, storeAddress } from "./files";
 import { LOCAL } from "./workspace";

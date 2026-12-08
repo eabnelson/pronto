@@ -1,6 +1,5 @@
-import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { NextResponse } from "next/server";
+import type { CookieJar } from "./cookies";
 import type { NativeRequest } from "./native-sign-in";
 import { writePendingSignIn } from "./session";
 import { CALLBACK_PATH, CLIENT_ID, ORIGIN, ZO_AUTH, ZO_RESOURCE } from "./zo";
@@ -11,13 +10,13 @@ function safeNextPath(value: string | null): string | undefined {
 }
 
 /** Sends the browser to Zo's approval page: authorization code with PKCE, back to `CALLBACK_PATH`. */
-export async function beginSignIn(here: URL, native?: NativeRequest): Promise<NextResponse> {
+export async function beginSignIn(jar: CookieJar, here: URL, native?: NativeRequest): Promise<Response> {
   const origin = ORIGIN ?? here.origin;
   const state = randomBytes(32).toString("base64url");
   const verifier = randomBytes(32).toString("base64url");
   const redirect = `${origin}${CALLBACK_PATH}`;
   const next = native ? undefined : safeNextPath(here.searchParams.get("next"));
-  await writePendingSignIn({
+  await writePendingSignIn(jar, {
     state,
     verifier,
     redirect,
@@ -35,7 +34,7 @@ export async function beginSignIn(here: URL, native?: NativeRequest): Promise<Ne
     resource: ZO_RESOURCE,
     scope: "openid profile email offline_access",
   }).toString();
-  return NextResponse.redirect(url);
+  return jar.apply(Response.redirect(url, 307));
 }
 
 /**
@@ -43,7 +42,7 @@ export async function beginSignIn(here: URL, native?: NativeRequest): Promise<Ne
  * return to. A request on another address of the same deployment (a preview,
  * say) is sent there first; null when this is the right address.
  */
-export function elsewhere(here: URL): NextResponse | null {
+export function elsewhere(here: URL): Response | null {
   if (!ORIGIN || new URL(ORIGIN).host === here.host) return null;
-  return NextResponse.redirect(`${ORIGIN}${here.pathname}${here.search}`);
+  return Response.redirect(`${ORIGIN}${here.pathname}${here.search}`, 307);
 }

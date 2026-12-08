@@ -104,7 +104,7 @@ One Rust + Rune UI (`crates/feed-ui`) drives macOS, iOS/iPadOS, and the WebGPU c
 
 | Layer | Path | Purpose |
 | --- | --- | --- |
-| **Clients** | `apps/mac`, `apps/ios`, `apps/canvas`, `apps/web` | Thin native Metal shells (macOS & iOS + Share Extension), `wasm32`/WebGPU canvas, and hosted Next.js web/OAuth/docs host |
+| **Clients** | `apps/mac`, `apps/ios`, `apps/canvas`, `apps/web` | Thin native Metal shells (macOS & iOS + Share Extension), `wasm32`/WebGPU canvas, and lightweight Hono web/OAuth/docs host |
 | **Shared Rust UI & Client** | `crates/feed-ui`, `crates/feed-client`, `crates/feed-model` | Responsive screens, themes, modals, composer, interactive widgets, PKCE auth, and feed data model |
 | **Local Relays** | `packages/channels`, `packages/local-agent` | Optional local bridges for iMessage / WhatsApp / Slack (`pronto-channel`) and local CLI agent harnesses (`pronto-agent`) |
 | **Workspace Backend** | `apps/server` | Workspace-owned Zo Function + Zo Database + Streamable HTTP `/mcp` server |

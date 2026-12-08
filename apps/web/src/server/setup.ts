@@ -1,4 +1,3 @@
-import "server-only";
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "./server-template.generated";
 import { seal, unseal, type Session } from "./session";
 import { advanceSetup, installMark, resetWorkspace, type SetupCursor, type SetupStep } from "./setup-core";

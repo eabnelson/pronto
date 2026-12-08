@@ -1,4 +1,3 @@
-import "server-only";
 import type { ActionEnvelope, Caller, Server } from "@zo-feed/server";
 import { seenAgents } from "./agents";
 import { changes, publish } from "./live";

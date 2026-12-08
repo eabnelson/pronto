@@ -1,4 +1,3 @@
-import "server-only";
 import { lookup } from "node:dns/promises";
 import { createHash } from "node:crypto";
 import ipaddr from "ipaddr.js";

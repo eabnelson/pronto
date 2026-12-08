@@ -1,4 +1,3 @@
-import "server-only";
 import { createHash } from "node:crypto";
 import type { Session } from "./session";
 import { act, local, LOCAL, LOCAL_SESSION } from "./workspace";

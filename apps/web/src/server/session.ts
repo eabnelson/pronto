@@ -1,5 +1,4 @@
-import "server-only";
-import { cookies } from "next/headers";
+import type { CookieJar } from "./cookies";
 import { bearer, nativeToken, readNativeToken, type NativeRequest } from "./native-sign-in";
 import { seal, unseal } from "./seal";
 import { claims, tokenRequest, ZoError, type TokenSet } from "./zo";
@@ -34,11 +33,10 @@ const secure = process.env.NODE_ENV === "production";
 
 const base = { httpOnly: true, secure, sameSite: "lax", path: "/" } as const;
 
-export async function readSession(): Promise<Session | null> {
-  const jar = await cookies();
+export async function readSession(jar: CookieJar): Promise<Session | null> {
   let sealed = "";
   for (let n = 0; n < 4; n++) {
-    const part = jar.get(`${COOKIE}.${n}`)?.value;
+    const part = jar.get(`${COOKIE}.${n}`);
     if (!part) break;
     sealed += part;
   }
@@ -47,39 +45,38 @@ export async function readSession(): Promise<Session | null> {
   return session && session.expiresAt > Date.now() ? session : null;
 }
 
-export async function writeSession(session: Session): Promise<void> {
-  const jar = await cookies();
+export async function writeSession(jar: CookieJar, session: Session): Promise<void> {
   const sealed = await seal(session, session.expiresAt);
   const expires = new Date(session.expiresAt);
   for (let n = 0; n < 4; n++) {
     const part = sealed.slice(n * CHUNK, (n + 1) * CHUNK);
     if (part) jar.set(`${COOKIE}.${n}`, part, { ...base, expires });
-    else jar.delete(`${COOKIE}.${n}`);
+    else jar.delete(`${COOKIE}.${n}`, base);
   }
 }
 
-export async function clearSession(): Promise<void> {
-  const jar = await cookies();
-  for (let n = 0; n < 4; n++) jar.delete(`${COOKIE}.${n}`);
+export function clearSession(jar: CookieJar): void {
+  for (let n = 0; n < 4; n++) jar.delete(`${COOKIE}.${n}`, base);
 }
 
 export type PendingSignIn = {
   state: string;
   verifier: string;
   redirect: string;
-  /** Optional safe same-origin path (e.g. `/app`) to return to after browser sign-in. */
+  /** Optional safe same-origin path (e.g. `/`) to return to after browser sign-in. */
   next?: string;
   /** Set when the Mac or iPhone app asked for this sign-in; it goes to the app, not this browser's cookie. */
   native?: NativeRequest;
 };
-export async function writePendingSignIn(pending: PendingSignIn): Promise<void> {
+
+export async function writePendingSignIn(jar: CookieJar, pending: PendingSignIn): Promise<void> {
   const expiresAt = Date.now() + 10 * 60_000;
-  (await cookies()).set(PKCE_COOKIE, await seal(pending, expiresAt), { ...base, expires: new Date(expiresAt) });
+  jar.set(PKCE_COOKIE, await seal(pending, expiresAt), { ...base, expires: new Date(expiresAt) });
 }
-export async function takePendingSignIn(): Promise<PendingSignIn | null> {
-  const jar = await cookies();
-  const sealed = jar.get(PKCE_COOKIE)?.value;
-  jar.delete(PKCE_COOKIE);
+
+export async function takePendingSignIn(jar: CookieJar): Promise<PendingSignIn | null> {
+  const sealed = jar.get(PKCE_COOKIE);
+  jar.delete(PKCE_COOKIE, base);
   return sealed ? unseal<PendingSignIn>(sealed) : null;
 }
 
@@ -127,16 +124,15 @@ async function renew(session: Session): Promise<Session | null | "ended"> {
 
 /**
  * The signed-in session with tokens good for at least 30 more seconds, or null
- * when signed out. A refreshed session is written back to the cookie, so call
- * this from a route handler, never while rendering a page.
+ * when signed out. A refreshed session is written back to the cookie jar.
  */
-export async function freshSession(): Promise<Session | null> {
-  const session = await readSession();
+export async function freshSession(jar: CookieJar): Promise<Session | null> {
+  const session = await readSession(jar);
   if (!session) return null;
   const next = await renew(session);
-  if (next === "ended") await clearSession();
+  if (next === "ended") clearSession(jar);
   if (next === null || next === "ended") return null;
-  if (next !== session) await writeSession(next);
+  if (next !== session) await writeSession(jar, next);
   return next;
 }
 
@@ -145,9 +141,12 @@ export async function freshSession(): Promise<Session | null> {
  * browser's cookie. `token` is set when the app's token was renewed; the route
  * returns it in `NATIVE_TOKEN_HEADER` for the app to keep.
  */
-export async function requestSession(request: Request): Promise<{ session: Session | null; token?: string }> {
+export async function requestSession(
+  request: Request,
+  jar: CookieJar,
+): Promise<{ session: Session | null; token?: string }> {
   const sent = bearer(request);
-  if (!sent) return { session: await freshSession() };
+  if (!sent) return { session: await freshSession(jar) };
   const session = await readNativeToken(sent);
   if (!session) return { session: null };
   const next = await renew(session);

@@ -1,4 +1,3 @@
-import "server-only";
 
 /**
  * Hints to open apps that something in a workspace changed, so they read

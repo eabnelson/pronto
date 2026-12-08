@@ -1,0 +1,105 @@
+/**
+ * Lightweight standalone `/agents` management page (zero React).
+ * Uses `/api/session` and `/api/studio/actions` for listing, creating, pausing, and deleting MCP agents.
+ */
+export function renderAgentsHtml(): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Connected Agents — Pronto</title>
+<link rel="icon" href="/icon-light.png" media="(prefers-color-scheme: light)">
+<link rel="icon" href="/icon-dark.png" media="(prefers-color-scheme: dark)">
+<style>
+  :root { --bg:#0b0b0c; --fg:#f5f5f7; --muted:#9898a0; --card:#141416; --code:#1c1c20; --border:rgba(255,255,255,0.1); --btn:#f5f5f7; --btn-fg:#0b0b0c; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#fff; --fg:#111113; --muted:#66666e; --card:#f7f7f9; --code:#eff0f3; --border:rgba(0,0,0,0.09); --btn:#111113; --btn-fg:#fff; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 -apple-system,BlinkMacSystemFont,Inter,system-ui,sans-serif; }
+  .shell { max-width:860px; margin:0 auto; padding:24px 20px 64px; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:28px; }
+  header a { color:var(--fg); text-decoration:none; font-weight:650; }
+  header .back { color:var(--muted); font-weight:500; font-size:14px; }
+  h1 { margin:0 0 8px; font-size:28px; letter-spacing:-0.03em; }
+  .muted { color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px; margin-bottom:14px; }
+  .row { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  .form { display:grid; grid-template-columns:1fr 160px auto; gap:10px; margin-top:12px; }
+  input, select { padding:9px 12px; border-radius:10px; border:1px solid var(--border); background:var(--bg); color:var(--fg); font:inherit; }
+  button { padding:9px 16px; border-radius:999px; border:0; background:var(--btn); color:var(--btn-fg); font:inherit; font-size:14px; font-weight:600; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--muted); border:1px solid var(--border); }
+  pre { background:var(--code); padding:12px; border-radius:10px; overflow:auto; font-size:13px; }
+  @media (max-width:640px) { .form { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <a href="/">Pronto</a>
+    <a class="back" href="/">← Back to feed</a>
+  </header>
+  <h1>Connected Agents</h1>
+  <p class="muted">Connect local CLI agents (Claude Code, Codex, Gemini, OpenCode) or cloud MCP agents (Muse, ChatGPT, Hermes) directly to your workspace’s <code>/mcp</code> endpoint.</p>
+  <div id="app"><p class="muted">Loading workspace…</p></div>
+</div>
+<script>
+(() => {
+  const el = document.getElementById("app");
+  const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  let wsId = null;
+
+  async function act(actionId, input = {}) {
+    const res = await fetch("/api/studio/actions", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-studio-four-content": "1" },
+      body: JSON.stringify({ studioId: wsId, actionId, input, idempotencyKey: crypto.randomUUID() }),
+    });
+    return res.json();
+  }
+
+  async function render(secretInfo = null) {
+    const res = await act("cloud.local_agent.list");
+    if (!res.ok) { el.innerHTML = "<p class='muted'>" + esc(res.message || "Could not load agents.") + "</p>"; return; }
+    const agents = res.value?.data?.agents || [];
+    const secretBox = secretInfo
+      ? "<div class='card'><strong>New agent credentials (shown once)</strong><pre>" + esc(JSON.stringify(secretInfo, null, 2)) + "</pre></div>"
+      : "";
+    const list = agents.length
+      ? agents.map((a) => "<div class='card row'><div><strong>" + esc(a.name) + "</strong> <span class='muted'>@" + esc(a.handle) + " · " + esc(a.runtime) + " · " + (a.online ? "online" : "offline") + (a.paused ? " · paused" : "") + "</span></div><div><button class='ghost' data-del='" + esc(a.id) + "'>Remove</button></div></div>").join("")
+      : "<p class='muted'>No external or local agents connected yet.</p>";
+    el.innerHTML = secretBox +
+      "<div class='card'><strong>Add agent</strong><form id='add' class='form'><input name='name' placeholder='Agent name (e.g. Muse, Claude)' required><select name='runtime'><option value='claude'>claude</option><option value='codex'>codex</option><option value='gemini'>gemini</option><option value='muse'>muse</option><option value='custom'>custom</option></select><button type='submit'>Create</button></form></div>" +
+      list;
+    document.getElementById("add")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const created = await act("cloud.local_agent.create", { name: fd.get("name"), runtime: fd.get("runtime"), everywhereRole: "editor" });
+      if (created.ok) render(created.value?.data);
+      else alert(created.message || "Failed to create agent");
+    });
+    el.querySelectorAll("[data-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Remove this agent?")) return;
+        await act("cloud.local_agent.delete", { agentId: btn.getAttribute("data-del") });
+        render();
+      });
+    });
+  }
+
+  async function init() {
+    const s = await (await fetch("/api/session", { cache: "no-store" })).json();
+    if (!s.signedIn) { el.innerHTML = "<p><a href='/api/auth/start?next=/agents'>Sign in with Zo</a> to manage connected agents.</p>"; return; }
+    const ready = (s.workspaces || []).find((w) => w.ready);
+    if (!ready) { el.innerHTML = "<p>Set up a workspace first at <a href='/?setup=1'>pronto.ooo</a>.</p>"; return; }
+    wsId = ready.id;
+    render();
+  }
+  init();
+})();
+</script>
+</body>
+</html>`;
+}
