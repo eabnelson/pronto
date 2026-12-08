@@ -28,4 +28,4 @@ dist-template/
 
 # The canvas build the web app serves at /app (scripts/web-build.sh).
 /apps/web/public/app/
-/apps/web/src/index.mjs
+/apps/web/index.mjs

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import app from "../src/app";
+import app from "../src/server-app";
 import { CookieJar } from "../src/server/cookies";
 
 describe("Hono web host routes", () => {
