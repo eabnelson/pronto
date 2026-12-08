@@ -4,17 +4,30 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 jobs:
-  checks:
-    name: Pin, Web & Server Tests
-    runs-on: ubuntu-latest
+  web:
+    name: Web & Server
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Check Rune pin consistency
         run: scripts/check-rune-pin.sh
@@ -26,26 +39,94 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Typecheck web app
-        run: bun run typecheck
+      - name: Typecheck TypeScript packages
+        run: |
+          bun run typecheck
+          bun run --cwd apps/server typecheck
+          bun run --cwd packages/channels typecheck
+          bun run --cwd packages/local-agent typecheck
 
-      - name: Test web app
-        run: bun test --cwd apps/web
+      - name: Test web and server
+        run: |
+          bun test --cwd apps/web
+          bun test --cwd apps/server
 
-      - name: Test workspace server
-        run: bun test --cwd apps/server
-
-  rust:
-    name: Rust Workspace Tests
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
+      - name: Build web app
+        run: bun run build
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        run: rustup toolchain install
 
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web-wasm32
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check WebGPU/WASM canvas
+        run: cargo check -p zo-feed-canvas --target wasm32-unknown-unknown --locked
+
+  desktop:
+    name: Desktop (macOS)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-desktop
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Ensure Metal toolchain
+        run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - name: Test Rust workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
+
+      - name: Build Pronto.app and smoke-render
+        run: |
+          scripts/mac-app
+          test -x target/mac/Pronto.app/Contents/Helpers/pronto-channel
+          ZO_FEED_SAMPLE=1 target/mac/Pronto.app/Contents/MacOS/zo-feed \
+            --snap "$RUNNER_TEMP/pronto-smoke.png" --scene dark --settle
+          test -s "$RUNNER_TEMP/pronto-smoke.png"
+
+  ios:
+    name: iOS
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check iOS device target
+        run: cargo check -p zo-feed-ios --target aarch64-apple-ios --locked
+
+      - name: Build iOS simulator bundle and Share Extension
+        run: scripts/ios-app apps/ios --target sim --no-sign

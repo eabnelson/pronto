@@ -1,7 +1,15 @@
 name: Bug report
-description: Report a bug in Pronto (macOS, iOS, Web, Channels, or Agents)
+description: Report something that does not work as expected in Pronto.
 labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Pronto. Please search existing issues first.
+        Do not share private messages, workspace data, credentials, or full logs.
+        Review and redact any diagnostic excerpts or screenshots before attaching them.
+        Diagnoses and proposed fixes are welcome here. We don't accept outside pull
+        requests, but we credit your analysis in the pull request that fixes it.
   - type: dropdown
     id: platform
     attributes:
@@ -15,25 +23,30 @@ body:
         - Workspace Server
     validations:
       required: true
-  - type: textarea
-    id: description
-    attributes:
-      label: What happened?
-      description: Clear description of the bug and what you expected instead.
-    validations:
-      required: true
-  - type: textarea
-    id: repro
-    attributes:
-      label: Steps to reproduce
-      placeholder: |
-        1. Open...
-        2. Tap...
-        3. Observe...
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
       label: Build / OS version
-      placeholder: e.g. TestFlight build 1996 on iOS 27.2, or macOS 15.4
+      description: Include the TestFlight build or commit if built from source, plus your OS version.
+      placeholder: "TestFlight build 1996 on iOS 27.2, or macOS 15.4"
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe the actual behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include steps to reproduce and any relevant workspace or channel settings.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Additional context
+      description: Optional redacted errors, screenshots, or diff snippets. Please do not upload credentials or full logs.

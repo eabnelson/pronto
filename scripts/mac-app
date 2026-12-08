@@ -59,12 +59,14 @@ fi
 if [ -d "$ROOT/apps/mac/AppIcon.icon" ] && command -v xcrun >/dev/null 2>&1; then
   PARTIAL="$(mktemp "${TMPDIR:-/tmp}/zofeed-mac-actool.XXXXXX.plist")"
   trap 'rm -f "$PARTIAL"' EXIT
-  xcrun actool "$ROOT/apps/mac/AppIcon.icon" \
+  if ! xcrun actool "$ROOT/apps/mac/AppIcon.icon" \
     --compile "$APP/Contents/Resources" \
     --platform macosx \
     --minimum-deployment-target 14.0 \
     --app-icon AppIcon \
-    --output-partial-info-plist "$PARTIAL" >/dev/null
+    --output-partial-info-plist "$PARTIAL" >/dev/null 2>&1; then
+    [ -f "$ROOT/apps/mac/AppIcon.icns" ] && cp "$ROOT/apps/mac/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+  fi
 elif [ -f "$ROOT/apps/mac/AppIcon.icns" ]; then
   cp "$ROOT/apps/mac/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi

@@ -1,18 +1,23 @@
 name: Feature request
-description: Suggest an idea or improvement for Pronto
+description: Suggest an improvement to Pronto.
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. A concrete example of what you are trying to do helps us assess the request.
+        We don't accept outside pull requests, but diagnoses and proposed designs are welcome here.
   - type: textarea
     id: problem
     attributes:
-      label: What problem does this solve?
-      description: Describe the workflow or friction you're running into.
+      label: What are you trying to do?
+      description: Describe the workflow or limitation, including the platform you use (macOS, iOS, or Web).
     validations:
       required: true
   - type: textarea
-    id: proposal
+    id: outcome
     attributes:
-      label: Proposed solution
-      description: How should it work across Mac, iOS, and Web?
+      label: What would help?
+      description: Describe the outcome you want. A proposed solution or current workaround is welcome, but not required.
     validations:
       required: true

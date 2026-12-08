@@ -119,9 +119,10 @@ bun test --cwd apps/server
 bun run typecheck
 ```
 
-## Contributing & Security
+## Contributing
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
-- Report security issues privately via [SECURITY.md](SECURITY.md).
-- Third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- Licensed under the [MIT License](LICENSE).
+We don't take pull requests. [Open an issue](https://github.com/eabnelson/pronto/issues/new/choose) describing the bug or idea, and our agents usually turn it around fast. Diagnoses, redacted logs, or diff snippets are welcome in the issue; if your analysis shapes the fix, we credit you in the pull request that lands it.
+
+Report security issues privately via [SECURITY.md](SECURITY.md). Third-party attributions are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+MIT licensed.
