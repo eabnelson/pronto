@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { renderAgentsHtml } from "./pages/agents";
-import { renderCanvasHtml } from "./pages/canvas";
+import { renderCanvasHtml, type CanvasBootstrapSession } from "./pages/canvas";
 import { DOCS, rawDocResponse, renderDocHtml, type DocName } from "./pages/docs";
 import { renderLandingHtml } from "./pages/landing";
 import { renderSetupHtml } from "./pages/setup";
@@ -65,10 +65,36 @@ export const app = new Hono();
 // Root, Canvas, Landing, Setup, Demo & Download redirects
 // ---------------------------------------------------------------------------
 
+function toBootstrapSession(session: Session): CanvasBootstrapSession {
+  return {
+    signedIn: true,
+    person: { id: session.person.id, name: session.person.name },
+    workspaces: session.workspaces.map(({ id, name, host, installed, owner }) => ({
+      id,
+      name,
+      ready: host !== null,
+      installed: installed === true,
+      owner: owner === true,
+    })),
+  };
+}
+
+const LOCAL_BOOTSTRAP_SESSION: CanvasBootstrapSession = {
+  signedIn: true,
+  person: { id: LOCAL_SESSION.person.id, name: LOCAL_SESSION.person.name },
+  workspaces: LOCAL_SESSION.workspaces.map(({ id, name, ready }) => ({
+    id,
+    name,
+    ready,
+    installed: true,
+    owner: true,
+  })),
+};
+
 app.get("/", async (c) => {
   const url = new URL(c.req.url);
   if (url.searchParams.has("setup")) return html(renderSetupHtml());
-  if (LOCAL) return html(renderCanvasHtml());
+  if (LOCAL) return html(renderCanvasHtml(undefined, LOCAL_BOOTSTRAP_SESSION));
 
   const jar = new CookieJar(c.req.raw);
   const signin = url.searchParams.get("signin");
@@ -82,11 +108,11 @@ app.get("/", async (c) => {
   if (!session.workspaces.some((workspace) => workspace.host !== null)) {
     return html(renderSetupHtml());
   }
-  return html(renderCanvasHtml());
+  return html(renderCanvasHtml(undefined, toBootstrapSession(session)));
 });
 
 app.get("/api/canvas", async (c) => {
-  if (LOCAL) return html(renderCanvasHtml());
+  if (LOCAL) return html(renderCanvasHtml(undefined, LOCAL_BOOTSTRAP_SESSION));
   const jar = new CookieJar(c.req.raw);
   const session = await readSession(jar);
   if (!session) {
@@ -96,7 +122,7 @@ app.get("/api/canvas", async (c) => {
   if (!session.workspaces.some((workspace) => workspace.host !== null)) {
     return Response.redirect(new URL("/?setup=1", c.req.url), 307);
   }
-  return html(renderCanvasHtml());
+  return html(renderCanvasHtml(undefined, toBootstrapSession(session)));
 });
 
 app.get("/demo", (c) => c.redirect("/app/index.html?sample=1", 307));

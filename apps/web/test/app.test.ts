@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { renderCanvasHtml } from "../src/pages/canvas";
 import app from "../src/server-app";
 import { CookieJar } from "../src/server/cookies";
 
@@ -50,5 +51,21 @@ describe("Hono web host routes", () => {
     const session = await app.request("https://pronto.ooo/api/session");
     expect(session.status).toBe(200);
     expect(await session.json()).toEqual({ signedIn: false });
+  });
+
+  test("renderCanvasHtml embeds bootstrap session safely, pre-warms feed, and renders GPU splash curtains", () => {
+    const html = renderCanvasHtml("v-test", {
+      signedIn: true,
+      person: { id: "p-1", name: "Alex </script>" },
+      workspaces: [{ id: "ws-1", name: "Studio", ready: true, installed: true, owner: true }],
+    });
+    expect(html).toContain("/app/app.js?v=v-test");
+    expect(html).toContain("/app/app_bg.wasm?v=v-test");
+    expect(html).toContain('"studio.state.read"');
+    expect(html).toContain("Alex \\u003c/script>");
+    expect(html).not.toContain("Alex </script>");
+    expect(html).toContain('class="band band-0"');
+    expect(html).toContain('class="band band-1"');
+    expect(html).toContain("@keyframes pronto-wipe");
   });
 });
