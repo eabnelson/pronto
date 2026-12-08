@@ -504,13 +504,13 @@ app.put("/api/studio/uploads/:id", async (c) => {
       last: last!,
       total: total!,
     });
-    if (stored.ok) return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
-    return jar.apply(refuse(stored.status, stored.message));
+    if ("status" in stored) return jar.apply(refuse(stored.status, stored.message));
+    return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
   }
   if (bytes.length > MAX_UPLOAD_BYTES) return jar.apply(refuse(413, "Choose files smaller than 50 MB."));
   const stored = await storeUpload(session, workspaceId, id, bytes);
-  if (stored.ok) return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
-  return jar.apply(refuse(stored.status, stored.message));
+  if ("status" in stored) return jar.apply(refuse(stored.status, stored.message));
+  return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
 });
 
 app.get("/api/studio/artifacts/:id", async (c) => {
