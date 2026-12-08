@@ -3,7 +3,7 @@
   "framework": "hono",
   "buildCommand": "bun run build",
   "functions": {
-    "src/index.ts": {
+    "api/index.mjs": {
       "maxDuration": 120,
       "includeFiles": "content/docs/**"
     }
