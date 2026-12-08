@@ -319,7 +319,7 @@ export function FeedApp() {
 
   useEffect(() => {
     if (stage.kind === "ready" && !useLegacy) {
-      window.location.replace("/app/index.html");
+      window.location.replace("/");
     }
   }, [stage.kind, useLegacy]);
 

@@ -16,7 +16,7 @@ import l from "./landing.module.css";
 export function Landing({ problem }: { problem?: string | null }) {
   const { preference, light } = useTheme();
   const demoTheme = preference === "auto" ? (light ? "light" : "dark") : preference;
-  const demoSrc = `/app/index.html?sample&theme=${demoTheme}`;
+  const demoSrc = `/app/index.html?sample=1&theme=${demoTheme}`;
 
   return (
     <div className={`${s.app} ${l.page}`} data-slot="landing" data-theme={light ? "light" : "dark"}>

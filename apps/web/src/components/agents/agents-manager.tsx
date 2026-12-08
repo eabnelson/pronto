@@ -295,7 +295,7 @@ export function AgentsManager() {
     <main className={s.page}>
       <div className={s.shell}>
         <header className={s.header}>
-          <a href="/app" className={s.brand}>
+          <a href="/" className={s.brand}>
             <ProntoLogo size={26} />
             <span>Pronto</span>
           </a>
@@ -317,7 +317,7 @@ export function AgentsManager() {
                 ))}
               </select>
             )}
-            <a href="/app" className={s.backLink}>
+            <a href="/" className={s.backLink}>
               Back to feed
             </a>
           </div>

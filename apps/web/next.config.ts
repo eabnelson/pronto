@@ -12,13 +12,74 @@ const config: NextConfig = {
   // The shared packages ship TypeScript source.
   // libheif decodes HEIC photos with WebAssembly; load it from node_modules.
   serverExternalPackages: ["libheif-js", "@electric-sql/pglite"],
-  // The Rune web client (scripts/build-canvas.sh) is static files in public/app; its page
-  // loads them relative to itself. Pronto for Mac and its Sparkle feed live on downloads.pronto.ooo.
+  // Serve the Rune WebGPU canvas directly at the clean root domain (`/`) when signed in,
+  // and map Rune's root-relative lazy Inter font fetches to `public/app/`.
+  async rewrites() {
+    const beforeFiles = [
+      { source: "/Inter-Regular.ttf", destination: "/app/Inter-Regular.ttf" },
+      { source: "/Inter-Medium.ttf", destination: "/app/Inter-Medium.ttf" },
+      { source: "/Inter-SemiBold.ttf", destination: "/app/Inter-SemiBold.ttf" },
+      {
+        source: "/",
+        has: [{ type: "cookie" as const, key: "zf_session.0" }],
+        missing: [
+          { type: "query" as const, key: "legacy" },
+          { type: "query" as const, key: "setup" },
+          { type: "query" as const, key: "signin" },
+        ],
+        destination: "/api/canvas",
+      },
+      ...(process.env.ZO_FEED_LOCAL === "1"
+        ? [
+            {
+              source: "/",
+              missing: [
+                { type: "query" as const, key: "legacy" },
+                { type: "query" as const, key: "setup" },
+              ],
+              destination: "/api/canvas",
+            },
+          ]
+        : []),
+    ];
+    return { beforeFiles };
+  },
   async redirects() {
     return [
-      { source: "/app", destination: "/app/index.html", permanent: false },
+      {
+        source: "/app",
+        missing: [{ type: "query", key: "sample" }],
+        destination: "/",
+        permanent: false,
+      },
+      {
+        source: "/app",
+        has: [{ type: "query", key: "sample" }],
+        destination: "/app/index.html",
+        permanent: false,
+      },
+      {
+        source: "/app/index.html",
+        missing: [{ type: "query", key: "sample" }],
+        destination: "/",
+        permanent: false,
+      },
       { source: PRONTO_MAC_DOWNLOAD_PATH, destination: PRONTO_MAC_DOWNLOAD_URL, permanent: false },
       { source: PRONTO_MAC_FEED_PATH, destination: PRONTO_MAC_APPCAST_URL, permanent: false },
+    ];
+  },
+  async headers() {
+    const immutable = [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }];
+    return [
+      { source: "/app/app.js", headers: immutable },
+      { source: "/app/app_bg.wasm", headers: immutable },
+      { source: "/app/snippets/:path*", headers: immutable },
+      { source: "/app/Inter-:face.ttf", headers: immutable },
+      { source: "/Inter-:face.ttf", headers: immutable },
+      {
+        source: "/app/index.html",
+        headers: [{ key: "Cache-Control", value: "public, max-age=0, must-revalidate" }],
+      },
     ];
   },
   transpilePackages: [

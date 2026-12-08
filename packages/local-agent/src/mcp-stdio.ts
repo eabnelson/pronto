@@ -213,43 +213,208 @@ async function callZoTool(config: AgentConfig, name: string, args: Record<string
   }
 }
 
-export async function runStdioMcp(config: AgentConfig): Promise<void> {
-  const guestMode = process.env.PRONTO_GUEST_MODE === "1";
-  const boundSpaceId = process.env.PRONTO_BOUND_SPACE_ID?.trim() || null;
-  const allowZoTools = Boolean(config.zoToken) && !guestMode && !boundSpaceId;
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  const write = (msg: unknown) => {
-    if (msg !== null && msg !== undefined) process.stdout.write(`${JSON.stringify(msg)}\n`);
+const MCP_EVENTS_SUB_META = "io.modelcontextprotocol/subscriptionId";
+
+type PollResult = {
+  events?: Array<{
+    eventId: string;
+    name: string;
+    timestamp: string;
+    data: Record<string, unknown>;
+  }>;
+  cursor?: string | null;
+  hasMore?: boolean;
+  truncated?: boolean;
+  pollIntervalMs?: number;
+};
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function createStdioMcpSession(
+  config: AgentConfig,
+  options: {
+    write: (msg: unknown) => void;
+    boundSpaceId?: string | null;
+    allowZoTools?: boolean;
+    callRemote?: (payload: JsonRpc) => Promise<unknown>;
+    minPollMs?: number;
+  },
+) {
+  const boundSpaceId = options.boundSpaceId ?? null;
+  const allowZoTools = options.allowZoTools ?? false;
+  const callRemote = options.callRemote ?? ((payload: JsonRpc) => callRemoteMcp(config, payload, boundSpaceId));
+  const minPollMs = options.minPollMs ?? 1_000;
+  const activeStreams = new Map<string, AbortController>();
+
+  const stopAllStreams = () => {
+    for (const controller of activeStreams.values()) controller.abort();
+    activeStreams.clear();
   };
 
-  for await (const line of rl) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let req: JsonRpc;
-    try {
-      req = JSON.parse(trimmed) as JsonRpc;
-    } catch {
-      continue;
+  const startPushStream = async (req: JsonRpc) => {
+    const reqKey = String(req.id ?? crypto.randomUUID());
+    const params = req.params ?? {};
+    const name = typeof params.name === "string" ? params.name : "";
+    const args =
+      params.arguments && typeof params.arguments === "object"
+        ? (params.arguments as Record<string, unknown>)
+        : undefined;
+    const meta =
+      params._meta && typeof params._meta === "object" ? (params._meta as Record<string, unknown>) : undefined;
+    const subId =
+      (typeof meta?.[MCP_EVENTS_SUB_META] === "string" && meta[MCP_EVENTS_SUB_META]) || `sub_stdio_${reqKey}`;
+    let cursor = typeof params.cursor === "string" || params.cursor === null ? params.cursor : null;
+
+    const first = (await callRemote({
+      jsonrpc: "2.0",
+      id: `poll_init_${reqKey}`,
+      method: "events/poll",
+      params: { name, ...(args ? { arguments: args } : {}), cursor },
+    })) as { result?: PollResult; error?: { code: number; message: string } } | null;
+
+    if (!first || first.error) {
+      options.write({
+        jsonrpc: "2.0",
+        id: req.id ?? null,
+        error: first?.error ?? { code: -32000, message: "Failed to initialize event stream." },
+      });
+      return;
     }
+
+    cursor = first.result?.cursor ?? cursor;
+    options.write({
+      jsonrpc: "2.0",
+      method: "notifications/events/active",
+      params: { cursor },
+      _meta: { [MCP_EVENTS_SUB_META]: subId },
+    });
+
+    const emitBatch = (res?: PollResult) => {
+      if (!res) return;
+      if (res.cursor !== undefined) cursor = res.cursor;
+      for (const ev of res.events ?? []) {
+        options.write({
+          jsonrpc: "2.0",
+          method: "notifications/events/event",
+          params: {
+            eventId: ev.eventId,
+            name: ev.name,
+            timestamp: ev.timestamp,
+            data: ev.data,
+            cursor,
+          },
+          _meta: { [MCP_EVENTS_SUB_META]: subId },
+        });
+      }
+    };
+
+    emitBatch(first.result);
+
+    const controller = new AbortController();
+    activeStreams.set(reqKey, controller);
+
+    void (async () => {
+      let pollSeq = 0;
+      let waitMs = Math.max(minPollMs, first.result?.pollIntervalMs ?? 3_000);
+      while (!controller.signal.aborted) {
+        await sleepAbortable(waitMs, controller.signal);
+        if (controller.signal.aborted) break;
+        pollSeq += 1;
+        try {
+          const reply = (await callRemote({
+            jsonrpc: "2.0",
+            id: `poll_${reqKey}_${pollSeq}`,
+            method: "events/poll",
+            params: { name, ...(args ? { arguments: args } : {}), cursor },
+          })) as { result?: PollResult; error?: { code: number; message: string } } | null;
+          if (controller.signal.aborted) break;
+          if (reply?.error) {
+            options.write({
+              jsonrpc: "2.0",
+              method: "notifications/events/error",
+              params: { code: reply.error.code, message: reply.error.message },
+              _meta: { [MCP_EVENTS_SUB_META]: subId },
+            });
+            break;
+          }
+          emitBatch(reply?.result);
+          waitMs = reply?.result?.hasMore ? minPollMs : Math.max(minPollMs, reply?.result?.pollIntervalMs ?? 3_000);
+        } catch {
+          waitMs = Math.min(waitMs * 2, 15_000);
+        }
+      }
+      activeStreams.delete(reqKey);
+      options.write({
+        jsonrpc: "2.0",
+        id: req.id ?? null,
+        result: { resultType: "complete", cursor },
+      });
+    })();
+  };
+
+  const handleMessage = async (req: JsonRpc): Promise<void> => {
     const method = req.method ?? "";
-    if (method === "notifications/initialized" || method === "notifications/cancelled") continue;
+    if (method === "notifications/initialized") return;
+    if (method === "notifications/cancelled") {
+      const targetId = req.params?.requestId;
+      if (targetId !== undefined && targetId !== null) {
+        const controller = activeStreams.get(String(targetId));
+        if (controller) controller.abort();
+      }
+      return;
+    }
+
+    if (method === "events/list") {
+      const remote = (await callRemote(req)) as {
+        result?: { events?: Array<{ delivery?: string[]; [key: string]: unknown }>; [key: string]: unknown };
+        error?: unknown;
+      } | null;
+      if (remote?.result && Array.isArray(remote.result.events)) {
+        const events = remote.result.events.map((ev) => {
+          const modes = Array.isArray(ev.delivery) ? ev.delivery : [];
+          return { ...ev, delivery: modes.includes("push") ? modes : ["push", ...modes] };
+        });
+        options.write({ jsonrpc: "2.0", id: req.id ?? null, result: { ...remote.result, events } });
+        return;
+      }
+      options.write(remote);
+      return;
+    }
+
+    if (method === "events/stream") {
+      await startPushStream(req);
+      return;
+    }
 
     if (method === "tools/list") {
-      const remote = (await callRemoteMcp(config, req, boundSpaceId)) as { result?: { tools?: unknown[] } } | null;
+      const remote = (await callRemote(req)) as { result?: { tools?: unknown[] } } | null;
       const prontoTools = remote?.result?.tools ?? [];
-      write({
+      options.write({
         jsonrpc: "2.0",
         id: req.id ?? null,
         result: { tools: allowZoTools ? [...prontoTools, ...ZO_TOOLS] : prontoTools },
       });
-      continue;
+      return;
     }
 
     if (method === "tools/call") {
       const name = typeof req.params?.name === "string" ? req.params.name : "";
       if (ZO_TOOL_NAMES.has(name)) {
         if (!allowZoTools) {
-          write({
+          options.write({
             jsonrpc: "2.0",
             id: req.id ?? null,
             result: {
@@ -257,20 +422,20 @@ export async function runStdioMcp(config: AgentConfig): Promise<void> {
               content: [{ type: "text", text: "Workspace tools are disabled in guest-contained channel mode." }],
             },
           });
-          continue;
+          return;
         }
         try {
           const args = (req.params?.arguments && typeof req.params.arguments === "object"
             ? req.params.arguments
             : {}) as Record<string, unknown>;
           const data = await callZoTool(config, name, args);
-          write({
+          options.write({
             jsonrpc: "2.0",
             id: req.id ?? null,
             result: { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] },
           });
         } catch (error) {
-          write({
+          options.write({
             jsonrpc: "2.0",
             id: req.id ?? null,
             result: {
@@ -279,10 +444,39 @@ export async function runStdioMcp(config: AgentConfig): Promise<void> {
             },
           });
         }
-        continue;
+        return;
       }
     }
 
-    write(await callRemoteMcp(config, req, boundSpaceId));
+    options.write(await callRemote(req));
+  };
+
+  return { handleMessage, stopAllStreams };
+}
+
+export async function runStdioMcp(config: AgentConfig): Promise<void> {
+  const guestMode = process.env.PRONTO_GUEST_MODE === "1";
+  const boundSpaceId = process.env.PRONTO_BOUND_SPACE_ID?.trim() || null;
+  const allowZoTools = Boolean(config.zoToken) && !guestMode && !boundSpaceId;
+  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const write = (msg: unknown) => {
+    if (msg !== null && msg !== undefined) process.stdout.write(`${JSON.stringify(msg)}\n`);
+  };
+  const session = createStdioMcpSession(config, { write, boundSpaceId, allowZoTools });
+
+  try {
+    for await (const line of rl) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let req: JsonRpc;
+      try {
+        req = JSON.parse(trimmed) as JsonRpc;
+      } catch {
+        continue;
+      }
+      await session.handleMessage(req);
+    }
+  } finally {
+    session.stopAllStreams();
   }
 }

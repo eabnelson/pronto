@@ -56,6 +56,22 @@ import { z } from "zod";
 import { markChanges, SqlError, type Db, type Statement } from "./db";
 import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
 import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
+import {
+  clampWebhookTtl,
+  decodeEventCursor,
+  DEFAULT_POLL_INTERVAL_MS,
+  dispatchWebhookEvent,
+  encodeEventCursor,
+  matchesMcpEventArgs,
+  MAX_EVENT_LOG_RETENTION,
+  MCP_EVENT_NAMES,
+  subscriptionIdFor,
+  validateWebhookSecret,
+  validateWebhookUrl,
+  type McpEventName,
+  type McpEventOccurrence,
+  type StoredMcpEvent,
+} from "./mcp-events";
 import { findTag, vocabularyOf, type TagSource, type Vocabulary } from "./tags";
 import {
   pickPrefix,
@@ -508,8 +524,14 @@ export function createServer(deps: {
   files?: FileStore;
   /** The Zo workspace's tags. Without it the feed has no tags. */
   tags?: TagSource;
+  /** Optional fetch implementation for MCP webhook delivery (injectable in tests). */
+  webhookFetch?: typeof fetch;
+  /** Allow http://localhost webhook URLs in tests only. */
+  allowInsecureWebhookLocal?: boolean;
 }) {
   const { directory, config, agents, groups, files } = deps;
+  const webhookFetch = deps.webhookFetch ?? fetch;
+  const allowInsecureWebhookLocal = deps.allowInsecureWebhookLocal === true;
   const db = markChanges(deps.db);
   const tagSource = deps.tags;
   const tagsTtlMs = config.tagsTtlMs ?? TAGS_TTL_MS;
@@ -1595,7 +1617,7 @@ export function createServer(deps: {
     }
     if (created && refs.some((ref) => ref.kind === "resource")) forgetSpaces();
     // Whoever it tags is told, and so is whoever wrote the Post it answers and the one the thread began with.
-    if (created)
+    if (created) {
       await notify(
         ctx,
         { actorId: ctx.caller.id, spaceId: created.space_id, postId: created.id, newPost: !input.parentId },
@@ -1604,6 +1626,22 @@ export function createServer(deps: {
           "post.reply": [created.parent_author, created.root_author],
         },
       );
+      await emitMcpEvent({
+        name: "pronto.post.created",
+        spaceId: created.space_id,
+        topicTags: tags,
+        data: {
+          postId: created.id,
+          rootId: created.root_id,
+          parentId: input.parentId ?? null,
+          spaceId: created.space_id,
+          authorId: ctx.caller.id,
+          authorKind: ctx.caller.kind,
+          text,
+          tags,
+        },
+      });
+    }
     return { id: post.id };
   }
 
@@ -1899,13 +1937,14 @@ export function createServer(deps: {
         if (external) {
           const ext = ctx.externalAgents.find((row) => row.id === agentId);
           const paused = ext?.paused === true;
+          const turnId = `trn_${crypto.randomUUID()}`;
           await db.run([
             {
               sql: `insert into agent_turn (id, post_id, root_id, agent_id, asked_by, session_id, delivery, prompt_text, status, reason, settled_at)
                     values ($1, $2, $3, $4, $5, $6, 'pull', $7, $8, $9, case when $8 = 'failed' then now() end)
                     on conflict (post_id, agent_id) do nothing`,
               params: [
-                `trn_${crypto.randomUUID()}`,
+                turnId,
                 post.id,
                 post.root_id,
                 agentId,
@@ -1917,6 +1956,24 @@ export function createServer(deps: {
               ],
             },
           ]);
+          if (!paused) {
+            await emitMcpEvent({
+              name: "pronto.mention",
+              spaceId: post.space_id,
+              targetActorId: agentId,
+              data: {
+                turnId,
+                postId: post.id,
+                rootId: post.root_id,
+                spaceId: post.space_id,
+                spaceName: space.name,
+                askedBy: ctx.caller.id,
+                prompt: message,
+                guestMode: false,
+                channelKind: null,
+              },
+            });
+          }
           return;
         }
         if (!agents) return;
@@ -2420,6 +2477,21 @@ export function createServer(deps: {
     const after = await oneWidget(ctx, row.id);
     if (mutation.operation === "decide" && mutation.decision && mutation.decision !== before?.value)
       await decided(ctx, after, mutation.decision, mutation.note);
+    await emitMcpEvent({
+      name: "pronto.widget.responded",
+      spaceId: after.space_id,
+      data: {
+        widgetId: after.id,
+        postId: after.post_id,
+        rootId: after.root_id,
+        spaceId: after.space_id,
+        widgetType: after.definition.type,
+        operation: mutation.operation,
+        actorId: ctx.caller.id,
+        decision: mutation.operation === "decide" ? (mutation.decision ?? null) : null,
+        note: mutation.operation === "decide" ? (mutation.note ?? null) : null,
+      },
+    });
     return widgetSnapshot(ctx, after, after.refs);
   }
 
@@ -5101,6 +5173,24 @@ export function createServer(deps: {
       },
     ]);
     turnsPending = true;
+    if (delivery === "pull") {
+      await emitMcpEvent({
+        name: "pronto.mention",
+        spaceId: chat.space_id,
+        targetActorId: chosenAgentId,
+        data: {
+          turnId,
+          postId: mirroredPostId,
+          rootId: mirroredPostId,
+          spaceId: chat.space_id,
+          spaceName: chat.title,
+          askedBy: authorId,
+          prompt,
+          guestMode: chat.has_guests,
+          channelKind: channel.kind,
+        },
+      });
+    }
     return {
       ok: true,
       triggered: true,
@@ -5360,6 +5450,259 @@ export function createServer(deps: {
     return row ?? null;
   }
 
+  type StoredMcpSubRow = {
+    id: string;
+    actor_id: string;
+    actor_kind: "agent" | "person";
+    event_name: McpEventName;
+    arguments: Record<string, unknown>;
+    callback_url: string;
+    secret: string;
+    bound_space_id: string | null;
+  };
+
+  /** Records an MCP SEP-3415 event in the workspace log and dispatches active matching webhooks. */
+  async function emitMcpEvent(event: {
+    name: McpEventName;
+    spaceId?: string | null;
+    targetActorId?: string | null;
+    topicTags?: string[];
+    data: Record<string, unknown>;
+  }): Promise<void> {
+    const eventId = `evt_${crypto.randomUUID()}`;
+    const [inserted] = (await deps.db.run([
+      {
+        sql: `insert into mcp_event (id, name, space_id, target_actor_id, topic_tags, data)
+              values ($1, $2, $3, $4, $5::text[], $6::jsonb)
+              returning json_build_object(
+                'seq', seq,
+                'id', id,
+                'name', name,
+                'space_id', space_id,
+                'target_actor_id', target_actor_id,
+                'topic_tags', topic_tags,
+                'data', data,
+                'created_at', created_at
+              )::text as data`,
+        params: [
+          eventId,
+          event.name,
+          event.spaceId ?? null,
+          event.targetActorId ?? null,
+          event.topicTags ?? [],
+          JSON.stringify(event.data),
+        ],
+      },
+    ])) as [StoredMcpEvent | null];
+    if (!inserted) return;
+    if (inserted.seq % 200 === 0 && inserted.seq > MAX_EVENT_LOG_RETENTION) {
+      await deps.db
+        .run([{ sql: `delete from mcp_event where seq <= $1`, params: [inserted.seq - MAX_EVENT_LOG_RETENTION] }])
+        .catch(() => undefined);
+    }
+    const [subs] = (await deps.db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object(
+                'id', id,
+                'actor_id', actor_id,
+                'actor_kind', actor_kind,
+                'event_name', event_name,
+                'arguments', arguments,
+                'callback_url', callback_url,
+                'secret', secret,
+                'bound_space_id', bound_space_id
+              )), '[]'::json)::text as data
+              from mcp_event_subscription
+              where event_name = $1 and expires_at > now()`,
+        params: [event.name],
+      },
+    ])) as [StoredMcpSubRow[]];
+    if (!subs?.length) return;
+    const cursor = encodeEventCursor(inserted.seq);
+    const occurrence: McpEventOccurrence = {
+      eventId: inserted.id,
+      name: inserted.name,
+      timestamp: new Date(inserted.created_at).toISOString(),
+      data: inserted.data,
+      cursor,
+    };
+    await Promise.all(
+      subs.map(async (sub) => {
+        if (event.name === "pronto.mention" && sub.actor_id !== inserted.target_actor_id) return;
+        const subArgs = sub.arguments && typeof sub.arguments === "object" ? sub.arguments : {};
+        if (!matchesMcpEventArgs(inserted, subArgs, sub.bound_space_id)) return;
+        if (inserted.space_id) {
+          const subCtx = await context({
+            kind: sub.actor_kind,
+            id: sub.actor_id,
+            ...(sub.bound_space_id ? { boundSpaceId: sub.bound_space_id } : {}),
+          }).catch(() => null);
+          if (!subCtx || !subCtx.visible.includes(inserted.space_id)) return;
+        }
+        const ok = await dispatchWebhookEvent(webhookFetch, sub, occurrence);
+        if (ok) {
+          await deps.db
+            .run([
+              {
+                sql: `update mcp_event_subscription set cursor_seq = greatest(cursor_seq, $2), updated_at = now() where id = $1`,
+                params: [sub.id, inserted.seq],
+              },
+            ])
+            .catch(() => undefined);
+        }
+      }),
+    );
+  }
+
+  /** SEP-3415 `events/poll`: returns ordered events after `cursor` that the caller is authorized to see. */
+  async function pollMcpEvents(
+    caller: Caller,
+    params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null; maxEvents?: number },
+  ): Promise<{
+    events: McpEventOccurrence[];
+    cursor: string;
+    hasMore: boolean;
+    truncated: boolean;
+    pollIntervalMs: number;
+  }> {
+    if (!MCP_EVENT_NAMES.has(params.name)) throw new Error(`Unknown event type: ${params.name}`);
+    const eventName = params.name as McpEventName;
+    const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+    const ctx = await context(caller);
+    const [bounds] = (await deps.db.run([
+      {
+        sql: `select json_build_object(
+                'min_seq', coalesce(min(seq), 0),
+                'max_seq', coalesce(max(seq), 0)
+              )::text as data
+              from mcp_event`,
+      },
+    ])) as [{ min_seq: number; max_seq: number }];
+    const minSeq = Number(bounds?.min_seq ?? 0);
+    const maxSeq = Number(bounds?.max_seq ?? 0);
+    const hasCursor = params.cursor !== undefined && params.cursor !== null && params.cursor !== "";
+    if (!hasCursor) {
+      return {
+        events: [],
+        cursor: encodeEventCursor(maxSeq),
+        hasMore: false,
+        truncated: false,
+        pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
+      };
+    }
+    const cursorSeq = decodeEventCursor(params.cursor);
+    if (cursorSeq === null) throw new Error("Invalid event cursor.");
+    const truncated = minSeq > 0 && cursorSeq > 0 && cursorSeq < minSeq - 1;
+    const limit =
+      typeof params.maxEvents === "number" && Number.isFinite(params.maxEvents)
+        ? Math.min(100, Math.max(1, Math.round(params.maxEvents)))
+        : 50;
+    const [rows] = (await deps.db.run([
+      {
+        sql: `select coalesce(json_agg(row_to_json(t)), '[]'::json)::text as data
+              from (
+                select seq, id, name, space_id, target_actor_id, topic_tags, data, created_at
+                from mcp_event
+                where name = $1
+                  and seq > $2
+                  and ($3::text <> 'pronto.mention' or target_actor_id = $4)
+                  and (space_id is null or space_id = any($5::text[]))
+                order by seq asc
+                limit $6
+              ) t`,
+        params: [eventName, cursorSeq, eventName, caller.id, ctx.visible, limit + 1],
+      },
+    ])) as [StoredMcpEvent[]];
+    const matched = (rows ?? []).filter((row) => matchesMcpEventArgs(row, args, caller.boundSpaceId));
+    const hasMore = matched.length > limit || (rows?.length ?? 0) > limit;
+    const slice = matched.slice(0, limit);
+    const lastSeq = slice.length > 0 ? Number(slice[slice.length - 1]!.seq) : Math.max(cursorSeq, maxSeq);
+    return {
+      events: slice.map((row) => ({
+        eventId: row.id,
+        name: row.name,
+        timestamp: new Date(row.created_at).toISOString(),
+        data: row.data,
+      })),
+      cursor: encodeEventCursor(lastSeq),
+      hasMore,
+      truncated,
+      pollIntervalMs: DEFAULT_POLL_INTERVAL_MS,
+    };
+  }
+
+  /** SEP-3415 `events/subscribe`: registers or refreshes a TTL-scoped webhook subscription. */
+  async function subscribeMcpEvent(
+    caller: Caller,
+    params: {
+      name: string;
+      arguments?: Record<string, unknown>;
+      delivery?: { mode?: string; url?: string; secret?: string };
+      cursor?: string | null;
+      ttlMs?: number;
+    },
+  ): Promise<{ id: string; expiresAt: string; ttlMs: number; cursor: string }> {
+    if (!MCP_EVENT_NAMES.has(params.name)) throw new Error(`Unknown event type: ${params.name}`);
+    const eventName = params.name as McpEventName;
+    if (params.delivery?.mode !== "webhook") throw new Error("Only delivery.mode = 'webhook' is supported by events/subscribe.");
+    const callbackUrl = validateWebhookUrl(params.delivery.url, { allowInsecureLocal: allowInsecureWebhookLocal });
+    const secret = validateWebhookSecret(params.delivery.secret);
+    const ttlMs = clampWebhookTtl(params.ttlMs);
+    const args = params.arguments && typeof params.arguments === "object" ? params.arguments : {};
+    const ctx = await context(caller);
+    if (typeof args.spaceId === "string" && args.spaceId.trim() && !ctx.visible.includes(args.spaceId.trim())) {
+      throw new Error("You cannot subscribe to a Space you do not have access to.");
+    }
+    const [bounds] = (await deps.db.run([
+      { sql: `select coalesce(max(seq), 0)::text as data from mcp_event` },
+    ])) as [string | number];
+    const maxSeq = Number(bounds ?? 0);
+    const requestedCursor = params.cursor ? decodeEventCursor(params.cursor) : null;
+    if (params.cursor && requestedCursor === null) throw new Error("Invalid event cursor.");
+    const cursorSeq = requestedCursor ?? maxSeq;
+    const subId = await subscriptionIdFor(caller.id, eventName, args, callbackUrl);
+    const expiresAt = new Date(Date.now() + ttlMs).toISOString();
+    await deps.db.run([
+      {
+        sql: `delete from mcp_event_subscription where expires_at <= now()`,
+      },
+      {
+        sql: `insert into mcp_event_subscription (
+                id, actor_id, actor_kind, event_name, arguments, callback_url, secret, bound_space_id, cursor_seq, expires_at
+              ) values ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10::timestamptz)
+              on conflict (id) do update set
+                secret = excluded.secret,
+                bound_space_id = excluded.bound_space_id,
+                expires_at = excluded.expires_at,
+                updated_at = now()`,
+        params: [
+          subId,
+          caller.id,
+          caller.kind,
+          eventName,
+          JSON.stringify(args),
+          callbackUrl,
+          secret,
+          caller.boundSpaceId ?? null,
+          cursorSeq,
+          expiresAt,
+        ],
+      },
+    ]);
+    return { id: subId, expiresAt, ttlMs, cursor: encodeEventCursor(cursorSeq) };
+  }
+
+  /** SEP-3415 `events/unsubscribe`: removes a webhook subscription owned by the caller. */
+  async function unsubscribeMcpEvent(caller: Caller, id: string): Promise<{ removed: boolean }> {
+    const [removed] = (await deps.db.run([
+      {
+        sql: `delete from mcp_event_subscription where id = $1 and actor_id = $2 returning to_json(id)::text as data`,
+        params: [id, caller.id],
+      },
+    ])) as [string | null];
+    return { removed: Boolean(removed) };
+  }
+
   /** The workspace's change count: it moves whenever anything in the feed changes, whoever changed it. */
   async function changeMark(): Promise<string> {
     const [mark] = (await deps.db.run([
@@ -5381,6 +5724,9 @@ export function createServer(deps: {
     handleSlackEvent,
     readSpaceSite,
     activeGuestBoundSpace,
+    pollMcpEvents,
+    subscribeMcpEvent,
+    unsubscribeMcpEvent,
   };
 }
 

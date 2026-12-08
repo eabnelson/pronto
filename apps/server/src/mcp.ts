@@ -5,6 +5,7 @@
  * one URL and an agent bearer token (`zfagent_...`) — zero central relay.
  */
 import type { Caller, ExternalAgentRow, Server } from "./core";
+import { MCP_EVENTS, MCP_EVENTS_EXTENSION } from "./mcp-events";
 
 export type McpActor = { kind: "agent"; agent: ExternalAgentRow } | { kind: "person"; id: string };
 
@@ -209,18 +210,97 @@ export async function handleMcpRequest(
   if (method === "notifications/initialized" || method === "notifications/cancelled")
     return { status: 202, body: null };
   if (method === "ping") return { status: 200, body: ok(req.id, {}) };
+  const caller: Caller =
+    resolved.kind === "agent"
+      ? {
+          kind: "agent",
+          id: resolved.agent.id,
+          via: { kind: "agent", label: resolved.agent.runtime },
+          ...(boundSpaceId ? { boundSpaceId } : {}),
+        }
+      : {
+          kind: "person",
+          id: resolved.id,
+          via: { kind: "mcp", label: "MCP" },
+          ...(boundSpaceId ? { boundSpaceId } : {}),
+        };
+
   if (method === "initialize") {
     return {
       status: 200,
       body: ok(req.id, {
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: {
+          tools: {},
+          extensions: {
+            [MCP_EVENTS_EXTENSION]: { listChanged: false },
+          },
+        },
         serverInfo: { name: "pronto-zo-feed", version: "0.1.0" },
         instructions: boundSpaceId
           ? `You are operating in guest-contained channel mode strictly limited to Space ${boundSpaceId}. Use pronto_feed_read, pronto_post_create, and pronto_space_site_publish within this Space only.`
-          : "You are connected to a Zo workspace's Pronto Feed. Call pronto_guide to orient yourself, pronto_mentions_pending to check for unanswered @mentions, pronto_turn_reply to reply in threads, pronto_space_site_publish to publish Space websites, and pronto_channel_send to notify bound channel chats.",
+          : "You are connected to a Zo workspace's Pronto Feed. Call pronto_guide to orient yourself, subscribe to Pronto events via events/list (SEP-3415 webhook or poll) or call pronto_mentions_pending to check for unanswered @mentions, pronto_turn_reply to reply in threads, pronto_space_site_publish to publish Space websites, and pronto_channel_send to notify bound channel chats.",
       }),
     };
+  }
+  if (method === "events/list") {
+    return {
+      status: 200,
+      body: ok(req.id, {
+        resultType: "complete",
+        events: MCP_EVENTS,
+      }),
+    };
+  }
+  if (method === "events/poll") {
+    const params = req.params ?? {};
+    try {
+      const result = await server.pollMcpEvents(caller, {
+        name: typeof params.name === "string" ? params.name : "",
+        ...(params.arguments && typeof params.arguments === "object"
+          ? { arguments: params.arguments as Record<string, unknown> }
+          : {}),
+        ...(typeof params.cursor === "string" || params.cursor === null ? { cursor: params.cursor } : {}),
+        ...(typeof params.maxEvents === "number" ? { maxEvents: params.maxEvents } : {}),
+      });
+      return { status: 200, body: ok(req.id, { resultType: "complete", ...result }) };
+    } catch (error) {
+      return { status: 200, body: err(req.id, -32602, error instanceof Error ? error.message : String(error)) };
+    }
+  }
+  if (method === "events/subscribe") {
+    const params = req.params ?? {};
+    const delivery =
+      params.delivery && typeof params.delivery === "object" ? (params.delivery as Record<string, unknown>) : undefined;
+    try {
+      const result = await server.subscribeMcpEvent(caller, {
+        name: typeof params.name === "string" ? params.name : "",
+        ...(params.arguments && typeof params.arguments === "object"
+          ? { arguments: params.arguments as Record<string, unknown> }
+          : {}),
+        ...(delivery
+          ? {
+              delivery: {
+                ...(typeof delivery.mode === "string" ? { mode: delivery.mode } : {}),
+                ...(typeof delivery.url === "string" ? { url: delivery.url } : {}),
+                ...(typeof delivery.secret === "string" ? { secret: delivery.secret } : {}),
+              },
+            }
+          : {}),
+        ...(typeof params.cursor === "string" || params.cursor === null ? { cursor: params.cursor } : {}),
+        ...(typeof params.ttlMs === "number" ? { ttlMs: params.ttlMs } : {}),
+      });
+      return { status: 200, body: ok(req.id, { resultType: "complete", ...result }) };
+    } catch (error) {
+      return { status: 200, body: err(req.id, -32602, error instanceof Error ? error.message : String(error)) };
+    }
+  }
+  if (method === "events/unsubscribe") {
+    const params = req.params ?? {};
+    const id = typeof params.id === "string" ? params.id : "";
+    if (!id) return { status: 200, body: err(req.id, -32602, "events/unsubscribe requires params.id.") };
+    const result = await server.unsubscribeMcpEvent(caller, id);
+    return { status: 200, body: ok(req.id, { resultType: "complete", ...result }) };
   }
   if (method === "tools/list") {
     const tools = boundSpaceId
@@ -247,20 +327,6 @@ export async function handleMcpRequest(
     string,
     unknown
   >;
-  const caller: Caller =
-    resolved.kind === "agent"
-      ? {
-          kind: "agent",
-          id: resolved.agent.id,
-          via: { kind: "agent", label: resolved.agent.runtime },
-          ...(boundSpaceId ? { boundSpaceId } : {}),
-        }
-      : {
-          kind: "person",
-          id: resolved.id,
-          via: { kind: "mcp", label: "MCP" },
-          ...(boundSpaceId ? { boundSpaceId } : {}),
-        };
 
   try {
     let data: unknown;

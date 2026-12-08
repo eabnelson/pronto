@@ -425,6 +425,41 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `alter table agent_turn add column inbound_attachments jsonb not null default '[]'::jsonb`,
     ],
   },
+  {
+    name: "0009-mcp-events",
+    statements: [
+      // Ordered workspace event log for MCP SEP-3415 (`io.modelcontextprotocol/events`).
+      `create table mcp_event (
+        seq bigserial primary key,
+        id text not null unique,
+        name text not null,
+        space_id text,
+        target_actor_id text,
+        topic_tags text[] not null default '{}',
+        data jsonb not null default '{}'::jsonb,
+        created_at timestamptz not null default now()
+      )`,
+      `create index mcp_event_name_seq on mcp_event (name, seq)`,
+      `create index mcp_event_created_at on mcp_event (created_at)`,
+      // Active TTL-scoped webhook subscriptions created via `events/subscribe`.
+      `create table mcp_event_subscription (
+        id text primary key,
+        actor_id text not null,
+        actor_kind text not null check (actor_kind in ('agent', 'person')),
+        event_name text not null,
+        arguments jsonb not null default '{}'::jsonb,
+        callback_url text not null,
+        secret text not null,
+        bound_space_id text,
+        cursor_seq bigint not null default 0,
+        expires_at timestamptz not null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      )`,
+      `create index mcp_event_sub_name_exp on mcp_event_subscription (event_name, expires_at)`,
+      `create index mcp_event_sub_actor on mcp_event_subscription (actor_id, id)`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

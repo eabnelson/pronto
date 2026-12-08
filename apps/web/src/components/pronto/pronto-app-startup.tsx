@@ -6,8 +6,9 @@ import { ProntoStartup } from "./pronto-startup";
 
 export function ProntoAppStartup({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  // Demo and static docs pages render immediately without a full-screen splash delay.
+  // Root (`/`), demo, and static docs pages render immediately without a full-screen React splash delay.
   const skip =
+    pathname === "/" ||
     pathname === "/demo" ||
     pathname?.startsWith("/demo/") ||
     pathname === "/docs" ||

@@ -490,7 +490,7 @@ pub fn sign_in(s: &mut State, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     {
         let _ = net;
-        tx.open_url_same_tab("/api/auth/start?next=/app").ok();
+        tx.open_url_same_tab("/api/auth/start?next=/").ok();
     }
     #[cfg(target_os = "ios")]
     {
