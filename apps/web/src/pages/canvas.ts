@@ -68,7 +68,7 @@ export function renderCanvasHtml(version = canvasBuildTag()): string {
   html[data-theme="light"], html[data-theme="light"] body { background: #fff; }
   #splash {
     --pronto-loader-background: #000;
-    --pronto-line-duration: 360ms;
+    --pronto-line-duration: 420ms;
     --pronto-draw-easing: cubic-bezier(0.4, 0, 0.2, 1);
     position: fixed;
     inset: 0;
@@ -79,7 +79,7 @@ export function renderCanvasHtml(version = canvasBuildTag()): string {
     background: #000;
     color: #fff;
     opacity: 1;
-    transition: opacity 140ms ease-out;
+    transition: opacity 180ms ease-out 70ms;
   }
   html[data-theme="light"] #splash {
     --pronto-loader-background: #fff;
@@ -87,16 +87,29 @@ export function renderCanvasHtml(version = canvasBuildTag()): string {
     color: #000;
   }
   html[data-embedded="1"] #splash { display: none; }
-  #splash .mark { transform: scale(1); transition: transform 160ms cubic-bezier(0.2, 0.65, 0.3, 1); }
+  #splash .mark {
+    transform: scale(1);
+    transition: transform 240ms cubic-bezier(0.2, 0.65, 0.3, 1);
+    will-change: transform;
+  }
   #splash .loader { display: block; }
   #splash .reveal {
     opacity: 0;
     stroke-dashoffset: 1;
+  }
+  #splash[data-drawing] .reveal {
     animation: pronto-reveal var(--pronto-line-duration) var(--pronto-draw-easing) forwards;
   }
-  #splash .reveal.second { animation-delay: 260ms; }
-  #splash[data-exiting] { opacity: 0; pointer-events: none; }
-  #splash[data-exiting] .mark { transform: scale(1.18); }
+  #splash[data-drawing] .reveal.second {
+    animation-delay: var(--pronto-line-duration);
+  }
+  #splash[data-exiting] {
+    opacity: 0;
+    pointer-events: none;
+  }
+  #splash[data-exiting] .mark {
+    transform: scale(1.38);
+  }
   #splash .error {
     font: 15px/1.5 system-ui, -apple-system, sans-serif;
     max-width: 420px;
@@ -110,7 +123,7 @@ export function renderCanvasHtml(version = canvasBuildTag()): string {
     100% { opacity: 1; stroke-dashoffset: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
-    #splash { transition-duration: 100ms; }
+    #splash { transition-duration: 120ms; transition-delay: 0ms; }
     #splash .mark { transition: none; }
     #splash[data-exiting] .mark { transform: none; }
     #splash .reveal { animation: none; opacity: 1; stroke-dashoffset: 0; }
@@ -122,8 +135,9 @@ export function renderCanvasHtml(version = canvasBuildTag()): string {
 <script type="module">
 import init from '${jsUrl}';
 
-const EXIT_MS = 160;
-const REDUCED_EXIT_MS = 100;
+const DRAW_MS = 860;
+const EXIT_MS = 260;
+const REDUCED_EXIT_MS = 120;
 const READY_TIMEOUT_MS = 12000;
 const splash = document.getElementById('splash');
 const embedded = document.documentElement.dataset.embedded === '1';
@@ -141,6 +155,16 @@ window.__prontoReady = () => {
   }
 };
 
+// Paint the logo shell and start the sequential two-line draw animation before WASM instantiation blocks the main thread.
+let drawStartedAt = performance.now();
+if (splash && !embedded) {
+  await new Promise((resolve) => requestAnimationFrame(() => {
+    splash.setAttribute('data-drawing', '');
+    drawStartedAt = performance.now();
+    requestAnimationFrame(resolve);
+  }));
+}
+
 try {
   await init({ module_or_path: '${wasmUrl}' });
   if (!splash || embedded) {
@@ -148,6 +172,11 @@ try {
   } else {
     const reduced = matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     await readyPromise;
+    const elapsed = performance.now() - drawStartedAt;
+    const remaining = reduced ? 0 : Math.max(0, DRAW_MS - elapsed);
+    if (remaining > 0) {
+      await new Promise((resolve) => setTimeout(resolve, remaining));
+    }
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     splash.setAttribute('data-exiting', '');
     await new Promise((resolve) => setTimeout(resolve, reduced ? REDUCED_EXIT_MS : EXIT_MS));
