@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 feed-ui.workspace = true
-rune.workspace = true
+rune = { workspace = true, features = ["accessibility", "embedded-fonts", "metal-backend", "png"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "0.6"

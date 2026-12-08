@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 feed-ui.workspace = true
-rune = { workspace = true, features = ["webgl"] }
+rune = { workspace = true, features = ["embedded-fonts", "webgl"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # The CLI that writes the page's glue must match: `cargo install wasm-bindgen-cli --version 0.2.129 --locked`.
