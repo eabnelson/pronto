@@ -1,6 +1,5 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { Marked } from "marked";
+import { DOCS_CONTENT } from "../server/docs-content.generated";
 
 export const DOCS = {
   index: {
@@ -48,12 +47,12 @@ function escapeHtml(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-export async function readDoc(name: DocName): Promise<string> {
-  return readFile(path.join(process.cwd(), "content", "docs", DOCS[name].file), "utf8");
+export function readDoc(name: DocName): string {
+  return DOCS_CONTENT[name];
 }
 
-export async function rawDocResponse(name: DocName): Promise<Response> {
-  return new Response(await readDoc(name), {
+export function rawDocResponse(name: DocName): Response {
+  return new Response(readDoc(name), {
     headers: { "content-type": "text/markdown; charset=utf-8", "cache-control": "public, max-age=300" },
   });
 }

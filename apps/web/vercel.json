@@ -1,18 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "hono",
+  "framework": null,
   "buildCommand": "bun run build",
+  "outputDirectory": "public",
   "functions": {
-    "index.mjs": {
-      "maxDuration": 120,
-      "includeFiles": "content/docs/**"
+    "api/index.mjs": {
+      "maxDuration": 120
     }
   },
-  "rewrites": [
-    { "source": "/Inter-Regular.ttf", "destination": "/app/Inter-Regular.ttf" },
-    { "source": "/Inter-Medium.ttf", "destination": "/app/Inter-Medium.ttf" },
-    { "source": "/Inter-SemiBold.ttf", "destination": "/app/Inter-SemiBold.ttf" }
-  ],
   "redirects": [
     {
       "source": "/demo",
@@ -46,6 +41,15 @@
       "source": "/download/appcast.xml",
       "destination": "https://downloads.pronto.ooo/mac/appcast.xml",
       "permanent": false
+    }
+  ],
+  "rewrites": [
+    { "source": "/Inter-Regular.ttf", "destination": "/app/Inter-Regular.ttf" },
+    { "source": "/Inter-Medium.ttf", "destination": "/app/Inter-Medium.ttf" },
+    { "source": "/Inter-SemiBold.ttf", "destination": "/app/Inter-SemiBold.ttf" },
+    {
+      "source": "/((?!app/|agent-icons/|agent-setup\\.md|icon-.*\\.png|apple-touch-icon\\.png|Inter-.*\\.ttf).*)",
+      "destination": "/api"
     }
   ],
   "headers": [

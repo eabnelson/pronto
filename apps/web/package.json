@@ -3,12 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "index.mjs",
   "scripts": {
     "prepare:gen": "bun run ../server/scripts/template.ts && bun run scripts/canvas-tag.ts",
     "predev": "bun run prepare:gen",
     "dev": "bun --hot src/dev.ts",
-    "build": "bun run prepare:gen && bun build src/server-app.ts --target=node --external=hono --external=@zo-feed/server/local --external=@electric-sql/pglite --minify --outfile=index.mjs",
+    "build": "bun run prepare:gen && bun build src/vercel-entry.ts --target=node --external=@zo-feed/server/local --external=@electric-sql/pglite --minify --outfile=api/index.mjs",
     "start": "bun src/dev.ts",
     "pretypecheck": "bun run prepare:gen",
     "typecheck": "tsc --noEmit && tsc --noEmit -p test",
