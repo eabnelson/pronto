@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest an idea or improvement for Pronto
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow or friction you're running into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work across Mac, iOS, and Web?
+    validations:
+      required: true

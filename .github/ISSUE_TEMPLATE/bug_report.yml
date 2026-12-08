@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a bug in Pronto (macOS, iOS, Web, Channels, or Agents)
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS
+        - iOS / iPadOS
+        - Web (pronto.ooo)
+        - Channels (iMessage / WhatsApp / Slack)
+        - Agents / MCP
+        - Workspace Server
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open...
+        2. Tap...
+        3. Observe...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Build / OS version
+      placeholder: e.g. TestFlight build 1996 on iOS 27.2, or macOS 15.4

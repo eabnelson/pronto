@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Pronto Documentation
+    url: https://pronto.ooo/docs
+    about: Setup guides for Spaces, Agents & MCP, Channels, and native apps
+  - name: Security Vulnerability
+    url: https://github.com/eabnelson/pronto/security/advisories/new
+    about: Please report security issues privately through GitHub Security Advisories

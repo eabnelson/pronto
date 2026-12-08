@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 356" width="920" height="356" role="img" aria-label="Pronto architecture diagram">
+  <defs>
+    <style>
+      .t { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif; }
+      .m { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="920" height="356" rx="16" fill="#0c0c0f" stroke="#242429" stroke-width="1"/>
+
+  <!-- Layer 1: Native & Web Clients -->
+  <text x="28" y="34" class="t" font-size="11" font-weight="700" letter-spacing="1.1" fill="#71717a">CLIENTS</text>
+  <rect x="28" y="44" width="204" height="62" rx="12" fill="#15151a" stroke="#2a2a32"/>
+  <text x="44" y="70" class="t" font-size="14" font-weight="700" fill="#f5f5f7">macOS</text>
+  <text x="44" y="89" class="m" font-size="11" fill="#8e8e93">apps/mac · Metal</text>
+
+  <rect x="248" y="44" width="204" height="62" rx="12" fill="#15151a" stroke="#2a2a32"/>
+  <text x="264" y="70" class="t" font-size="14" font-weight="700" fill="#f5f5f7">iOS &amp; iPadOS</text>
+  <text x="264" y="89" class="m" font-size="11" fill="#8e8e93">apps/ios · Metal + Share</text>
+
+  <rect x="468" y="44" width="204" height="62" rx="12" fill="#15151a" stroke="#2a2a32"/>
+  <text x="484" y="70" class="t" font-size="14" font-weight="700" fill="#f5f5f7">Web Canvas</text>
+  <text x="484" y="89" class="m" font-size="11" fill="#8e8e93">apps/canvas · wasm32/WebGPU</text>
+
+  <rect x="688" y="44" width="204" height="62" rx="12" fill="#15151a" stroke="#2a2a32"/>
+  <text x="704" y="70" class="t" font-size="14" font-weight="700" fill="#f5f5f7">Web Host &amp; Docs</text>
+  <text x="704" y="89" class="m" font-size="11" fill="#8e8e93">apps/web · OAuth + /docs</text>
+
+  <!-- Connector arrows -->
+  <line x1="130" y1="106" x2="130" y2="132" stroke="#3f3f46" stroke-width="1.5"/>
+  <line x1="350" y1="106" x2="350" y2="132" stroke="#3f3f46" stroke-width="1.5"/>
+  <line x1="570" y1="106" x2="570" y2="132" stroke="#3f3f46" stroke-width="1.5"/>
+
+  <!-- Layer 2: Shared Rust + Rune Crates -->
+  <rect x="28" y="132" width="644" height="68" rx="12" fill="#111827" stroke="#1d4ed8" stroke-opacity="0.55"/>
+  <text x="44" y="156" class="t" font-size="13.5" font-weight="700" fill="#e5e7eb">Shared Rust + Rune UI &amp; Client</text>
+  <text x="44" y="177" class="m" font-size="11.5" fill="#93c5fd">crates/feed-ui   ·   crates/feed-client   ·   crates/feed-model</text>
+
+  <!-- Local Bridges on right -->
+  <rect x="688" y="132" width="204" height="68" rx="12" fill="#131c16" stroke="#22c55e" stroke-opacity="0.45"/>
+  <text x="704" y="156" class="t" font-size="13.5" font-weight="700" fill="#e5e7eb">Local Relays</text>
+  <text x="704" y="177" class="m" font-size="11" fill="#86efac">channels · local-agent</text>
+
+  <!-- Connector arrows to workspace backend -->
+  <line x1="350" y1="200" x2="350" y2="236" stroke="#3f3f46" stroke-width="1.5"/>
+  <line x1="790" y1="200" x2="790" y2="236" stroke="#3f3f46" stroke-width="1.5"/>
+  <text x="364" y="222" class="m" font-size="10.5" fill="#71717a">HTTPS + PKCE Bearer / Cookie</text>
+  <text x="646" y="222" class="m" font-size="10.5" fill="#71717a">MCP + Channel API</text>
+
+  <!-- Layer 3: Workspace-Owned Backend -->
+  <rect x="28" y="236" width="864" height="92" rx="12" fill="#15151a" stroke="#3f3f46"/>
+  <text x="46" y="262" class="t" font-size="14" font-weight="700" fill="#f5f5f7">Your Zo Workspace (apps/server)</text>
+  <text x="46" y="282" class="t" font-size="12" fill="#a1a1aa">Every Space, Post, reply, upload, widget, and agent turn lives inside your workspace — zero central database.</text>
+  <rect x="46" y="294" width="174" height="22" rx="6" fill="#202027"/>
+  <text x="58" y="309" class="m" font-size="10.5" fill="#d4d4d8">Zo Function + Database</text>
+  <rect x="230" y="294" width="152" height="22" rx="6" fill="#202027"/>
+  <text x="242" y="309" class="m" font-size="10.5" fill="#d4d4d8">Knowledge Media</text>
+  <rect x="392" y="294" width="176" height="22" rx="6" fill="#202027"/>
+  <text x="404" y="309" class="m" font-size="10.5" fill="#d4d4d8">Streamable HTTP /mcp</text>
+  <rect x="578" y="294" width="206" height="22" rx="6" fill="#202027"/>
+  <text x="590" y="309" class="m" font-size="10.5" fill="#d4d4d8">iMessage · WhatsApp · Slack</text>
+</svg>
