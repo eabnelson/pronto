@@ -184,7 +184,7 @@ async function providerPreview(url: URL, signal: AbortSignal) {
   const video = youtubeVideoId(url),
     post = xPost(url),
     tiktok = isTikTok(url);
-  if (!video && !post && !tiktok) return;
+  if (!video && !post && !tiktok) return undefined;
   const endpoint = new URL(
     video
       ? "https://www.youtube.com/oembed"
