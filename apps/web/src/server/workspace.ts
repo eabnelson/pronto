@@ -191,9 +191,11 @@ async function send(session: Session | null, workspaceId: string, request: Actio
       typeof request.as === "string" && /^usr_(alex|sam|jo)$/u.test(request.as) ? request.as : LOCAL_SESSION.person.id;
     const caller: Caller = { kind: "person", id: who, via: { kind: "web", label: null } };
     const result: ActionEnvelope = await answer(server, caller, request, id);
-    if (result.ok) return { status: 200, body: result };
-    const { status, ...rest } = result;
-    return { status, body: rest };
+    if ("status" in result) {
+      const { status, ...rest } = result;
+      return { status, body: rest };
+    }
+    return { status: 200, body: result };
   }
   const refuse = (status: number, code: string, message: string): ActionReply => ({
     status,

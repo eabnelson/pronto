@@ -23,7 +23,8 @@ export function youtubeVideoId(url: URL): string | undefined {
 }
 
 export function xPost(url: URL): { handle: string | undefined; id: string } | undefined {
-  if (!["x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"].includes(url.hostname)) return;
+  if (!["x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"].includes(url.hostname))
+    return undefined;
   const match = url.pathname.match(/^\/(?:([\w]{1,15})\/status|i\/web\/status)\/(\d+)(?:\/|$)/);
   return match ? { handle: match[1], id: match[2]! } : undefined;
 }
