@@ -97,7 +97,9 @@ async function publishBuild(
     throw new Error(`Build ${buildNumber} is invalid or expired (${build.attributes?.processingState ?? "unknown"}).`);
   }
 
-  const detail = doc.included?.find((r) => r.type === "buildBetaDetails");
+  const detail =
+    doc.included?.find((r) => r.type === "buildBetaDetails") ??
+    one(await api(`/v1/builds/${build.id}/buildBetaDetail`));
   if (!detail) throw new Error("Apple did not return buildBetaDetails for the build.");
   const review = doc.included?.find((r) => r.type === "betaAppReviewSubmissions");
   if (review?.attributes?.betaReviewState === "REJECTED") {
