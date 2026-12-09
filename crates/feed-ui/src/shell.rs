@@ -354,7 +354,10 @@ fn header(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
         _ => bar,
     };
 
-    if !matches!(s.route, Route::Spaces | Route::Contacts | Route::Channel(_)) {
+    if !matches!(
+        s.route,
+        Route::Spaces | Route::Contacts | Route::Channel(_) | Route::Settings
+    ) {
         bar = bar.child(column_add_button(
             "header/add-column",
             0,
@@ -1017,6 +1020,7 @@ fn title(s: &State, feed: &FeedState) -> String {
             .iter()
             .find(|c| c.id == *id)
             .map_or_else(|| "Channel".into(), |c| c.name.clone()),
+        Route::Settings => "Settings".into(),
     }
 }
 
@@ -1336,91 +1340,19 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 }
             }
         }
-        let mode_label = match s.appearance {
-            Appearance::System => "Auto",
-            Appearance::Light => "Light",
-            Appearance::Dark => "Dark",
-        };
-        let theme_glyph = if t.dark { &glyphs::MOON } else { &glyphs::SUN };
-        list = list
-            .child(
-                text("Settings")
-                    .font(t.ty.section)
-                    .color(t.muted)
-                    .mx(10.0)
-                    .mt(20.0)
-                    .mb(6.0),
-            )
-            .child(
-                bridged_pill(
-                    s,
-                    t,
-                    open,
-                    "nav/settings/appearance",
-                    mode_label,
-                    false,
-                    icon(theme_glyph, 20.0).color(t.text),
-                    0,
-                )
-                .label(format!("Appearance: {mode_label}. Click to toggle."))
-                .on_press(|s: &mut State| {
-                    s.appearance = match s.appearance {
-                        Appearance::System => Appearance::Light,
-                        Appearance::Light => Appearance::Dark,
-                        Appearance::Dark => Appearance::System,
-                    };
-                }),
-            );
-        if cfg!(target_arch = "wasm32") {
-            list = list.child(
-                bridged_pill(
-                    s,
-                    t,
-                    open,
-                    "nav/settings/native-app",
-                    "Native app",
-                    false,
-                    icon(&glyphs::DOWNLOAD, 20.0).color(t.text),
-                    0,
-                )
-                .on_press(|s: &mut State| {
-                    s.modal = Some(Modal::NativeApp);
-                }),
-            );
-        }
-        if let Some(net) = &s.net {
-            let docs_url = format!("{}/docs", net.server.origin);
-            list = list
-                .child(
-                    bridged_pill(
-                        s,
-                        t,
-                        open,
-                        "nav/settings/docs",
-                        "Docs",
-                        false,
-                        icon(&glyphs::EXTERNAL, 20.0).color(t.text),
-                        0,
-                    )
-                    .on_press_tx(move |_: &mut State, tx| {
-                        tx.open_url(&docs_url).ok();
-                    }),
-                )
-                .child(
-                    bridged_pill(
-                        s,
-                        t,
-                        open,
-                        "nav/settings/sign-out",
-                        "Sign out",
-                        false,
-                        icon(&glyphs::LOGOUT, 20.0).color(t.text),
-                        0,
-                    )
-                    .on_press(link::sign_out),
-                );
-        }
     }
+
+    let settings_btn = nav_row(
+        s,
+        t,
+        open,
+        "nav/settings",
+        &glyphs::SETTINGS,
+        "Settings",
+        is(Route::Settings),
+        0,
+    )
+    .on_press(|s: &mut State| s.go(Route::Settings));
 
     let mut nav = col()
         .key("sidebar")
@@ -1440,7 +1372,8 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 .center_y()
                 .child(brand_item(s, feed, t, open)),
         )
-        .child(list);
+        .child(list)
+        .child(row().w_full().pt(8.0).child(settings_btn));
 
     if drawer {
         nav = nav.fill(t.canvas);
@@ -2675,79 +2608,40 @@ fn phone_sidebar(
             .child(section_group(app_rows));
     }
 
-    let mode_label = match s.appearance {
-        Appearance::System => "Auto",
-        Appearance::Light => "Light",
-        Appearance::Dark => "Dark",
-    };
-    let mode_icon = if t.dark { &glyphs::MOON } else { &glyphs::SUN };
-    let mut settings_rows = vec![
-        row()
-            .key("phone-nav/appearance")
-            .w_full()
-            .h(46.0)
-            .px(14.0)
-            .gap(12.0)
-            .center_y()
-            .hover_fill(card_hover)
-            .role("button")
-            .label(format!("Appearance: {mode_label}. Tap to switch."))
-            .focusable(sidebar_focus)
-            .on_press(|s: &mut State| {
-                s.appearance = match s.appearance {
-                    Appearance::System => Appearance::Light,
-                    Appearance::Light => Appearance::Dark,
-                    Appearance::Dark => Appearance::System,
-                };
-            })
-            .child(icon_slot(mode_icon, 19.0, t.text))
-            .child(text(mode_label).font(row_font).color(t.text).grow(1.0)),
-    ];
-    if cfg!(target_arch = "wasm32") {
-        settings_rows.push(
+    let settings_active = s.route == Route::Settings;
+    let settings_footer = col()
+        .w_full()
+        .px(8.0)
+        .pt(8.0)
+        .pb(bottom.max(16.0))
+        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
+        .on_press(|_: &mut State| {})
+        .child(
             row()
-                .key("phone-nav/native-app")
+                .key("phone-nav/settings")
                 .w_full()
                 .h(46.0)
                 .px(14.0)
                 .gap(12.0)
+                .radius(12.0)
+                .continuous_corners()
                 .center_y()
+                .fill(if settings_active {
+                    card_hover
+                } else {
+                    Color::TRANSPARENT
+                })
                 .hover_fill(card_hover)
                 .role("button")
-                .label("Native app")
+                .label("Settings")
                 .focusable(sidebar_focus)
                 .on_press(|s: &mut State| {
                     s.sidebar_open = false;
-                    s.modal = Some(Modal::NativeApp);
+                    s.go(Route::Settings);
                 })
-                .child(icon_slot(&glyphs::DOWNLOAD, 19.0, t.text))
-                .child(text("Native app").font(row_font).color(t.text).grow(1.0)),
+                .child(icon_slot(&glyphs::SETTINGS, 19.0, t.text))
+                .child(text("Settings").font(row_font).color(t.text).grow(1.0)),
         );
-    }
-    if s.net.is_some() {
-        settings_rows.push(
-            row()
-                .key("phone-nav/sign-out")
-                .w_full()
-                .h(46.0)
-                .px(14.0)
-                .gap(12.0)
-                .center_y()
-                .hover_fill(card_hover)
-                .role("button")
-                .label("Sign out")
-                .focusable(sidebar_focus)
-                .on_press(|s: &mut State| {
-                    s.sidebar_open = false;
-                    link::sign_out(s);
-                })
-                .child(icon_slot(&glyphs::LOGOUT, 19.0, t.text))
-                .child(text("Sign out").font(row_font).color(t.text).grow(1.0)),
-        );
-    }
-    content = content
-        .child(section_title("Settings"))
-        .child(section_group(settings_rows));
 
     let bg_fade = el()
         .key("phone/sidebar-bg")
@@ -2773,13 +2667,20 @@ fn phone_sidebar(
 
     let scroll_col = col()
         .key("phone/sidebar-scroll")
-        .w(drawer_w)
-        .h_full()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
         .scroll(ScrollSpec::default())
         .on_press(|_: &mut State| {})
+        .child(content);
+
+    let drawer_col = col()
+        .w(drawer_w)
+        .h_full()
         .role("navigation")
         .label("Pronto navigation")
-        .child(content);
+        .child(scroll_col)
+        .child(settings_footer);
 
     // Tapping the exposed strip to the right of the drawer closes it, while horizontal swipes
     // started here are claimed by `phone/sidebar`'s `claims_drag_axis(true)` handler.
@@ -2802,7 +2703,7 @@ fn phone_sidebar(
         .h_full()
         .absolute(0.0, 0.0)
         .child(bg_fade)
-        .child(scroll_col)
+        .child(drawer_col)
         .child(right_dismiss)
 }
 
@@ -3739,11 +3640,12 @@ pub fn toggle_settings(s: &mut State, _tx: &mut Tx) {
     if s.feed.is_none() || s.modal.is_some() {
         return;
     }
-    let next = !s.settings_open;
     s.close_popovers();
-    s.settings_open = next;
-    if next {
-        s.sidebar_open = true;
+    s.sidebar_open = false;
+    if s.route == Route::Settings {
+        s.go_back();
+    } else {
+        s.go(Route::Settings);
     }
 }
 

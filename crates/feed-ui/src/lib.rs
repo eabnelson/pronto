@@ -20,11 +20,13 @@ use feed_model::{
 use rune::{App, AppSpec, Cx, El, Image, ImageCache, TextEdit, Tx};
 use serde_json::json;
 
+pub mod app_icon;
 mod avatar;
 mod composer;
 pub mod glyphs;
 pub mod link;
 mod mac_channels;
+mod mac_tray;
 mod modals;
 mod photos;
 mod post;
@@ -59,6 +61,8 @@ pub enum Route {
     Search,
     /// A connected messaging channel (iMessage, WhatsApp, or Slack) and its mapped Space chats.
     Channel(String),
+    /// Feed-shaped Settings screen (account, appearance, desktop app icon, local channels).
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -224,6 +228,13 @@ pub struct State {
     pub link_previews_in_flight: usize,
     /// Native macOS channel host state (Full Disk Access / Messages Automation / bundled relays).
     pub mac_channels: mac_channels::MacChannelHost,
+    /// Desktop Dock / App Switcher icon choice (Light black-on-white vs Dark white-on-black).
+    pub app_icon: app_icon::AppIconStyle,
+    /// Native macOS menu bar status item (unread count + live local channels).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_tray: Option<mac_tray::MacTray>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    mac_tray_attempted: bool,
     /// Input buffer for pasting a cross-device approval code on sign-in.
     pub remote_auth_code: TextEdit,
     sample_seq: u64,
@@ -304,6 +315,9 @@ impl State {
             link_preview_queue: VecDeque::new(),
             link_previews_in_flight: 0,
             mac_channels: mac_channels::MacChannelHost::init(),
+            app_icon: app_icon::load_saved(),
+            mac_tray: None,
+            mac_tray_attempted: false,
             remote_auth_code: TextEdit::new(""),
             sample_seq: 1,
         }
@@ -1129,6 +1143,12 @@ impl State {
             post_id: post_id.to_owned(),
         });
         link::load_likes(self, post_id);
+    }
+
+    pub fn set_app_icon(&mut self, style: app_icon::AppIconStyle) {
+        self.app_icon = style;
+        app_icon::save(style);
+        app_icon::apply(style);
     }
 
     pub fn unread_notifications(&self, feed: &FeedState) -> usize {
@@ -2157,8 +2177,7 @@ pub const SCENES: &[Scene] = &[
         s.hovered_nav = Some("nav/new".into());
     }),
     ("desktop-settings", |s| {
-        s.sidebar_open = true;
-        s.settings_open = true;
+        s.route = Route::Settings;
     }),
     ("share", |s| {
         s.appearance = Appearance::Light;
@@ -2825,8 +2844,10 @@ fn spec() -> AppSpec<State> {
             s.images = Some(ImageCache::new(waker));
             photos::want(s);
             video::want(s);
+            mac_tray::sync(s);
         }),
         poll: Some(|s: &mut State, _, _: &mut Tx| {
+            mac_tray::sync(s);
             photos::poll(s) | s.poll_outbox() | video::poll(s)
         }),
         ..AppSpec::new("Pronto", (1280.0, 860.0), State::sample, view)
@@ -3139,10 +3160,10 @@ mod tests {
             "native iOS/desktop builds must not show Native app download row in phone sidebar"
         );
 
-        // Native builds also hide it in the desktop sidebar & Settings popover.
+        // Native builds also hide it in the desktop sidebar & Settings page.
         let mut ds = State::sample();
         ds.sidebar_open = true;
-        ds.settings_open = true;
+        ds.route = Route::Settings;
         let mut drt = rune::Runtime::new(ds, view, (1280.0, 800.0), rune::Env::new(false, 2.0));
         drt.frame(1.0 / 60.0);
         assert!(
@@ -3151,7 +3172,7 @@ mod tests {
         );
         assert!(
             drt.presented("settings/native-app").is_none(),
-            "native desktop builds must not show Native app download item in settings popover"
+            "native desktop builds must not show Native app download item on Settings page"
         );
     }
 
@@ -3389,5 +3410,50 @@ mod tests {
                 .unwrap()
                 .is_playing()
         );
+    }
+
+    #[test]
+    fn settings_page_renders_like_feed_and_switches_appearance_and_icon() {
+        let mut s = State::sample();
+        s.sidebar_open = true;
+        let mut rt = rune::Runtime::new(s, view, (1280.0, 860.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+
+        // Clicking Settings in the desktop sidebar navigates to Route::Settings.
+        assert!(rt.presented("nav/settings").is_some());
+        rt.click("nav/settings");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.route, Route::Settings);
+        assert!(rt.presented("screen/settings").is_some());
+
+        // Switching Appearance updates state directly.
+        rt.click("settings/dark");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.appearance, Appearance::Dark);
+        rt.click("settings/light");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.appearance, Appearance::Light);
+
+        // On macOS, desktop App Icon options render and toggle AppIconStyle.
+        if cfg!(target_os = "macos") {
+            assert!(rt.presented("settings/icon/light").is_some());
+            assert!(rt.presented("settings/icon/dark").is_some());
+            assert_eq!(app_icon::AppIconStyle::parse("dark"), Some(app_icon::AppIconStyle::Dark));
+            assert_eq!(app_icon::AppIconStyle::parse("light"), Some(app_icon::AppIconStyle::Light));
+        }
+
+        // Mobile sidebar also routes cleanly to Route::Settings.
+        let mut ps = State::sample();
+        ps.sidebar_open = true;
+        let mut prt = rune::Runtime::new(ps, view, (402.0, 874.0), rune::Env::new(false, 3.0));
+        for _ in 0..30 {
+            prt.frame(1.0 / 60.0);
+        }
+        assert!(prt.presented("phone-nav/settings").is_some());
+        prt.click("phone-nav/settings");
+        prt.frame(1.0 / 60.0);
+        assert_eq!(prt.state.route, Route::Settings);
+        assert!(!prt.state.sidebar_open);
+        assert!(prt.presented("screen/settings").is_some());
     }
 }

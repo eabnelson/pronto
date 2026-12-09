@@ -64,6 +64,37 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
     root.dataset.embedded = "1";
   }
 
+  // Guard WebGPU video uploads against Chromium throwing OperationError when a <video>
+  // reports readyState >= 2 before a backing GPU frame exists (e.g. preload="metadata" or
+  // right before the first requestVideoFrameCallback). Without this, wgpu unwraps the
+  // error and panics WASM into a permanent black canvas.
+  if (typeof GPUQueue !== "undefined" && GPUQueue.prototype && typeof GPUQueue.prototype.copyExternalImageToTexture === "function") {
+    const rawCopy = GPUQueue.prototype.copyExternalImageToTexture;
+    GPUQueue.prototype.copyExternalImageToTexture = function copyExternalImageToTextureSafe(source, destination, copySize) {
+      try {
+        return rawCopy.call(this, source, destination, copySize);
+      } catch (err) {
+        const media = source && source.source;
+        if (typeof HTMLVideoElement !== "undefined" && media instanceof HTMLVideoElement) {
+          // On paused preload="metadata" clips, a tiny seek forces Chromium to decode frame 0
+          // and fire "seeked", which Rune catches to upload the real first-frame thumbnail.
+          if (media.paused && media.currentTime === 0 && !media.__prontoPosterNudged) {
+            media.__prontoPosterNudged = true;
+            try {
+              const dur = media.duration;
+              media.currentTime = Number.isFinite(dur) && dur > 0 ? Math.min(0.01, dur / 2) : 0.01;
+            } catch {}
+          }
+          if (!(err && (err.name === "OperationError" || err.name === "InvalidStateError"))) {
+            console.warn("Skipped video GPU texture copy:", err);
+          }
+          return;
+        }
+        throw err;
+      }
+    };
+  }
+
   // Overlap the initial session + feed API fetch with WASM download & GPU boot so the feed is already in memory when Rust starts.
   const initialSession = ${bootstrapJson};
   if (initialSession && !params.has("sample")) {
@@ -144,7 +175,7 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
   html[data-theme="light"], html[data-theme="light"] body { background: #fff; }
   #splash {
     --pronto-loader-background: #000;
-    --pronto-line-duration: 420ms;
+    --pronto-cycle-duration: 2600ms;
     --pronto-draw-easing: cubic-bezier(0.4, 0, 0.2, 1);
     position: fixed;
     inset: 0;
@@ -155,7 +186,7 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
     background: #000;
     color: #fff;
     opacity: 1;
-    transition: opacity 180ms ease-out 70ms;
+    transition: opacity 280ms ease-out 40ms;
     will-change: opacity;
   }
   html[data-theme="light"] #splash {
@@ -168,12 +199,28 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
     position: relative;
     width: 80px;
     height: 80px;
+    opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
-    transition: transform 240ms cubic-bezier(0.2, 0.65, 0.3, 1);
-    will-change: transform;
+    transition:
+      transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 220ms ease-out 40ms;
+    will-change: transform, opacity;
+  }
+  #splash .mark-in {
+    width: 100%;
+    height: 100%;
+    will-change: transform, opacity;
+    animation: pronto-mark-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  #splash .mark-pulse {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    will-change: transform, opacity;
+    animation: pronto-mark-breathe var(--pronto-cycle-duration) ease-in-out 140ms infinite;
   }
   #splash .loader { display: block; width: 80px; height: 80px; }
-  /* GPU-composited wipe curtains over each squiggle band so the draw stays silky even while WASM boots on the main thread. */
+  /* GPU-composited wipe curtains over each squiggle band so the draw loops smoothly on the compositor thread while WASM & feed load. */
   #splash .band {
     position: absolute;
     overflow: hidden;
@@ -187,17 +234,18 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
     background: currentColor;
     transform: translate3d(0%, 0, 0);
     will-change: transform;
-    animation: pronto-wipe var(--pronto-line-duration) var(--pronto-draw-easing) forwards;
+    animation: pronto-wipe var(--pronto-cycle-duration) var(--pronto-draw-easing) 140ms infinite both;
   }
   #splash .band-1 .curtain {
-    animation-delay: var(--pronto-line-duration);
+    animation-delay: 460ms;
   }
   #splash[data-exiting] {
     opacity: 0;
     pointer-events: none;
   }
   #splash[data-exiting] .mark {
-    transform: translate3d(0, 0, 0) scale(1.38);
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(1.24);
   }
   #splash .error {
     font: 15px/1.5 system-ui, -apple-system, sans-serif;
@@ -206,30 +254,48 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
     text-align: center;
     opacity: 0.85;
   }
+  @keyframes pronto-mark-in {
+    from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.9); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes pronto-mark-breathe {
+    0%, 100% { transform: scale(1); opacity: 0.94; }
+    46% { transform: scale(1.032); opacity: 1; }
+    78% { transform: scale(0.985); opacity: 0.9; }
+  }
   @keyframes pronto-wipe {
-    from { transform: translate3d(0%, 0, 0); }
-    to { transform: translate3d(103%, 0, 0); }
+    0% { transform: translate3d(0%, 0, 0); }
+    24% { transform: translate3d(104%, 0, 0); }
+    66% { transform: translate3d(104%, 0, 0); }
+    66.01% { transform: translate3d(-104%, 0, 0); }
+    86% { transform: translate3d(0%, 0, 0); }
+    100% { transform: translate3d(0%, 0, 0); }
   }
   @media (prefers-reduced-motion: reduce) {
-    #splash { transition-duration: 120ms; transition-delay: 0ms; }
-    #splash .mark { transition: none; }
+    #splash { transition-duration: 140ms; transition-delay: 0ms; }
+    #splash .mark { transition: opacity 140ms ease-out; }
     #splash[data-exiting] .mark { transform: none; }
-    #splash .curtain { animation: none; transform: translate3d(103%, 0, 0); }
+    #splash .mark-in, #splash .mark-pulse { animation: none; }
+    #splash .curtain { animation: none; transform: translate3d(104%, 0, 0); }
   }
 </style>
 <div id="splash" role="status" aria-label="Loading Pronto">
   <div class="mark">
-    ${PRONTO_MARK_SVG}
-    <div class="band band-0" aria-hidden="true"><div class="curtain"></div></div>
-    <div class="band band-1" aria-hidden="true"><div class="curtain"></div></div>
+    <div class="mark-in">
+      <div class="mark-pulse">
+        ${PRONTO_MARK_SVG}
+        <div class="band band-0" aria-hidden="true"><div class="curtain"></div></div>
+        <div class="band band-1" aria-hidden="true"><div class="curtain"></div></div>
+      </div>
+    </div>
   </div>
 </div>
 <script type="module">
 import init from '${jsUrl}';
 
-const DRAW_MS = 840;
-const EXIT_MS = 260;
-const REDUCED_EXIT_MS = 120;
+const FIRST_DRAW_MS = 1120;
+const EXIT_MS = 340;
+const REDUCED_EXIT_MS = 140;
 const READY_TIMEOUT_MS = 12000;
 const splash = document.getElementById('splash');
 const embedded = document.documentElement.dataset.embedded === '1';
@@ -248,6 +314,56 @@ window.__prontoReady = () => {
   }
 };
 
+// Smoothly reveal any squiggle curtain that happens to be mid-wipe when the app becomes ready,
+// so the logo always exits complete and crisp with zero visual jump.
+async function settleCurtains(root) {
+  const curtains = Array.from(root.querySelectorAll('.curtain'));
+  const pending = [];
+  for (const curtain of curtains) {
+    const width = curtain.offsetWidth || 1;
+    let tx = width;
+    try {
+      const m = new DOMMatrixReadOnly(getComputedStyle(curtain).transform);
+      tx = m.m41;
+    } catch {}
+    const target = tx < 0 ? 'translate3d(-104%, 0, 0)' : 'translate3d(104%, 0, 0)';
+    curtain.style.animation = 'none';
+    if (Math.abs(tx) < width * 0.96 && typeof curtain.animate === 'function') {
+      const anim = curtain.animate(
+        [
+          { transform: 'translate3d(' + tx + 'px, 0, 0)' },
+          { transform: target },
+        ],
+        { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' },
+      );
+      pending.push(anim.finished.catch(() => {}));
+    } else {
+      curtain.style.transform = target;
+    }
+  }
+  const pulse = root.querySelector('.mark-pulse');
+  if (pulse) {
+    try {
+      const st = getComputedStyle(pulse);
+      const t = st.transform;
+      const o = st.opacity;
+      pulse.style.animation = 'none';
+      if (typeof pulse.animate === 'function') {
+        pulse.animate(
+          [
+            { transform: t === 'none' ? 'scale(1)' : t, opacity: o },
+            { transform: 'scale(1)', opacity: '1' },
+          ],
+          { duration: 180, easing: 'ease-out', fill: 'forwards' },
+        );
+      }
+    } catch {}
+  }
+  if (pending.length > 0) {
+    await Promise.all(pending);
+  }
+}
+
 try {
   await init({ module_or_path: '${wasmUrl}' });
   if (!splash || embedded) {
@@ -256,9 +372,12 @@ try {
     const reduced = matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     await readyPromise;
     const elapsed = performance.now() - drawStartedAt;
-    const remaining = reduced ? 0 : Math.max(0, DRAW_MS - elapsed);
+    const remaining = reduced ? 0 : Math.max(0, FIRST_DRAW_MS - elapsed);
     if (remaining > 0) {
       await new Promise((resolve) => setTimeout(resolve, remaining));
+    }
+    if (!reduced) {
+      await settleCurtains(splash);
     }
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     splash.setAttribute('data-exiting', '');

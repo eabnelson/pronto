@@ -17,19 +17,22 @@ fn in_app_bundle() -> bool {
 }
 
 fn main() {
-    if !in_app_bundle() {
-        let _ = rune::set_app_icon(include_bytes!("../AppIcon.icns"));
-    }
-    let origin = std::env::var("ZO_FEED_URL")
-        .ok()
-        .or_else(|| option_env!("ZO_FEED_URL").map(str::to_owned))
-        .map(|url| url.trim_end_matches('/').to_owned())
-        .filter(|url| {
-            url.starts_with("https://")
-                || url.starts_with("http://127.0.0.1")
-                || url.starts_with("http://localhost")
-        })
-        .filter(|_| std::env::var_os("ZO_FEED_SAMPLE").is_none());
+    let _ = feed_ui::app_icon::apply_saved();
+    let sample = std::env::var_os("ZO_FEED_SAMPLE").is_some();
+    let origin = if sample {
+        None
+    } else {
+        std::env::var("ZO_FEED_URL")
+            .ok()
+            .or_else(|| option_env!("ZO_FEED_URL").map(str::to_owned))
+            .map(|url| url.trim_end_matches('/').to_owned())
+            .filter(|url| {
+                url.starts_with("https://")
+                    || url.starts_with("http://127.0.0.1")
+                    || url.starts_with("http://localhost")
+            })
+            .or_else(|| in_app_bundle().then(|| "https://pronto.ooo".to_owned()))
+    };
     feed_ui::run(feed_ui::Config {
         origin,
         share_dir: None,

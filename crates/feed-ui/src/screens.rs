@@ -4,14 +4,18 @@
 //! mark read), Spaces (searchable), Contacts (searchable), and Search (local + server).
 
 use feed_model::{Actor, ActorKind, FeedState, Post, SpaceResource, relative_time};
-use rune::{El, col, el, icon, row, text, text_input};
+use rune::{Color, El, Icon, col, el, icon, row, text, text_input};
 
+use crate::app_icon::AppIconStyle;
 use crate::avatar::{avatar, verified};
 use crate::composer;
+use crate::link;
 use crate::modals::SpaceEditorState;
 use crate::post::{Place, ThreadRail, post_card, zo_resource_meta};
 use crate::shell::rule;
-use crate::{ActivityFilter, FeedColumn, Modal, ProfileTab, Route, State, Theme, glyphs};
+use crate::{
+    ActivityFilter, Appearance, FeedColumn, Modal, ProfileTab, Route, State, Theme, glyphs,
+};
 
 pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
     match &s.route {
@@ -23,6 +27,7 @@ pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         Route::Contacts => contacts(s, feed, t, phone),
         Route::Search => search(s, feed, t, phone),
         Route::Channel(id) => channel_detail(s, feed, id, t, phone),
+        Route::Settings => settings(s, feed, t, phone),
     }
 }
 
@@ -1677,4 +1682,529 @@ fn search(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         return page.child(empty_note(msg, t));
     }
     page.child(posts(s, found, t, phone, ""))
+}
+
+/// Feed-shaped Settings screen: same column rhythm, hairline rules, and rounded controls as the feed.
+fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
+    let g = gutter(t, phone);
+    let mut page = col().key("screen/settings").w_full();
+
+    // 1. Account & Workspace row (matches a feed header item)
+    let handle_line = if feed.me.handle.is_empty() {
+        feed.studio_name.clone()
+    } else {
+        format!("@{} · {}", feed.me.handle, feed.studio_name)
+    };
+    let mut acct_actions = row().gap(8.0).center_y();
+    if s.net.is_some() {
+        acct_actions = acct_actions
+            .child(
+                row()
+                    .key("settings/refresh")
+                    .h(34.0)
+                    .px(12.0)
+                    .gap(6.0)
+                    .radius(17.0)
+                    .center_y()
+                    .fill(t.raised)
+                    .hover_fill(t.hover)
+                    .border(1.0, t.line)
+                    .role("button")
+                    .label("Refresh workspace")
+                    .focusable(true)
+                    .on_press(|s: &mut State| {
+                        link::reset_digest(s);
+                        link::read_feed(s);
+                        s.show_notice("Refreshing…");
+                    })
+                    .child(icon(&glyphs::REFRESH, 14.0).color(t.text))
+                    .child(text("Refresh").font(t.ty.small_strong).color(t.text)),
+            )
+            .child(
+                row()
+                    .key("settings/sign-out")
+                    .h(34.0)
+                    .px(12.0)
+                    .gap(6.0)
+                    .radius(17.0)
+                    .center_y()
+                    .fill(t.raised)
+                    .hover_fill(t.hover)
+                    .border(1.0, t.line)
+                    .role("button")
+                    .label("Sign out")
+                    .focusable(true)
+                    .on_press(link::sign_out)
+                    .child(icon(&glyphs::LOGOUT, 14.0).color(t.text))
+                    .child(text("Sign out").font(t.ty.small_strong).color(t.text)),
+            );
+    }
+
+    let mut account_section = col().w_full().px(g).py(18.0).gap(14.0).child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .center_y()
+            .child(avatar(s, &feed.me, 44.0, t))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(feed.me.name.clone())
+                            .font(t.ty.body_strong)
+                            .color(t.text)
+                            .truncate(),
+                    )
+                    .child(
+                        text(handle_line)
+                            .font(t.ty.small)
+                            .color(t.muted)
+                            .truncate(),
+                    ),
+            )
+            .child(acct_actions),
+    );
+
+    // Optional workspace switcher when signed in with multiple ready workspaces.
+    if let Some(net) = &s.net
+        && let Some(session) = &net.session
+    {
+        let ready: Vec<_> = session.workspaces.iter().filter(|w| w.ready).collect();
+        if ready.len() > 1 {
+            let mut ws_list = col()
+                .w_full()
+                .radius(14.0)
+                .continuous_corners()
+                .clip_rounded(14.0)
+                .border(1.0, t.line);
+            for (idx, ws) in ready.iter().enumerate() {
+                let active = net.workspace.as_deref() == Some(ws.id.as_str());
+                let wid = ws.id.clone();
+                if idx > 0 {
+                    ws_list = ws_list.child(rule(t));
+                }
+                ws_list = ws_list.child(
+                    row()
+                        .key(format!("settings/workspace/{}", ws.id))
+                        .w_full()
+                        .h(44.0)
+                        .px(14.0)
+                        .gap(10.0)
+                        .center_y()
+                        .fill(if active { t.raised } else { Color::TRANSPARENT })
+                        .hover_fill(t.hover)
+                        .role("button")
+                        .label(format!("Switch to {}", ws.name))
+                        .focusable(true)
+                        .on_press(move |s: &mut State| {
+                            link::switch_workspace(s, wid.clone());
+                        })
+                        .child(
+                            text(ws.name.clone())
+                                .font(if active {
+                                    t.ty.small_strong
+                                } else {
+                                    t.ty.small
+                                })
+                                .color(t.text)
+                                .grow(1.0)
+                                .truncate(),
+                        )
+                        .child(if active {
+                            icon(&glyphs::CHECK, 16.0).color(t.text)
+                        } else {
+                            el()
+                        }),
+                );
+            }
+            account_section = account_section.child(ws_list);
+        }
+    }
+    page = page.child(account_section).child(rule(t));
+
+    // 2. Appearance section
+    let appearance_seg = |key: &str, glyph: Option<&'static Icon>, label: &str, mode: Appearance| {
+        let on = s.appearance == mode;
+        let mut btn = row()
+            .key(key.to_owned())
+            .grow(1.0)
+            .h(36.0)
+            .px(10.0)
+            .gap(6.0)
+            .radius(10.0)
+            .continuous_corners()
+            .center()
+            .fill(if on { t.surface } else { Color::TRANSPARENT })
+            .hover_fill(if on { t.surface } else { t.hover })
+            .border(1.0, if on { t.line } else { Color::TRANSPARENT })
+            .role("radio")
+            .label(label.to_owned())
+            .checked(on)
+            .focusable(true)
+            .on_press(move |s: &mut State| {
+                s.appearance = mode;
+            });
+        if let Some(ic) = glyph {
+            btn = btn.child(icon(ic, 15.0).color(if on { t.text } else { t.muted }));
+        }
+        btn.child(
+            text(label.to_owned())
+                .font(if on { t.ty.small_strong } else { t.ty.small })
+                .color(if on { t.text } else { t.muted }),
+        )
+    };
+    let appearance_section = col()
+        .w_full()
+        .px(g)
+        .py(18.0)
+        .gap(12.0)
+        .child(
+            col()
+                .gap(2.0)
+                .child(text("Appearance").font(t.ty.body_strong).color(t.text))
+                .child(
+                    text("Choose how Pronto looks on this device.")
+                        .font(t.ty.small)
+                        .color(t.muted),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .padding(4.0)
+                .gap(4.0)
+                .radius(13.0)
+                .continuous_corners()
+                .fill(t.raised)
+                .border(1.0, t.line)
+                .child(appearance_seg("settings/auto", None, "Auto", Appearance::System))
+                .child(appearance_seg(
+                    "settings/light",
+                    Some(&glyphs::SUN),
+                    "Light",
+                    Appearance::Light,
+                ))
+                .child(appearance_seg(
+                    "settings/dark",
+                    Some(&glyphs::MOON),
+                    "Dark",
+                    Appearance::Dark,
+                )),
+        );
+    page = page.child(appearance_section).child(rule(t));
+
+    // 3. Desktop App Icon section (macOS)
+    if cfg!(target_os = "macos") {
+        let icon_option = |key: &str, style: AppIconStyle, title: &str, subtitle: &str, dark_tile: bool| {
+            let on = s.app_icon == style;
+            let tile_bg = if dark_tile {
+                Color::p3(0.055, 0.055, 0.065)
+            } else {
+                Color::WHITE
+            };
+            let tile_fg = if dark_tile {
+                Color::WHITE
+            } else {
+                Color::p3(0.04, 0.04, 0.05)
+            };
+            let tile_border = if dark_tile {
+                Color::WHITE.alpha(0.18)
+            } else {
+                Color::BLACK.alpha(0.12)
+            };
+            let notice = format!("App icon set to {title}");
+            row()
+                .key(key.to_owned())
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .padding(14.0)
+                .gap(12.0)
+                .center_y()
+                .radius(14.0)
+                .continuous_corners()
+                .fill(if on { t.raised } else { Color::TRANSPARENT })
+                .hover_fill(t.hover)
+                .border(if on { 1.5 } else { 1.0 }, if on { t.text } else { t.line })
+                .role("radio")
+                .label(format!("App icon: {title}"))
+                .checked(on)
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.set_app_icon(style);
+                    s.show_notice(notice.clone());
+                })
+                .child(
+                    row()
+                        .size(44.0, 44.0)
+                        .radius(11.0)
+                        .continuous_corners()
+                        .center()
+                        .fill(tile_bg)
+                        .border(1.0, tile_border)
+                        .child(icon(&glyphs::LOGO, 26.0).color(tile_fg)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(title.to_owned())
+                                .font(t.ty.small_strong)
+                                .color(t.text)
+                                .truncate(),
+                        )
+                        .child(
+                            text(subtitle.to_owned())
+                                .font(t.ty.tiny)
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(if on {
+                    icon(&glyphs::CHECK, 16.0).color(t.text)
+                } else {
+                    el()
+                })
+        };
+
+        let app_icon_section = col()
+            .w_full()
+            .px(g)
+            .py(18.0)
+            .gap(12.0)
+            .child(
+                col()
+                    .gap(2.0)
+                    .child(text("App Icon").font(t.ty.body_strong).color(t.text))
+                    .child(
+                        text("Switch the Pronto Dock and app switcher icon.")
+                            .font(t.ty.small)
+                            .color(t.muted),
+                    ),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .child(icon_option(
+                        "settings/icon/light",
+                        AppIconStyle::Light,
+                        "Black on white",
+                        "Classic light tile",
+                        false,
+                    ))
+                    .child(icon_option(
+                        "settings/icon/dark",
+                        AppIconStyle::Dark,
+                        "White on black",
+                        "Obsidian dark tile",
+                        true,
+                    )),
+            );
+        page = page.child(app_icon_section).child(rule(t));
+    }
+
+    // 4. This Mac — Channels & Menu Bar section (macOS)
+    if s.mac_channels.supported {
+        let host_title = match &s.mac_channels.local_host_name {
+            Some(name) if !name.is_empty() => format!("This Mac · {name}"),
+            _ => "This Mac".to_owned(),
+        };
+        let mut ch_list = col()
+            .w_full()
+            .radius(14.0)
+            .continuous_corners()
+            .clip_rounded(14.0)
+            .border(1.0, t.line);
+        let local_channels: Vec<_> = feed
+            .channels
+            .iter()
+            .filter(|ch| ch.kind == "imessage" || ch.kind == "whatsapp")
+            .collect();
+        for (idx, ch) in local_channels.iter().enumerate() {
+            if idx > 0 {
+                ch_list = ch_list.child(rule(t));
+            }
+            let running = s.mac_channels.is_running_locally(&ch.id);
+            let cid = ch.id.clone();
+            let glyph = if ch.kind == "imessage" {
+                &glyphs::IMESSAGE
+            } else {
+                &glyphs::WHATSAPP
+            };
+            ch_list = ch_list.child(
+                row()
+                    .key(format!("settings/channel/{}", ch.id))
+                    .w_full()
+                    .h(50.0)
+                    .px(14.0)
+                    .gap(12.0)
+                    .center_y()
+                    .hover_fill(t.hover)
+                    .role("button")
+                    .label(format!("Open {} channel settings", ch.name))
+                    .focusable(true)
+                    .on_press(move |s: &mut State| s.go(Route::Channel(cid.clone())))
+                    .child(icon(glyph, 20.0).color(t.text))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .shrink()
+                            .min_w(0.0)
+                            .gap(1.0)
+                            .child(
+                                text(ch.name.clone())
+                                    .font(t.ty.small_strong)
+                                    .color(t.text)
+                                    .truncate(),
+                            )
+                            .child(
+                                row()
+                                    .gap(6.0)
+                                    .center_y()
+                                    .child(
+                                        el().size(7.0, 7.0)
+                                            .radius(3.5)
+                                            .fill(if running { t.success } else { t.muted.alpha(0.45) }),
+                                    )
+                                    .child(
+                                        text(if running {
+                                            "Running on this Mac"
+                                        } else {
+                                            "Not running on this Mac"
+                                        })
+                                        .font(t.ty.tiny)
+                                        .color(t.muted),
+                                    ),
+                            ),
+                    )
+                    .child(icon(&glyphs::FORWARD, 16.0).color(t.muted)),
+            );
+        }
+        let mut mac_section = col()
+            .w_full()
+            .px(g)
+            .py(18.0)
+            .gap(12.0)
+            .child(
+                col()
+                    .gap(2.0)
+                    .child(text(host_title).font(t.ty.body_strong).color(t.text))
+                    .child(
+                        text("The menu bar icon shows unread notifications and live channel status.")
+                            .font(t.ty.small)
+                            .color(t.muted),
+                    ),
+            );
+        if !local_channels.is_empty() {
+            mac_section = mac_section.child(ch_list);
+        }
+        page = page.child(mac_section).child(rule(t));
+    }
+
+    // 5. Native app downloads (Web only)
+    if cfg!(target_arch = "wasm32") {
+        let apps_section = col()
+            .w_full()
+            .px(g)
+            .py(18.0)
+            .gap(12.0)
+            .child(
+                col()
+                    .gap(2.0)
+                    .child(text("Native apps").font(t.ty.body_strong).color(t.text))
+                    .child(
+                        text("Use Pronto natively on macOS and iPhone.")
+                            .font(t.ty.small)
+                            .color(t.muted),
+                    ),
+            )
+            .child(
+                row()
+                    .key("settings/native-app")
+                    .w_full()
+                    .h(48.0)
+                    .px(14.0)
+                    .gap(12.0)
+                    .center_y()
+                    .radius(14.0)
+                    .continuous_corners()
+                    .fill(t.raised)
+                    .hover_fill(t.hover)
+                    .border(1.0, t.line)
+                    .role("button")
+                    .label("Download Pronto for Mac and iPhone")
+                    .focusable(true)
+                    .on_press(|s: &mut State| {
+                        s.modal = Some(Modal::NativeApp);
+                    })
+                    .child(icon(&glyphs::DOWNLOAD, 18.0).color(t.text))
+                    .child(
+                        text("Get Pronto for Mac & iPhone")
+                            .font(t.ty.small_strong)
+                            .color(t.text)
+                            .grow(1.0),
+                    )
+                    .child(icon(&glyphs::FORWARD, 16.0).color(t.muted)),
+            );
+        page = page.child(apps_section).child(rule(t));
+    }
+
+    // 6. Resources & About
+    let mut about = col().w_full().px(g).py(18.0).gap(12.0);
+    if let Some(net) = &s.net {
+        let docs_url = format!("{}/docs", net.server.origin);
+        about = about.child(
+            row()
+                .key("settings/docs")
+                .w_full()
+                .h(46.0)
+                .px(14.0)
+                .gap(12.0)
+                .center_y()
+                .radius(14.0)
+                .continuous_corners()
+                .fill(t.raised)
+                .hover_fill(t.hover)
+                .border(1.0, t.line)
+                .role("button")
+                .label("Open documentation")
+                .focusable(true)
+                .on_press_tx(move |_: &mut State, tx| {
+                    tx.open_url(&docs_url).ok();
+                })
+                .child(icon(&glyphs::BOOK, 18.0).color(t.text))
+                .child(
+                    text("Documentation & MCP guide")
+                        .font(t.ty.small_strong)
+                        .color(t.text)
+                        .grow(1.0),
+                )
+                .child(icon(&glyphs::EXTERNAL, 15.0).color(t.muted)),
+        );
+    }
+    about = about.child(
+        row()
+            .w_full()
+            .px(4.0)
+            .gap(12.0)
+            .center_y()
+            .child(
+                text(format!("Pronto {}", env!("CARGO_PKG_VERSION")))
+                    .font(t.ty.tiny)
+                    .color(t.muted),
+            )
+            .child(
+                text("⌘N New post · ⌘K Search · ⌘, Settings · ⌘R Refresh")
+                    .font(t.ty.tiny)
+                    .color(t.muted),
+            ),
+    );
+    page.child(about)
 }
