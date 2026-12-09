@@ -3609,6 +3609,49 @@ pub fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
 
+    if let Some(crate::Modal::Media { items, index }) = &s.modal {
+        let active_video = items
+            .get(*index)
+            .filter(|m| m.is_video)
+            .map(|m| m.url.clone());
+        let multi = items.len() > 1;
+        match &ev.key {
+            Key::Left => {
+                if multi {
+                    return modals::step_media_lightbox(s, -1);
+                }
+                if let Some(url) = active_video {
+                    let t = s.videos.get(&url).map(|c| c.time()).unwrap_or(0.0);
+                    crate::video::seek(s, &url, (t - 5.0).max(0.0), false);
+                    return true;
+                }
+            }
+            Key::Right => {
+                if multi {
+                    return modals::step_media_lightbox(s, 1);
+                }
+                if let Some(url) = active_video {
+                    let t = s.videos.get(&url).map(|c| c.time()).unwrap_or(0.0);
+                    crate::video::seek(s, &url, t + 5.0, false);
+                    return true;
+                }
+            }
+            Key::Text(t) if t == " " => {
+                if let Some(url) = active_video {
+                    crate::video::toggle_play(s, &url);
+                    return true;
+                }
+            }
+            Key::Text(t) if t.eq_ignore_ascii_case("m") => {
+                if let Some(url) = active_video {
+                    crate::video::toggle_mute(s, &url);
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+
     if ev.key == Key::Enter && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift {
         if s.composer.is_some() {
             s.submit_composer();

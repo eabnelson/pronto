@@ -93,6 +93,7 @@ pub fn want(s: &mut State) {
     for url in wanted {
         request(s, url);
     }
+    crate::video::want(s);
 }
 
 fn bundled_agent_icon(url: &str) -> Option<&'static [u8]> {

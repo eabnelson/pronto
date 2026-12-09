@@ -400,6 +400,14 @@ impl SetupChannelState {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaItem {
+    pub url: String,
+    pub name: String,
+    pub is_video: bool,
+    pub poster: Option<String>,
+}
+
 pub enum Modal {
     Composer,
     MovePost {
@@ -435,8 +443,8 @@ pub enum Modal {
     },
     NativeApp,
     Media {
-        url: String,
-        name: String,
+        items: Vec<MediaItem>,
+        index: usize,
     },
 }
 
@@ -672,7 +680,7 @@ pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
             contact_detail,
         } => link_channel_contact_dialog(s, feed, contact_id, contact_name, contact_detail, t, vp),
         Modal::NativeApp => native_app_dialog(t, vp),
-        Modal::Media { url, name } => media_lightbox(s, url, name, t),
+        Modal::Media { items, index } => media_lightbox(s, items, *index, vp, t),
     }
 }
 
@@ -1762,7 +1770,35 @@ fn actor_spaces_dialog(
     )
 }
 
-fn media_lightbox(s: &State, url: &str, name: &str, t: &Theme) -> El {
+pub fn step_media_lightbox(s: &mut State, delta: isize) -> bool {
+    let Some(Modal::Media { items, index }) = s.modal.as_mut() else {
+        return false;
+    };
+    if items.len() <= 1 {
+        return false;
+    }
+    let cur = *index;
+    let next = (cur as isize + delta).clamp(0, items.len() as isize - 1) as usize;
+    if next == cur {
+        return false;
+    }
+    let leaving_video = items
+        .get(cur)
+        .filter(|m| m.is_video)
+        .map(|m| m.url.clone());
+    *index = next;
+    if let Some(url) = leaving_video {
+        crate::video::pause(s, &url);
+    }
+    true
+}
+
+fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t: &Theme) -> El {
+    let Some(item) = items.get(index).or_else(|| items.first()) else {
+        return el();
+    };
+    let url = item.url.as_str();
+    let name = item.name.as_str();
     let open_href = if url.starts_with("https://") || url.starts_with("http://") {
         Some(url.to_owned())
     } else if url.starts_with('/') {
@@ -1775,7 +1811,10 @@ fn media_lightbox(s: &State, url: &str, name: &str, t: &Theme) -> El {
     } else {
         None
     };
-    let picture = if let Some(photo) = s.photos.get(url).filter(|p| p.size().is_some()) {
+
+    let stage = if item.is_video {
+        crate::post::lightbox_video_stage(s, item, t)
+    } else if let Some(photo) = s.photos.get(url).filter(|p| p.size().is_some()) {
         el().w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -1788,20 +1827,44 @@ fn media_lightbox(s: &State, url: &str, name: &str, t: &Theme) -> El {
             .child(text("Loading image…").font(t.ty.body).color(Color::WHITE))
     };
 
-    let mut top_bar = row().w_full().px(20.0).py(14.0).gap(12.0).center_y().child(
-        text(name.to_owned())
-            .font(t.ty.body_strong)
-            .color(Color::WHITE)
-            .grow(1.0)
-            .truncate(),
-    );
+    let top_pad = vp.top + 12.0;
+    let bottom_pad = vp.bottom.max(16.0);
+    let mut top_bar = row()
+        .w_full()
+        .pt(top_pad)
+        .pb(12.0)
+        .px(16.0)
+        .gap(10.0)
+        .center_y()
+        .child(
+            text(name.to_owned())
+                .font(t.ty.body_strong)
+                .color(Color::WHITE)
+                .grow(1.0)
+                .truncate(),
+        );
+    if items.len() > 1 {
+        top_bar = top_bar.child(
+            row()
+                .h(28.0)
+                .px(10.0)
+                .radius(14.0)
+                .center()
+                .fill(Color::WHITE.alpha(0.14))
+                .child(
+                    text(format!("{} / {}", index + 1, items.len()))
+                        .font(t.ty.tiny)
+                        .color(Color::WHITE),
+                ),
+        );
+    }
     if let Some(href) = open_href {
         top_bar = top_bar.child(
             row()
                 .key("lightbox/open")
                 .h(34.0)
                 .px(12.0)
-                .radius(8.0)
+                .radius(17.0)
                 .center()
                 .fill(Color::WHITE.alpha(0.14))
                 .hover_fill(Color::WHITE.alpha(0.24))
@@ -1829,22 +1892,85 @@ fn media_lightbox(s: &State, url: &str, name: &str, t: &Theme) -> El {
             .child(icon(&glyphs::CLOSE, 20.0).color(Color::WHITE)),
     );
 
+    let mut content_row = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(if vp.width < 520.0 { 10.0 } else { 24.0 })
+        .pb(bottom_pad)
+        .gap(10.0)
+        .center_y();
+
+    if items.len() > 1 {
+        let can_prev = index > 0;
+        let mut prev_btn = row()
+            .key("lightbox/prev")
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .center()
+            .fill(Color::WHITE.alpha(if can_prev { 0.14 } else { 0.05 }))
+            .child(
+                icon(&glyphs::BACK, 20.0)
+                    .color(Color::WHITE.alpha(if can_prev { 1.0 } else { 0.3 })),
+            );
+        if can_prev {
+            prev_btn = prev_btn
+                .hover_fill(Color::WHITE.alpha(0.26))
+                .role("button")
+                .label("Previous media")
+                .focusable(true)
+                .on_press(|s: &mut State| {
+                    step_media_lightbox(s, -1);
+                });
+        }
+        content_row = content_row.child(prev_btn);
+    }
+
+    content_row = content_row.child(
+        col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full()
+            .min_h(0.0)
+            .center()
+            .child(stage),
+    );
+
+    if items.len() > 1 {
+        let can_next = index + 1 < items.len();
+        let mut next_btn = row()
+            .key("lightbox/next")
+            .size(40.0, 40.0)
+            .radius(20.0)
+            .center()
+            .fill(Color::WHITE.alpha(if can_next { 0.14 } else { 0.05 }))
+            .child(
+                icon(&glyphs::FORWARD, 20.0)
+                    .color(Color::WHITE.alpha(if can_next { 1.0 } else { 0.3 })),
+            );
+        if can_next {
+            next_btn = next_btn
+                .hover_fill(Color::WHITE.alpha(0.26))
+                .role("button")
+                .label("Next media")
+                .focusable(true)
+                .on_press(|s: &mut State| {
+                    step_media_lightbox(s, 1);
+                });
+        }
+        content_row = content_row.child(next_btn);
+    }
+
     col()
         .key("lightbox")
         .w_full()
         .h_full()
         .absolute(0.0, 0.0)
-        .fill(Color::BLACK.alpha(0.88))
+        .fill(Color::BLACK.alpha(0.92))
         .on_press(|s: &mut State| s.close_modal())
         .child(top_bar.on_press(|_: &mut State| {}))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .padding(24.0)
-                .child(picture),
-        )
+        .child(content_row)
 }
 
 /// Keyboard-aware native phone compose sheet: hugs its content compactly right above the

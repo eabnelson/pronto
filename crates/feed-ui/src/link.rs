@@ -136,6 +136,7 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     net.digest = None;
     s.active_topic = None;
     s.loaded_thread = None;
+    s.videos.clear();
     s.workspace_tags.clear();
     s.recent.clear();
     s.route = Route::Feed;

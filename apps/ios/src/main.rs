@@ -11,6 +11,7 @@ mod badge;
 mod display_link;
 mod retina;
 mod scene;
+mod video;
 
 #[cfg(target_os = "ios")]
 fn app_group_share_dir() -> Option<std::path::PathBuf> {
@@ -39,6 +40,7 @@ fn main() {
     display_link::install_common_modes_fix();
     retina::install_scale_sync();
     scene::install_scene_delegate();
+    video::install_ios_video();
     let origin = if std::env::var_os("ZO_FEED_SAMPLE").is_some() {
         None
     } else {

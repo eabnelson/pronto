@@ -3,10 +3,14 @@
 //! Zo resource cards, widgets, agent reply issues, thread lines, and like/reply actions.
 
 use feed_model::{Artifact, Post, Reference, relative_time};
-use rune::{Color, El, Icon, LinkPaint, Span, SurfaceFit, TextStyle, col, el, icon, row, text};
+use rune::{
+    Color, Drag, El, Icon, LinkPaint, Phase, Span, SurfaceFit, TextStyle, col, el, icon, row, text,
+};
 use rune_kit::{Markdown, MarkdownStyle};
 
 use crate::avatar::{avatar, channel_badge, verified};
+use crate::modals::MediaItem;
+use crate::video::{self, VideoState};
 use crate::widget::widget;
 use crate::{Modal, Route, State, Theme, glyphs};
 
@@ -604,30 +608,220 @@ fn link_tags_resolved(
 }
 
 fn attachment_gallery(s: &State, items: &[&Artifact], t: &Theme) -> El {
-    let mut out = col().w_full().mt(6.0).gap(8.0);
+    let mut images: Vec<&Artifact> = Vec::new();
+    let mut videos: Vec<&Artifact> = Vec::new();
+    let mut files: Vec<&Artifact> = Vec::new();
+    let mut gallery_items: Vec<MediaItem> = Vec::new();
+
     for a in items {
         if a.is_image() {
-            out = out.child(image_attachment(s, a, t));
+            images.push(*a);
+            gallery_items.push(MediaItem {
+                url: a.url.clone(),
+                name: a.name.clone(),
+                is_video: false,
+                poster: None,
+            });
+        } else if a.is_video() {
+            videos.push(*a);
+            gallery_items.push(MediaItem {
+                url: a.url.clone(),
+                name: a.name.clone(),
+                is_video: true,
+                poster: a.poster.clone(),
+            });
         } else {
-            out = out.child(file_attachment(s, a, t));
+            files.push(*a);
         }
+    }
+
+    let mut out = col().w_full().mt(8.0).gap(8.0);
+    if !images.is_empty() {
+        out = out.child(image_gallery(s, &images, &gallery_items, t));
+    }
+    for v in videos {
+        let gallery_idx = gallery_items
+            .iter()
+            .position(|m| m.is_video && m.url == v.url)
+            .unwrap_or(0);
+        out = out.child(video_attachment(s, v, &gallery_items, gallery_idx, t));
+    }
+    for f in files {
+        out = out.child(file_attachment(s, f, t));
     }
     out
 }
 
-fn image_attachment(s: &State, a: &Artifact, t: &Theme) -> El {
-    let ratio = a
-        .dimensions()
-        .map(|(w, h)| (w / h).clamp(0.55, 2.2))
-        .unwrap_or(1.5);
-    let max_h = (360.0_f32 / ratio).clamp(180.0, 420.0);
-    let url = a.url.clone();
-    let name = a.name.clone();
+/// Computes a natural width/height ratio from artifact metadata or decoded image pixels.
+fn image_aspect_ratio(s: &State, a: &Artifact) -> f32 {
+    if let Some((w, h)) = a.dimensions() {
+        return (w / h).clamp(0.65, 2.2);
+    }
+    if let Some([w, h]) = s.photos.get(&a.url).and_then(|p| p.size())
+        && w > 0
+        && h > 0
+    {
+        return (w as f32 / h as f32).clamp(0.65, 2.2);
+    }
+    1.5
+}
+
+fn image_gallery(s: &State, images: &[&Artifact], gallery_items: &[MediaItem], t: &Theme) -> El {
+    let open_index = |a: &Artifact| -> usize {
+        gallery_items
+            .iter()
+            .position(|m| !m.is_video && m.url == a.url)
+            .unwrap_or(0)
+    };
+    match images.len() {
+        1 => single_image_attachment(s, images[0], gallery_items, open_index(images[0]), t),
+        2 => {
+            let h = 236.0;
+            row()
+                .w_full()
+                .h(h)
+                .gap(3.0)
+                .radius(14.0)
+                .continuous_corners()
+                .clip_rounded(14.0)
+                .border(1.0, t.line)
+                .child(image_tile(
+                    s,
+                    images[0],
+                    gallery_items,
+                    open_index(images[0]),
+                    None,
+                    t,
+                ))
+                .child(image_tile(
+                    s,
+                    images[1],
+                    gallery_items,
+                    open_index(images[1]),
+                    None,
+                    t,
+                ))
+        }
+        3 => {
+            let h = 276.0;
+            row()
+                .w_full()
+                .h(h)
+                .gap(3.0)
+                .radius(14.0)
+                .continuous_corners()
+                .clip_rounded(14.0)
+                .border(1.0, t.line)
+                .child(image_tile(
+                    s,
+                    images[0],
+                    gallery_items,
+                    open_index(images[0]),
+                    None,
+                    t,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .h_full()
+                        .gap(3.0)
+                        .child(image_tile(
+                            s,
+                            images[1],
+                            gallery_items,
+                            open_index(images[1]),
+                            None,
+                            t,
+                        ))
+                        .child(image_tile(
+                            s,
+                            images[2],
+                            gallery_items,
+                            open_index(images[2]),
+                            None,
+                            t,
+                        )),
+                )
+        }
+        _ => {
+            let h = 280.0;
+            let extra = images.len().saturating_sub(4);
+            col()
+                .w_full()
+                .h(h)
+                .gap(3.0)
+                .radius(14.0)
+                .continuous_corners()
+                .clip_rounded(14.0)
+                .border(1.0, t.line)
+                .child(
+                    row()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .gap(3.0)
+                        .child(image_tile(
+                            s,
+                            images[0],
+                            gallery_items,
+                            open_index(images[0]),
+                            None,
+                            t,
+                        ))
+                        .child(image_tile(
+                            s,
+                            images[1],
+                            gallery_items,
+                            open_index(images[1]),
+                            None,
+                            t,
+                        )),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .gap(3.0)
+                        .child(image_tile(
+                            s,
+                            images[2],
+                            gallery_items,
+                            open_index(images[2]),
+                            None,
+                            t,
+                        ))
+                        .child(image_tile(
+                            s,
+                            images[3],
+                            gallery_items,
+                            open_index(images[3]),
+                            (extra > 0).then_some(extra),
+                            t,
+                        )),
+                )
+        }
+    }
+}
+
+fn single_image_attachment(
+    s: &State,
+    a: &Artifact,
+    gallery_items: &[MediaItem],
+    index: usize,
+    t: &Theme,
+) -> El {
+    let ratio = image_aspect_ratio(s, a);
+    let max_h = (440.0_f32 / ratio).clamp(180.0, 440.0);
+    let items_clone = gallery_items.to_vec();
     let frame = row()
         .key(format!("att/{}", a.id))
         .w_full()
         .h(max_h)
         .radius(14.0)
+        .continuous_corners()
         .clip_rounded(14.0)
         .fill(t.raised)
         .border(1.0, t.line)
@@ -637,8 +831,8 @@ fn image_attachment(s: &State, a: &Artifact, t: &Theme) -> El {
         .focusable(true)
         .on_press(move |s: &mut State| {
             s.modal = Some(Modal::Media {
-                url: url.clone(),
-                name: name.clone(),
+                items: items_clone.clone(),
+                index,
             });
         });
     if let Some(photo) = s.photos.get(&a.url).filter(|p| p.size().is_some()) {
@@ -654,13 +848,504 @@ fn image_attachment(s: &State, a: &Artifact, t: &Theme) -> El {
                 .center_y()
                 .child(icon(&glyphs::IMAGE, 20.0).color(t.muted))
                 .child(
-                    text(a.name.clone())
-                        .font(t.ty.small)
-                        .color(t.muted)
-                        .truncate(),
+                    text(if a.name.is_empty() {
+                        "Loading photo…".into()
+                    } else {
+                        a.name.clone()
+                    })
+                    .font(t.ty.small)
+                    .color(t.muted)
+                    .truncate(),
                 ),
         )
     }
+}
+
+fn image_tile(
+    s: &State,
+    a: &Artifact,
+    gallery_items: &[MediaItem],
+    index: usize,
+    overflow_count: Option<usize>,
+    t: &Theme,
+) -> El {
+    let items_clone = gallery_items.to_vec();
+    let mut tile = row()
+        .key(format!("att/{}", a.id))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .fill(t.raised)
+        .center()
+        .role("button")
+        .label(format!("Open {}", a.name))
+        .focusable(true)
+        .on_press(move |s: &mut State| {
+            s.modal = Some(Modal::Media {
+                items: items_clone.clone(),
+                index,
+            });
+        });
+    if let Some(photo) = s.photos.get(&a.url).filter(|p| p.size().is_some()) {
+        tile = tile.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(photo.pixels(), SurfaceFit::Fill),
+        );
+    } else {
+        tile = tile.child(icon(&glyphs::IMAGE, 20.0).color(t.muted));
+    }
+    if let Some(extra) = overflow_count {
+        tile = tile.child(
+            row()
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .center()
+                .fill(Color::BLACK.alpha(0.54))
+                .child(
+                    text(format!("+{extra}"))
+                        .font(t.ty.title)
+                        .color(Color::WHITE),
+                ),
+        );
+    }
+    tile
+}
+
+fn video_aspect_ratio(s: &State, a: &Artifact) -> f32 {
+    if let Some((w, h)) = a.dimensions() {
+        return (w / h).clamp(0.62, 2.2);
+    }
+    if let Some((w, h)) = s.videos.get(&a.url).and_then(|c| c.natural_size()) {
+        return (w as f32 / h as f32).clamp(0.62, 2.2);
+    }
+    if let Some(poster) = &a.poster
+        && let Some([w, h]) = s.photos.get(poster).and_then(|p| p.size())
+        && w > 0
+        && h > 0
+    {
+        return (w as f32 / h as f32).clamp(0.62, 2.2);
+    }
+    16.0 / 9.0
+}
+
+fn video_attachment(
+    s: &State,
+    a: &Artifact,
+    gallery_items: &[MediaItem],
+    gallery_index: usize,
+    t: &Theme,
+) -> El {
+    let ratio = video_aspect_ratio(s, a);
+    let height = (460.0_f32 / ratio).clamp(200.0, 460.0);
+    let clip = s.videos.get(&a.url);
+    let engaged = s.videos.is_engaged(&a.url);
+    let is_playing = clip.is_some_and(|c| c.is_playing());
+    let state = clip.map(|c| c.state()).unwrap_or(VideoState::Ready);
+    let has_frame = clip.is_some_and(|c| c.has_frame());
+    let duration = clip.and_then(|c| c.duration());
+    let url = a.url.clone();
+    let toggle_url = a.url.clone();
+    let expand_items = gallery_items.to_vec();
+
+    let mut frame = row()
+        .key(format!("att/video/{}", a.id))
+        .w_full()
+        .h(height)
+        .radius(14.0)
+        .continuous_corners()
+        .clip_rounded(14.0)
+        .fill(Color::BLACK)
+        .border(1.0, t.line)
+        .center()
+        .role("button")
+        .label(if is_playing {
+            format!("Pause {}", a.name)
+        } else {
+            format!("Play {}", a.name)
+        })
+        .focusable(true)
+        .on_press(move |s: &mut State| {
+            video::toggle_play(s, &toggle_url);
+        });
+
+    // 1. Poster image underneath until the live video surface has a decoded frame.
+    if !has_frame
+        && let Some(poster) = &a.poster
+        && let Some(photo) = s.photos.get(poster).filter(|p| p.size().is_some())
+    {
+        frame = frame.child(
+            el().w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .pixels_fit(photo.pixels(), SurfaceFit::Fill),
+        );
+    }
+
+    // 2. Live GPU video surface (macOS AVPlayer, Web `<video>`, or iOS AVPlayer NV12 bridge).
+    if let Some(c) = clip {
+        frame = frame.child(
+            el().w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .native_surface(c.surface(), SurfaceFit::Fit),
+        );
+    }
+
+    // 3. Error fallback (if codec/network fails, offer a direct Open button).
+    if let VideoState::Failed(err) = &state {
+        let mut err_box = col()
+            .px(16.0)
+            .py(12.0)
+            .gap(8.0)
+            .center()
+            .radius(12.0)
+            .fill(Color::BLACK.alpha(0.72))
+            .child(
+                text(format!("Couldn't play video ({err})"))
+                    .font(t.ty.small)
+                    .color(Color::WHITE),
+            );
+        if let Some(href) = resolve_url(s, &a.url) {
+            err_box = err_box.child(
+                row()
+                    .h(32.0)
+                    .px(12.0)
+                    .radius(16.0)
+                    .center()
+                    .fill(Color::WHITE.alpha(0.18))
+                    .hover_fill(Color::WHITE.alpha(0.28))
+                    .role("button")
+                    .label("Open video externally")
+                    .focusable(true)
+                    .on_press_tx(move |_: &mut State, tx| {
+                        tx.open_url(&href).ok();
+                    })
+                    .child(text("Open video").font(t.ty.small_strong).color(Color::WHITE)),
+            );
+        }
+        return frame.child(err_box);
+    }
+
+    // 4. Center play indicator when paused/idle, or subtle loading pill while buffering.
+    if !is_playing {
+        frame = frame.child(
+            row()
+                .size(54.0, 54.0)
+                .radius(27.0)
+                .center()
+                .fill(Color::BLACK.alpha(0.56))
+                .border(1.0, Color::WHITE.alpha(0.24))
+                .child(icon(&glyphs::PLAY_FILLED, 22.0).color(Color::WHITE).ml(2.0)),
+        );
+    } else if state == VideoState::Loading && !has_frame {
+        frame = frame.child(
+            row()
+                .px(12.0)
+                .py(6.0)
+                .radius(14.0)
+                .fill(Color::BLACK.alpha(0.62))
+                .child(text("Loading…").font(t.ty.tiny).color(Color::WHITE)),
+        );
+    }
+
+    // 5. Controls: compact duration badge when untouched; full interactive scrub/mute/expand bar once engaged.
+    if engaged {
+        let bar = video_controls_bar(
+            s,
+            &url,
+            Some((expand_items, gallery_index)),
+            t,
+        );
+        frame = frame.child(
+            col()
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .justify_end()
+                .child(bar),
+        );
+    } else {
+        let pill_label = duration
+            .map(video::format_time)
+            .unwrap_or_else(|| "Video".into());
+        frame = frame.child(
+            row()
+                .w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .items_end()
+                .justify_end()
+                .padding(10.0)
+                .child(
+                    row()
+                        .h(24.0)
+                        .px(8.0)
+                        .gap(4.0)
+                        .radius(12.0)
+                        .center_y()
+                        .fill(Color::BLACK.alpha(0.62))
+                        .border(1.0, Color::WHITE.alpha(0.16))
+                        .child(icon(&glyphs::FILM, 12.0).color(Color::WHITE))
+                        .child(text(pill_label).font(t.ty.tiny).color(Color::WHITE)),
+                ),
+        );
+    }
+
+    frame
+}
+
+/// Shared native-feeling bottom control bar (Play/Pause, live scrub bar, time, Mute, optional Expand).
+pub(crate) fn video_controls_bar(
+    s: &State,
+    raw_url: &str,
+    expand: Option<(Vec<MediaItem>, usize)>,
+    t: &Theme,
+) -> El {
+    let clip = s.videos.get(raw_url);
+    let is_playing = clip.is_some_and(|c| c.is_playing());
+    let is_muted = clip.is_none_or(|c| c.muted());
+    let duration = clip.and_then(|c| c.duration());
+    let current = s
+        .videos
+        .scrub_target(raw_url)
+        .unwrap_or_else(|| clip.map(|c| c.time()).unwrap_or(0.0));
+    let progress = match duration {
+        Some(d) if d > 0.0 => (current / d).clamp(0.0, 1.0) as f32,
+        _ => 0.0,
+    };
+
+    let play_url = raw_url.to_owned();
+    let mute_url = raw_url.to_owned();
+    let scrub_url = raw_url.to_owned();
+
+    let time_str = match duration {
+        Some(d) => format!("{} / {}", video::format_time(current), video::format_time(d)),
+        None => video::format_time(current),
+    };
+
+    let filled_grow = progress.max(0.001);
+    let remain_grow = (1.0 - progress).max(0.001);
+
+    let scrub_bar = row()
+        .key(format!("video/scrub/{raw_url}"))
+        .grow(1.0)
+        .shrink()
+        .min_w(44.0)
+        .h(28.0)
+        .center_y()
+        .role("slider")
+        .label("Seek video")
+        .touch_drags_at_once()
+        .claims_drag_axis(true)
+        .on_press(|_: &mut State| {})
+        .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+            let Some(dur) = s.videos.get(&scrub_url).and_then(|c| c.duration()) else {
+                return;
+            };
+            let frac = (d.x / d.w.max(1.0)).clamp(0.0, 1.0) as f64;
+            let target = frac * dur;
+            match d.phase {
+                Phase::Down => {
+                    d.data = s.videos.get(&scrub_url).map(|c| c.time() as f32).unwrap_or(0.0);
+                    video::seek(s, &scrub_url, target, true);
+                }
+                Phase::Move => {
+                    video::seek(s, &scrub_url, target, true);
+                    tx.instant();
+                }
+                Phase::Up => {
+                    let final_t = if d.cancelled() { f64::from(d.data) } else { target };
+                    video::seek(s, &scrub_url, final_t, false);
+                }
+            }
+        })
+        .child(
+            row()
+                .w_full()
+                .h(4.0)
+                .radius(2.0)
+                .center_y()
+                .fill(Color::WHITE.alpha(0.28))
+                .child(
+                    el().grow(filled_grow)
+                        .min_w(0.0)
+                        .h(4.0)
+                        .radius(2.0)
+                        .fill(Color::WHITE),
+                )
+                .child(
+                    el().size(11.0, 11.0)
+                        .radius(5.5)
+                        .fill(Color::WHITE),
+                )
+                .child(el().grow(remain_grow).min_w(0.0).h(4.0)),
+        );
+
+    let mut bar = row()
+        .w_full()
+        .px(10.0)
+        .pt(18.0)
+        .pb(8.0)
+        .gap(8.0)
+        .center_y()
+        .linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0.0, Color::BLACK.alpha(0.0)),
+                (0.45, Color::BLACK.alpha(0.42)),
+                (1.0, Color::BLACK.alpha(0.78)),
+            ],
+        )
+        .on_press(|_: &mut State| {})
+        .child(
+            row()
+                .key(format!("video/play/{raw_url}"))
+                .size(30.0, 30.0)
+                .radius(15.0)
+                .center()
+                .fill(Color::WHITE.alpha(0.16))
+                .hover_fill(Color::WHITE.alpha(0.28))
+                .role("button")
+                .label(if is_playing { "Pause" } else { "Play" })
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    video::toggle_play(s, &play_url);
+                })
+                .child(
+                    icon(
+                        if is_playing {
+                            &glyphs::PAUSE
+                        } else {
+                            &glyphs::PLAY_FILLED
+                        },
+                        14.0,
+                    )
+                    .color(Color::WHITE),
+                ),
+        )
+        .child(scrub_bar)
+        .child(
+            text(time_str)
+                .font(t.ty.tiny)
+                .color(Color::WHITE.alpha(0.9)),
+        )
+        .child(
+            row()
+                .key(format!("video/mute/{raw_url}"))
+                .size(30.0, 30.0)
+                .radius(15.0)
+                .center()
+                .fill(Color::WHITE.alpha(0.14))
+                .hover_fill(Color::WHITE.alpha(0.26))
+                .role("button")
+                .label(if is_muted { "Unmute" } else { "Mute" })
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    video::toggle_mute(s, &mute_url);
+                })
+                .child(
+                    icon(
+                        if is_muted {
+                            &glyphs::VOLUME_OFF
+                        } else {
+                            &glyphs::VOLUME
+                        },
+                        15.0,
+                    )
+                    .color(Color::WHITE),
+                ),
+        );
+
+    if let Some((items, idx)) = expand {
+        bar = bar.child(
+            row()
+                .key(format!("video/expand/{raw_url}"))
+                .size(30.0, 30.0)
+                .radius(15.0)
+                .center()
+                .fill(Color::WHITE.alpha(0.14))
+                .hover_fill(Color::WHITE.alpha(0.26))
+                .role("button")
+                .label("Expand video")
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.modal = Some(Modal::Media {
+                        items: items.clone(),
+                        index: idx,
+                    });
+                })
+                .child(icon(&glyphs::EXPAND, 14.0).color(Color::WHITE)),
+        );
+    }
+
+    bar
+}
+
+/// Full-screen video stage rendered inside `Modal::Media`, sharing the inline clip seamlessly.
+pub(crate) fn lightbox_video_stage(s: &State, item: &MediaItem, t: &Theme) -> El {
+    let url = item.url.clone();
+    let toggle_url = item.url.clone();
+    let clip = s.videos.get(&item.url);
+    let is_playing = clip.is_some_and(|c| c.is_playing());
+    let has_frame = clip.is_some_and(|c| c.has_frame());
+
+    let mut stage = col()
+        .key(format!("lightbox/video/{}", item.url))
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .radius(14.0)
+        .continuous_corners()
+        .clip_rounded(14.0)
+        .fill(Color::BLACK)
+        .center()
+        .on_press(move |s: &mut State| {
+            video::toggle_play(s, &toggle_url);
+        });
+
+    if !has_frame
+        && let Some(poster) = &item.poster
+        && let Some(photo) = s.photos.get(poster).filter(|p| p.size().is_some())
+    {
+        stage = stage.child(
+            el().w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .pixels_fit(photo.pixels(), SurfaceFit::Fit),
+        );
+    }
+    if let Some(c) = clip {
+        stage = stage.child(
+            el().w_full()
+                .h_full()
+                .absolute(0.0, 0.0)
+                .native_surface(c.surface(), SurfaceFit::Fit),
+        );
+    }
+    if !is_playing {
+        stage = stage.child(
+            row()
+                .size(64.0, 64.0)
+                .radius(32.0)
+                .center()
+                .fill(Color::BLACK.alpha(0.56))
+                .border(1.0, Color::WHITE.alpha(0.24))
+                .child(icon(&glyphs::PLAY_FILLED, 26.0).color(Color::WHITE).ml(2.0)),
+        );
+    }
+
+    stage.child(
+        col()
+            .w_full()
+            .h_full()
+            .absolute(0.0, 0.0)
+            .justify_end()
+            .child(video_controls_bar(s, &url, None, t)),
+    )
 }
 
 fn file_attachment(s: &State, a: &Artifact, t: &Theme) -> El {

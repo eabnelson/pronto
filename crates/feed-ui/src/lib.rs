@@ -33,6 +33,7 @@ mod screens;
 pub mod share;
 mod shell;
 pub mod theme;
+pub mod video;
 mod widget;
 
 pub use link::Link;
@@ -215,6 +216,8 @@ pub struct State {
     pub photos: BTreeMap<String, Image>,
     photos_asked: BTreeSet<String>,
     photos_ready: usize,
+    /// Inline video playback handles keyed by attachment URL.
+    pub videos: video::VideoPool,
     /// Cached Open Graph previews for links found in Posts.
     pub link_previews: BTreeMap<String, LinkPreviewState>,
     pub link_preview_queue: VecDeque<String>,
@@ -296,6 +299,7 @@ impl State {
             photos: BTreeMap::new(),
             photos_asked: BTreeSet::new(),
             photos_ready: 0,
+            videos: video::VideoPool::default(),
             link_previews: BTreeMap::new(),
             link_preview_queue: VecDeque::new(),
             link_previews_in_flight: 0,
@@ -2817,10 +2821,14 @@ fn spec() -> AppSpec<State> {
         scenes: SCENES,
         min_size: Some((360.0, 480.0)),
         setup: Some(|s: &mut State, waker| {
+            s.videos.waker = Some(waker.clone());
             s.images = Some(ImageCache::new(waker));
             photos::want(s);
+            video::want(s);
         }),
-        poll: Some(|s: &mut State, _, _: &mut Tx| photos::poll(s) | s.poll_outbox()),
+        poll: Some(|s: &mut State, _, _: &mut Tx| {
+            photos::poll(s) | s.poll_outbox() | video::poll(s)
+        }),
         ..AppSpec::new("Pronto", (1280.0, 860.0), State::sample, view)
     }
 }
@@ -3239,6 +3247,147 @@ mod tests {
         assert!(
             rt.state.sidebar_open,
             "tapping empty space inside the menu bar must keep it open"
+        );
+    }
+
+    #[test]
+    fn inline_video_and_gallery_lightbox_work_natively() {
+        assert_eq!(video::format_time(0.0), "0:00");
+        assert_eq!(video::format_time(14.8), "0:14");
+        assert_eq!(video::format_time(65.0), "1:05");
+        assert_eq!(video::format_time(3723.0), "1:02:03");
+
+        let mut s = State::sample();
+        // Inject a synthetic post with 3 images + 2 videos into the sample feed.
+        let feed = s.feed.as_mut().expect("sample feed");
+        let mut post = feed.posts[0].clone();
+        post.id = "media-test-post".into();
+        post.artifacts = vec![
+            feed_model::Artifact {
+                id: "img-1".into(),
+                name: "One.jpg".into(),
+                kind: "file".into(),
+                url: "https://example.test/one.jpg".into(),
+                mime_type: Some("image/jpeg".into()),
+                size: Some(120_000),
+                width: Some(1200.0),
+                height: Some(900.0),
+                presentation: None,
+                poster: None,
+                link_url: None,
+                native_widget: None,
+            },
+            feed_model::Artifact {
+                id: "img-2".into(),
+                name: "Two.jpg".into(),
+                kind: "file".into(),
+                url: "https://example.test/two.jpg".into(),
+                mime_type: Some("image/jpeg".into()),
+                size: Some(95_000),
+                width: Some(800.0),
+                height: Some(1000.0),
+                presentation: None,
+                poster: None,
+                link_url: None,
+                native_widget: None,
+            },
+            feed_model::Artifact {
+                id: "img-3".into(),
+                name: "Three.jpg".into(),
+                kind: "file".into(),
+                url: "https://example.test/three.jpg".into(),
+                mime_type: Some("image/jpeg".into()),
+                size: Some(88_000),
+                width: Some(1000.0),
+                height: Some(1000.0),
+                presentation: None,
+                poster: None,
+                link_url: None,
+                native_widget: None,
+            },
+            feed_model::Artifact {
+                id: "vid-1".into(),
+                name: "ClipA.mp4".into(),
+                kind: "file".into(),
+                url: "https://example.test/a.mp4".into(),
+                mime_type: Some("video/mp4".into()),
+                size: Some(2_400_000),
+                width: Some(1920.0),
+                height: Some(1080.0),
+                presentation: None,
+                poster: None,
+                link_url: None,
+                native_widget: None,
+            },
+            feed_model::Artifact {
+                id: "vid-2".into(),
+                name: "ClipB.mp4".into(),
+                kind: "file".into(),
+                url: "https://example.test/b.mp4".into(),
+                mime_type: Some("video/mp4".into()),
+                size: Some(1_800_000),
+                width: Some(1080.0),
+                height: Some(1920.0),
+                presentation: None,
+                poster: None,
+                link_url: None,
+                native_widget: None,
+            },
+        ];
+        feed.posts.insert(0, post);
+
+        let mut rt = rune::Runtime::new(s, view, (402.0, 1200.0), rune::Env::new(false, 3.0));
+        rt.frame(1.0 / 60.0);
+
+        // Both inline image tiles and inline video cards are rendered (not generic file rows).
+        assert!(rt.presented("att/img-1").is_some());
+        assert!(rt.presented("att/img-2").is_some());
+        assert!(rt.presented("att/img-3").is_some());
+        assert!(rt.presented("att/video/vid-1").is_some());
+        assert!(rt.presented("att/video/vid-2").is_some());
+
+        // Clicking an image opens Modal::Media gallery at that exact index (0..5 items).
+        rt.click("att/img-2");
+        rt.frame(1.0 / 60.0);
+        match &rt.state.modal {
+            Some(Modal::Media { items, index }) => {
+                assert_eq!(items.len(), 5);
+                assert_eq!(*index, 1);
+            }
+            _ => panic!("expected Modal::Media gallery"),
+        }
+        assert!(rt.update_if(|s, _| modals::step_media_lightbox(s, 1)));
+        rt.frame(1.0 / 60.0);
+        assert!(matches!(rt.state.modal, Some(Modal::Media { index: 2, .. })));
+        rt.update(|s, _| s.close_modal());
+        rt.frame(1.0 / 60.0);
+
+        // Playing ClipA engages controls; playing ClipB pauses ClipA (single active video).
+        rt.update(|s, _| video::play(s, "https://example.test/a.mp4"));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.videos.active_url(),
+            Some("https://example.test/a.mp4")
+        );
+        assert!(rt.state.videos.is_engaged("https://example.test/a.mp4"));
+        assert!(rt.presented("video/play/https://example.test/a.mp4").is_some());
+        assert!(rt.presented("video/mute/https://example.test/a.mp4").is_some());
+        assert!(rt.presented("video/expand/https://example.test/a.mp4").is_some());
+
+        rt.update(|s, _| video::toggle_mute(s, "https://example.test/a.mp4"));
+        assert!(rt.state.videos.get("https://example.test/a.mp4").unwrap().muted());
+
+        rt.update(|s, _| video::play(s, "https://example.test/b.mp4"));
+        assert_eq!(
+            rt.state.videos.active_url(),
+            Some("https://example.test/b.mp4")
+        );
+        assert!(
+            !rt.state
+                .videos
+                .get("https://example.test/a.mp4")
+                .unwrap()
+                .is_playing()
         );
     }
 }
