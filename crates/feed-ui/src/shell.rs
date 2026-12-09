@@ -2177,7 +2177,7 @@ fn phone(
                     s.sidebar_drag = Some(0.0);
                 }
                 Phase::Move => {
-                    s.sidebar_drag = Some(d.dx.clamp(-drawer_w, 0.0));
+                    s.sidebar_drag = Some(d.dx.clamp(-overlay_w, 0.0));
                 }
                 Phase::Up => {
                     s.sidebar_drag = None;
@@ -2754,6 +2754,8 @@ fn phone_sidebar(
         .w_full()
         .h_full()
         .absolute(0.0, 0.0)
+        .inert()
+        .a11y_hidden()
         .linear_gradient(
             std::f32::consts::FRAC_PI_2,
             [
@@ -2779,6 +2781,21 @@ fn phone_sidebar(
         .label("Pronto navigation")
         .child(content);
 
+    // Tapping the exposed strip to the right of the drawer closes it, while horizontal swipes
+    // started here are claimed by `phone/sidebar`'s `claims_drag_axis(true)` handler.
+    let right_dismiss = el()
+        .key("phone/sidebar-dismiss")
+        .grow(1.0)
+        .h_full()
+        .role("button")
+        .label("Close menu")
+        .on_press(|s: &mut State| {
+            s.sidebar_open = false;
+            s.sidebar_drag = None;
+            s.settings_open = false;
+            s.workspace_menu_open = false;
+        });
+
     row()
         .key("phone/sidebar")
         .w(overlay_w)
@@ -2786,6 +2803,7 @@ fn phone_sidebar(
         .absolute(0.0, 0.0)
         .child(bg_fade)
         .child(scroll_col)
+        .child(right_dismiss)
 }
 
 /// Floating frosted-glass pill bottom bar hovering over the live scrolling feed.

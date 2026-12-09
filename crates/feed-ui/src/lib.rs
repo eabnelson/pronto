@@ -3146,4 +3146,99 @@ mod tests {
             "native desktop builds must not show Native app download item in settings popover"
         );
     }
+
+    #[test]
+    fn phone_menu_closes_on_right_tap_and_left_swipe() {
+        let vp = (402.0, 874.0);
+        let mut s = State::sample();
+        s.sidebar_open = true;
+        let mut rt = rune::Runtime::new(s, view, vp, rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        // Settle the opening spring so the drawer sits at x = 0.
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.sidebar_open);
+
+        // 1. Touch tap to the right of the drawer (drawer_w <= 296 on 402pt width) closes it.
+        rt.touch(1, rune::TouchPhase::Started, 360.0, 420.0, 0.0);
+        rt.frame(1.0 / 60.0);
+        rt.touch(1, rune::TouchPhase::Ended, 360.0, 420.0, 0.05);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.sidebar_open,
+            "tapping to the right of the mobile menu bar must close it"
+        );
+
+        // 2. Mouse click to the right of the drawer also closes it (mobile web parity).
+        rt.update(|s, _| s.sidebar_open = true);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_down(360.0, 420.0);
+        rt.pointer_up(360.0, 420.0);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.sidebar_open,
+            "clicking to the right of the mobile menu bar must close it"
+        );
+
+        // 3. Touch swipe left on the menu bar tracks drag and closes it.
+        rt.update(|s, _| s.sidebar_open = true);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(2, rune::TouchPhase::Started, 200.0, 420.0, 0.0);
+        rt.frame(1.0 / 60.0);
+        rt.touch(2, rune::TouchPhase::Moved, 160.0, 420.0, 0.016);
+        rt.frame(1.0 / 60.0);
+        rt.touch(2, rune::TouchPhase::Moved, 80.0, 420.0, 0.032);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.sidebar_drag.is_some(),
+            "swiping left on the menu bar must track live drag"
+        );
+        rt.touch(2, rune::TouchPhase::Ended, 60.0, 420.0, 0.048);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.sidebar_open,
+            "swiping left past threshold on the menu bar must close it"
+        );
+
+        // 4. Touch swipe left starting to the right of the menu bar tracks drag and closes it.
+        rt.update(|s, _| s.sidebar_open = true);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(3, rune::TouchPhase::Started, 360.0, 420.0, 0.0);
+        rt.frame(1.0 / 60.0);
+        rt.touch(3, rune::TouchPhase::Moved, 320.0, 420.0, 0.016);
+        rt.frame(1.0 / 60.0);
+        rt.touch(3, rune::TouchPhase::Moved, 230.0, 420.0, 0.032);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.sidebar_drag.is_some(),
+            "swiping left from the right strip must claim drag and track live"
+        );
+        rt.touch(3, rune::TouchPhase::Ended, 210.0, 420.0, 0.048);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.sidebar_open,
+            "swiping left past threshold from the right strip must close the menu"
+        );
+
+        // 5. Touch tap inside empty top padding of the menu bar keeps it open.
+        rt.update(|s, _| s.sidebar_open = true);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(4, rune::TouchPhase::Started, 150.0, 30.0, 0.0);
+        rt.frame(1.0 / 60.0);
+        rt.touch(4, rune::TouchPhase::Ended, 150.0, 30.0, 0.05);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.sidebar_open,
+            "tapping empty space inside the menu bar must keep it open"
+        );
+    }
 }
