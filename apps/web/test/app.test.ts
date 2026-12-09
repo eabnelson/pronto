@@ -58,7 +58,7 @@ describe("Hono web host routes", () => {
     expect(await session.json()).toEqual({ signedIn: false });
   });
 
-  test("renderCanvasHtml embeds bootstrap session safely, guards WebGPU video copies, and renders looping GPU splash", () => {
+  test("renderCanvasHtml embeds bootstrap session safely, guards WebGPU video copies, and renders wavy GPU splash", () => {
     const html = renderCanvasHtml("v-test", {
       signedIn: true,
       person: { id: "p-1", name: "Alex </script>" },
@@ -71,11 +71,12 @@ describe("Hono web host routes", () => {
     expect(html).not.toContain("Alex </script>");
     expect(html).toContain("copyExternalImageToTexture");
     expect(html).toContain("HTMLVideoElement");
-    expect(html).toContain('class="band band-0"');
-    expect(html).toContain('class="band band-1"');
-    expect(html).toContain("@keyframes pronto-wipe");
+    expect(html).toContain('class="wave-slot wave-0"');
+    expect(html).toContain('class="wave-slot wave-1"');
+    expect(html).toContain("@keyframes pronto-wave-shift");
+    expect(html).toContain("@keyframes pronto-cap-0");
     expect(html).toContain("@keyframes pronto-mark-breathe");
-    expect(html).toContain("settleCurtains");
+    expect(html).not.toContain("@keyframes pronto-wipe");
   });
 
   test("fileHeaders lets inline video/image play without scripts while forcing sandbox on downloads", () => {
