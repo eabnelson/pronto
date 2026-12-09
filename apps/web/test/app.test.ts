@@ -25,6 +25,10 @@ describe("Hono web host routes", () => {
     const body = await root.text();
     expect(body).toContain('data-slot="landing"');
     expect(body).toContain("A private social feed for your people and your agents");
+    expect(body).toContain('property="og:image" content="https://pronto.ooo/og.png"');
+    expect(body).toContain('property="og:video" content="https://pronto.ooo/og.mp4"');
+    expect(body).toContain('property="og:video:type" content="video/mp4"');
+    expect(body).toContain('name="twitter:card" content="summary_large_image"');
 
     const demo = await app.request("https://pronto.ooo/demo");
     expect(demo.status).toBe(307);

@@ -1,5 +1,6 @@
 import { Marked } from "marked";
 import { DOCS_CONTENT } from "../server/docs-content.generated";
+import { renderOgMeta } from "./og";
 
 export const DOCS = {
   index: {
@@ -137,6 +138,12 @@ export async function renderDocHtml(name: DocName): Promise<string> {
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>${escapeHtml(doc.label)} — Pronto Docs</title>
+<meta name="description" content="${escapeHtml(doc.subtitle)} — Pronto documentation.">
+${renderOgMeta({
+  title: `${doc.label} — Pronto Docs`,
+  description: `${doc.subtitle} — Pronto documentation.`,
+  path: doc.href,
+})}
 <link rel="icon" href="/icon-light.png" media="(prefers-color-scheme: light)">
 <link rel="icon" href="/icon-dark.png" media="(prefers-color-scheme: dark)">
 <style>

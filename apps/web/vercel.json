@@ -48,7 +48,7 @@
     { "source": "/Inter-Medium.ttf", "destination": "/app/Inter-Medium.ttf" },
     { "source": "/Inter-SemiBold.ttf", "destination": "/app/Inter-SemiBold.ttf" },
     {
-      "source": "/((?!app/|agent-icons/|agent-setup\\.md|icon-.*\\.png|apple-touch-icon\\.png|Inter-.*\\.ttf).*)",
+      "source": "/((?!app/|agent-icons/|agent-setup\\.md|icon-.*\\.png|apple-touch-icon\\.png|og\\.(?:png|mp4)|Inter-.*\\.ttf).*)",
       "destination": "/api"
     }
   ],
@@ -76,6 +76,10 @@
     {
       "source": "/app/index.html",
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    },
+    {
+      "source": "/og.(png|mp4)",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }]
     }
   ]
 }

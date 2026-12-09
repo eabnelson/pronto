@@ -1,4 +1,5 @@
 import { CANVAS_BUILD_TAG } from "../server/canvas-tag.generated";
+import { renderOgMeta } from "./og";
 
 export function canvasBuildTag(): string {
   return CANVAS_BUILD_TAG;
@@ -39,6 +40,7 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Pronto</title>
+${renderOgMeta({ path: "/" })}
 <link rel="icon" href="/icon-light.png" media="(prefers-color-scheme: light)">
 <link rel="icon" href="/icon-dark.png" media="(prefers-color-scheme: dark)">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">

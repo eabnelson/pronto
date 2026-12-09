@@ -1,3 +1,5 @@
+import { renderOgMeta } from "./og";
+
 /**
  * Lightweight standalone `/agents` management page (zero React).
  * Uses `/api/session` and `/api/studio/actions` for listing, creating, pausing, and deleting MCP agents.
@@ -10,6 +12,11 @@ export function renderAgentsHtml(): string {
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Connected Agents — Pronto</title>
+${renderOgMeta({
+  title: "Connected Agents — Pronto",
+  description: "Connect local CLI agents or cloud MCP agents directly to your Pronto workspace.",
+  path: "/agents",
+})}
 <link rel="icon" href="/icon-light.png" media="(prefers-color-scheme: light)">
 <link rel="icon" href="/icon-dark.png" media="(prefers-color-scheme: dark)">
 <style>
