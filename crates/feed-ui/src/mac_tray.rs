@@ -163,7 +163,7 @@ mod imp {
             }
             let icon = TrayIcon::from_png(TRAY_PNG)
                 .ok()?
-                .point_size(18.0, 18.0)
+                .point_size(22.0, 16.0)
                 .template(true);
             let snap = snapshot_of(s);
             let spec = TraySpec::new("dev.zofeed.mac.tray", build_title(&snap), icon)
