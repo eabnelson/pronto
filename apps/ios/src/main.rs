@@ -7,6 +7,7 @@
 
 #![deny(unsafe_code)]
 
+mod badge;
 mod display_link;
 mod retina;
 mod scene;
@@ -34,6 +35,7 @@ fn app_group_share_dir() -> Option<std::path::PathBuf> {
 }
 
 fn main() {
+    badge::install_badge_clear();
     display_link::install_common_modes_fix();
     retina::install_scale_sync();
     scene::install_scene_delegate();
