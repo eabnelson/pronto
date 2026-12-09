@@ -1,0 +1,642 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=1200, initial-scale=1" />
+<title>Pronto — Your personal feed</title>
+<style>
+  :root {
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html, body {
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    font-family: var(--font);
+  }
+
+  body[data-theme="warm-paper"] {
+    --bg: #f3efe7;
+    --fg: #151413;
+    --muted: #6c675e;
+    --square-fill: #151413;
+    --square-ink: #f6f3ec;
+    --square-frame-bg: rgba(246, 243, 236, 0.08);
+    --mention-bg: rgba(77, 166, 255, 0.24);
+    --mention-fg: #7cc0ff;
+    --shadow: drop-shadow(0 28px 46px rgba(20, 18, 15, 0.18)) drop-shadow(0 6px 14px rgba(20, 18, 15, 0.09));
+    --grain-op: 0.10;
+    --grain-blend: multiply;
+  }
+
+  body[data-theme="obsidian"] {
+    --bg: #0a0a0c;
+    --fg: #f5f5f7;
+    --muted: #989aa6;
+    --square-fill: #f5f5f7;
+    --square-ink: #111215;
+    --square-frame-bg: rgba(17, 18, 21, 0.07);
+    --mention-bg: rgba(0, 117, 207, 0.14);
+    --mention-fg: #0070cc;
+    --shadow: drop-shadow(0 30px 60px rgba(0, 0, 0, 0.72));
+    --grain-op: 0.065;
+    --grain-blend: screen;
+  }
+
+  .canvas {
+    position: relative;
+    width: 1200px;
+    height: 630px;
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  .bg-wash {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  body[data-theme="warm-paper"] .bg-wash {
+    background:
+      radial-gradient(660px 520px at 28% 50%, rgba(255, 255, 255, 0.72), transparent 68%),
+      radial-gradient(520px 440px at 85% 82%, rgba(210, 196, 172, 0.24), transparent 66%);
+  }
+
+  .grain {
+    position: absolute;
+    inset: 0;
+    background: url("/sizzle/grain.png") repeat;
+    background-size: 320px 320px;
+    opacity: var(--grain-op);
+    mix-blend-mode: var(--grain-blend);
+    pointer-events: none;
+    z-index: 20;
+  }
+
+  /* LEFT: Minimal, calm Pronto Square front-and-center */
+  .left-stage {
+    position: absolute;
+    left: 84px;
+    top: 0;
+    bottom: 0;
+    width: 468px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 5;
+  }
+
+  .square-wrap {
+    width: 454px;
+    height: 364px;
+    display: grid;
+    place-items: center;
+    filter: var(--shadow);
+    will-change: transform;
+  }
+
+  /* RIGHT: Plain big text synced to the visual inside the square */
+  .right-stage {
+    position: absolute;
+    left: 604px;
+    right: 84px;
+    top: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    z-index: 6;
+  }
+
+  .copy-block {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: 510px;
+    will-change: opacity, transform;
+  }
+
+  .copy-title {
+    font-size: 66px;
+    font-weight: 760;
+    letter-spacing: -0.044em;
+    line-height: 1.03;
+    color: var(--fg);
+  }
+  .copy-title.finale {
+    font-size: 86px;
+    font-weight: 770;
+    letter-spacing: -0.048em;
+    line-height: 0.98;
+  }
+
+  .copy-sub {
+    display: none;
+    font-size: 32px;
+    font-weight: 500;
+    letter-spacing: -0.024em;
+    line-height: 1.3;
+    color: var(--muted);
+  }
+  .copy-sub.finale {
+    display: block;
+  }
+</style>
+</head>
+<body data-theme="warm-paper">
+  <div class="canvas">
+    <div class="bg-wash"></div>
+    <div class="grain"></div>
+
+    <!-- LEFT: Minimal Pronto Square -->
+    <div class="left-stage">
+      <div class="square-wrap" id="sqWrap">
+        <svg id="prontoSvg" width="454" height="364" viewBox="0 0 256 204" aria-hidden="true">
+          <defs>
+            <clipPath id="prontoInterior">
+              <path d="M 159.8 55.86 C 155.47 56.06 147.29 56.44 141.63 56.7 C 128.57 57.3 114.27 57.26 90.94 56.57 C 80.12 56.25 70.04 56.16 66.63 56.36 C 47.75 57.48 34.96 66.38 28.66 82.79 C 27.08 86.91 25.44 93.46 24.62 98.99 C 23.8 104.5 23.79 152.95 24.6 159.87 C 26.14 172.92 28.27 181.91 31.14 187.36 C 35.61 195.88 46.25 200.38 61.92 200.37 C 64.93 200.37 73.4 199.99 80.75 199.53 C 88.1 199.07 99.13 198.48 105.28 198.22 C 111.42 197.96 117.92 197.64 119.73 197.51 C 121.54 197.38 137.5 197.1 155.2 196.88 C 172.91 196.67 189.56 196.28 192.21 196.01 C 201.17 195.11 209.85 193.02 214.55 190.64 C 219.51 188.12 224.82 183.32 227.25 179.17 C 228.91 176.34 230.39 172.33 231.26 168.28 C 232.25 163.64 232.25 150.05 231.24 130.97 C 229.2 92.37 226.89 74.74 222.83 66.72 C 221.27 63.64 218.15 60.45 215.48 59.19 C 212.75 57.91 208.14 56.89 202.29 56.28 C 196.43 55.66 169.65 55.4 159.8 55.86 Z" />
+            </clipPath>
+          </defs>
+
+          <g transform="translate(0, -26)">
+            <path fill="var(--square-fill)" d="M 159.8 55.86 C 155.47 56.06 147.29 56.44 141.63 56.7 C 128.57 57.3 114.27 57.26 90.94 56.57 C 80.12 56.25 70.04 56.16 66.63 56.36 C 47.75 57.48 34.96 66.38 28.66 82.79 C 27.08 86.91 25.44 93.46 24.62 98.99 C 23.8 104.5 23.79 152.95 24.6 159.87 C 26.14 172.92 28.27 181.91 31.14 187.36 C 35.61 195.88 46.25 200.38 61.92 200.37 C 64.93 200.37 73.4 199.99 80.75 199.53 C 88.1 199.07 99.13 198.48 105.28 198.22 C 111.42 197.96 117.92 197.64 119.73 197.51 C 121.54 197.38 137.5 197.1 155.2 196.88 C 172.91 196.67 189.56 196.28 192.21 196.01 C 201.17 195.11 209.85 193.02 214.55 190.64 C 219.51 188.12 224.82 183.32 227.25 179.17 C 228.91 176.34 230.39 172.33 231.26 168.28 C 232.25 163.64 232.25 150.05 231.24 130.97 C 229.2 92.37 226.89 74.74 222.83 66.72 C 221.27 63.64 218.15 60.45 215.48 59.19 C 212.75 57.91 208.14 56.89 202.29 56.28 C 196.43 55.66 169.65 55.4 159.8 55.86 Z" />
+            <g id="sqInterior" clip-path="url(#prontoInterior)"></g>
+          </g>
+        </svg>
+      </div>
+    </div>
+
+    <!-- RIGHT: Plain big text -->
+    <div class="right-stage">
+      <div class="copy-block" id="copyBlock">
+        <div class="copy-title" id="copyTitle"></div>
+        <div class="copy-sub" id="copySub"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Preload images so SVG <image> renders instantaneously on every frame -->
+  <div style="position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;">
+    <img src="/sizzle/avatars/hannah.jpg" alt="" />
+    <img src="/sizzle/avatars/priya.jpg" alt="" />
+    <img src="/sizzle/avatars/callum.jpg" alt="" />
+    <img src="/public/agent-icons/muse.png" alt="" />
+    <img src="/public/agent-icons/claude.png" alt="" />
+    <img src="/public/agent-icons/codex.png" alt="" />
+  </div>
+
+<script>
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const XLINK_NS = "http://www.w3.org/1999/xlink";
+
+  const params = new URLSearchParams(location.search);
+  const theme = params.get("theme") || "warm-paper";
+  const manual = params.get("manual") === "1";
+  document.body.dataset.theme = theme;
+
+  const BEATS = [
+    { id: "tag-people", start: 0.0,  end: 1.7,  title: "Tag people",         sub: "",                   finale: false },
+    { id: "tag-agents", start: 1.7,  end: 3.4,  title: "Tag agents",         sub: "",                   finale: false },
+    { id: "spaces",     start: 3.4,  end: 6.2,  title: "Post in spaces",     sub: "",                   finale: false },
+    { id: "widgets",    start: 6.2,  end: 7.9,  title: "Use native widgets", sub: "",                   finale: false },
+    { id: "feeds",      start: 7.9,  end: 9.6,  title: "Create feeds",       sub: "",                   finale: false },
+    { id: "finale",     start: 9.6,  end: 11.8, title: "Pronto",             sub: "Your personal feed", finale: true  },
+  ];
+
+  const DURATION = 11.8;
+  window.__duration = DURATION;
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (a, b, x) => {
+    const t = clamp01((x - a) / (b - a));
+    return t * t * (3 - 2 * t);
+  };
+  const easeOutBack = (t) => {
+    const c1 = 1.65;
+    const c3 = c1 + 1;
+    const x = clamp01(t);
+    return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+  };
+
+  function hash(n) {
+    const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+    return s - Math.floor(s);
+  }
+  function boil(idx, step, amp = 0.7) {
+    return (hash(idx * 19.1 + step * 37.3) - 0.5) * 2 * amp;
+  }
+
+  function makeSvg(tag, attrs = {}) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "href") {
+        el.setAttribute("href", String(v));
+        el.setAttributeNS(XLINK_NS, "xlink:href", String(v));
+      } else {
+        el.setAttribute(k, String(v));
+      }
+    }
+    return el;
+  }
+
+  function ptsPath(pts) {
+    if (pts.length < 2) return "";
+    let d = `M ${pts[0][0].toFixed(1)} ${pts[0][1].toFixed(1)}`;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+      const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
+      d += ` Q ${pts[i][0].toFixed(1)} ${pts[i][1].toFixed(1)} ${mx.toFixed(1)} ${my.toFixed(1)}`;
+    }
+    const last = pts[pts.length - 1];
+    d += ` L ${last[0].toFixed(1)} ${last[1].toFixed(1)}`;
+    return d;
+  }
+
+  function wavyLine(parent, x0, x1, y0, amp, cycles, phase, reveal, opts = {}) {
+    const r = clamp01(reveal);
+    if (r <= 0.02) return;
+    const steps = 22;
+    const lim = Math.max(2, Math.round(steps * r));
+    const bStep = opts.boilStep ?? 0;
+    const pts = [];
+    for (let i = 0; i <= lim; i++) {
+      const u = i / steps;
+      const x = lerp(x0, x1, u);
+      const y = y0 + Math.sin(u * Math.PI * 2 * cycles - phase) * amp + boil(i + (opts.seed ?? 0), bStep, 0.55);
+      pts.push([x, y]);
+    }
+    parent.appendChild(makeSvg("path", {
+      d: ptsPath(pts),
+      fill: "none",
+      stroke: opts.stroke || "var(--square-ink)",
+      "stroke-opacity": opts.opacity ?? 1,
+      "stroke-width": opts.width ?? 11.5,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+    }));
+  }
+
+  // Borderless circular profile icon inside the Pronto square
+  let clipCounter = 0;
+  function avatarIcon(parent, cx, cy, r, imgSrc, scale) {
+    if (scale <= 0.02) return;
+    const defs = document.querySelector("#prontoSvg defs");
+    const cid = `avClip_${++clipCounter}`;
+    const cp = makeSvg("clipPath", { id: cid });
+    cp.appendChild(makeSvg("circle", { cx: 0, cy: 0, r }));
+    defs.appendChild(cp);
+
+    const g = makeSvg("g", {
+      transform: `translate(${cx.toFixed(1)}, ${cy.toFixed(1)}) scale(${scale.toFixed(4)})`,
+    });
+
+    g.appendChild(makeSvg("image", {
+      href: imgSrc,
+      x: -r,
+      y: -r,
+      width: r * 2,
+      height: r * 2,
+      preserveAspectRatio: "xMidYMid slice",
+      "clip-path": `url(#${cid})`,
+    }));
+
+    parent.appendChild(g);
+  }
+
+  // Minimal "@ mention" pill inside the Pronto square
+  function mentionPill(parent, cx, cy, scale) {
+    if (scale <= 0.02) return;
+    const g = makeSvg("g", {
+      transform: `translate(${cx.toFixed(1)}, ${cy.toFixed(1)}) scale(${scale.toFixed(4)})`,
+    });
+    g.appendChild(makeSvg("rect", {
+      x: -20, y: -12, width: 40, height: 24, rx: 12,
+      fill: "var(--mention-bg)",
+    }));
+    const txt = makeSvg("text", {
+      x: 0, y: 5.5,
+      "text-anchor": "middle",
+      fill: "var(--mention-fg)",
+      "font-size": 16,
+      "font-weight": 760,
+      "font-family": "-apple-system, BlinkMacSystemFont, sans-serif",
+    });
+    txt.textContent = "@";
+    g.appendChild(txt);
+    parent.appendChild(g);
+  }
+
+  function clearDynamicClips() {
+    const defs = document.querySelector("#prontoSvg defs");
+    defs.querySelectorAll("[id^='avClip_']").forEach((el) => el.remove());
+    clipCounter = 0;
+  }
+
+  // =========================================================================
+  // BEAT 0: TAG PEOPLE
+  // =========================================================================
+  function drawTagPeople(g, local, t, bStep) {
+    const a1 = easeOutBack(smoothstep(0.0, 0.20, local));
+    avatarIcon(g, 66, 100, 18.5, "/sizzle/avatars/hannah.jpg", a1);
+
+    wavyLine(g, 97, 152, 94, 3.8, 0.85, t * 2.2, smoothstep(0.06, 0.34, local), { width: 9.8, boilStep: bStep, seed: 11 });
+    mentionPill(g, 184, 94, easeOutBack(smoothstep(0.16, 0.38, local)));
+    wavyLine(g, 97, 156, 114, 3.2, 0.8, t * 2.2 - 0.5, smoothstep(0.20, 0.46, local), { width: 8.2, opacity: 0.55, boilStep: bStep, seed: 12 });
+
+    // Tagged people (Priya & Alex) popping in below with a wavy reply
+    const p1 = easeOutBack(smoothstep(0.30, 0.54, local));
+    const p2 = easeOutBack(smoothstep(0.42, 0.66, local));
+    avatarIcon(g, 76, 158, 17.5, "/sizzle/avatars/priya.jpg", p1);
+    avatarIcon(g, 118, 158, 17.5, "/sizzle/avatars/callum.jpg", p2);
+    wavyLine(g, 148, 204, 158, 3.8, 0.9, t * 2.4, smoothstep(0.48, 0.80, local), { width: 9.2, boilStep: bStep, seed: 13 });
+  }
+
+  // =========================================================================
+  // BEAT 1: TAG AGENTS (featuring Muse, Claude, Codex)
+  // =========================================================================
+  function drawTagAgents(g, local, t, bStep) {
+    const a1 = easeOutBack(smoothstep(0.02, 0.22, local));
+    avatarIcon(g, 66, 100, 18.5, "/sizzle/avatars/hannah.jpg", a1);
+
+    wavyLine(g, 97, 152, 94, 3.8, 0.85, t * 2.2, smoothstep(0.08, 0.36, local), { width: 9.8, boilStep: bStep, seed: 21 });
+    mentionPill(g, 184, 94, easeOutBack(smoothstep(0.18, 0.40, local)));
+    wavyLine(g, 97, 150, 114, 3.2, 0.8, t * 2.2 - 0.5, smoothstep(0.22, 0.46, local), { width: 8.2, opacity: 0.55, boilStep: bStep, seed: 22 });
+
+    // Thread stem dropping down to Muse + Claude + Codex replying
+    const stemP = smoothstep(0.28, 0.46, local);
+    if (stemP > 0.02) {
+      g.appendChild(makeSvg("path", {
+        d: `M 66 124 L 66 ${lerp(125, 150, stemP).toFixed(1)}`,
+        stroke: "var(--square-ink)",
+        "stroke-opacity": 0.28,
+        "stroke-width": 3.5,
+        "stroke-linecap": "round",
+      }));
+    }
+
+    const mPop = easeOutBack(smoothstep(0.32, 0.56, local));
+    const cPop = easeOutBack(smoothstep(0.42, 0.66, local));
+    const xPop = easeOutBack(smoothstep(0.52, 0.74, local));
+    avatarIcon(g, 84, 158, 18, "/public/agent-icons/muse.png", mPop);
+    avatarIcon(g, 124, 158, 16.5, "/public/agent-icons/claude.png", cPop);
+    avatarIcon(g, 160, 158, 15.5, "/public/agent-icons/codex.png", xPop);
+    wavyLine(g, 184, 206, 158, 3.2, 0.7, t * 2.5, smoothstep(0.58, 0.84, local), { width: 8.8, boilStep: bStep, seed: 23 });
+  }
+
+  // =========================================================================
+  // BEAT 2: POST IN SPACES (cycles Note -> Photo -> Video silently inside!)
+  // =========================================================================
+  function drawPostInSpaces(g, local, t, bStep) {
+    // Persistent Space header bar + "+" at top of the Pronto square
+    wavyLine(g, 52, 146, 86, 3.4, 0.9, t * 1.9, smoothstep(0.0, 0.14, local), { width: 9.2, opacity: 0.92, boilStep: bStep, seed: 31 });
+    const plusPop = easeOutBack(smoothstep(0.04, 0.18, local));
+    if (plusPop > 0.02) {
+      const pg = makeSvg("g", { transform: `translate(192, 86) scale(${plusPop.toFixed(3)})` });
+      pg.appendChild(makeSvg("path", {
+        d: "M -7.5 0 L 7.5 0 M 0 -7.5 L 0 7.5",
+        stroke: "var(--square-ink)",
+        "stroke-width": 4.2,
+        "stroke-linecap": "round",
+      }));
+      g.appendChild(pg);
+    }
+
+    // 3 quick post-type vignettes inside the Space:
+    // 0.00..0.33 = Note, 0.33..0.67 = Photo gallery, 0.67..1.00 = Inline video
+    const subIdx = local < 0.33 ? 0 : local < 0.67 ? 1 : 2;
+    const subStart = subIdx === 0 ? 0.0 : subIdx === 1 ? 0.33 : 0.67;
+    const subEnd = subIdx === 0 ? 0.33 : subIdx === 1 ? 0.67 : 1.0;
+    const sl = clamp01((local - subStart) / (subEnd - subStart));
+    const subOp = clamp01(smoothstep(0.0, 0.16, sl) * (1 - smoothstep(0.84, 1.0, sl)));
+
+    const subG = makeSvg("g", { opacity: subOp.toFixed(3) });
+    g.appendChild(subG);
+
+    if (subIdx === 0) {
+      // Vignette A: Text note post (Maya + Muse)
+      avatarIcon(subG, 68, 134, 17, "/sizzle/avatars/hannah.jpg", easeOutBack(smoothstep(0.0, 0.32, sl)));
+      wavyLine(subG, 98, 202, 126, 4.0, 1.05, t * 2.4, smoothstep(0.10, 0.58, sl), { width: 9.5, boilStep: bStep, seed: 32 });
+      wavyLine(subG, 98, 174, 146, 3.4, 0.85, t * 2.4 - 0.6, smoothstep(0.24, 0.72, sl), { width: 8.2, opacity: 0.56, boilStep: bStep, seed: 33 });
+      wavyLine(subG, 98, 142, 166, 2.8, 0.65, t * 2.4 - 1.1, smoothstep(0.38, 0.80, sl), { width: 7.4, opacity: 0.36, boilStep: bStep, seed: 34 });
+    } else if (subIdx === 1) {
+      // Vignette B: Photo gallery post (Priya + stacked photo frame)
+      avatarIcon(subG, 66, 126, 16.5, "/sizzle/avatars/priya.jpg", easeOutBack(smoothstep(0.0, 0.30, sl)));
+      wavyLine(subG, 52, 82, 158, 2.6, 0.65, t * 2.2, smoothstep(0.16, 0.50, sl), { width: 7.0, opacity: 0.72, boilStep: bStep, seed: 35 });
+
+      const backP = easeOutBack(smoothstep(0.12, 0.42, sl));
+      if (backP > 0.02) {
+        const bg = makeSvg("g", { transform: `translate(158, 144) rotate(${(5 * backP).toFixed(2)}) scale(${backP.toFixed(4)})` });
+        bg.appendChild(makeSvg("rect", {
+          x: -46, y: -32, width: 92, height: 64, rx: 12,
+          fill: "var(--square-frame-bg)", stroke: "var(--square-ink)", "stroke-opacity": 0.32, "stroke-width": 4,
+        }));
+        subG.appendChild(bg);
+      }
+
+      const cardP = easeOutBack(smoothstep(0.04, 0.36, sl));
+      if (cardP > 0.02) {
+        const fg = makeSvg("g", { transform: `translate(150, 142) rotate(${(-2 + Math.sin(t * 3) * 0.8).toFixed(2)}) scale(${cardP.toFixed(4)})` });
+        fg.appendChild(makeSvg("rect", {
+          x: -48, y: -34, width: 96, height: 68, rx: 13,
+          fill: "var(--square-fill)", stroke: "var(--square-ink)", "stroke-width": 5,
+        }));
+        const mRev = smoothstep(0.20, 0.66, sl);
+        if (mRev > 0.02) {
+          const pts = [];
+          const N = 18;
+          const lim = Math.max(2, Math.round(N * mRev));
+          for (let i = 0; i <= lim; i++) {
+            const u = i / N;
+            const x = lerp(-34, 34, u);
+            const p1 = Math.exp(-Math.pow((u - 0.34) / 0.18, 2)) * 22;
+            const p2 = Math.exp(-Math.pow((u - 0.72) / 0.21, 2)) * 14;
+            pts.push([x, 18 - p1 - p2 + boil(i + 70, bStep, 0.45)]);
+          }
+          fg.appendChild(makeSvg("path", {
+            d: ptsPath(pts), fill: "none", stroke: "var(--square-ink)", "stroke-width": 5.8, "stroke-linecap": "round", "stroke-linejoin": "round",
+          }));
+        }
+        const sunP = easeOutBack(smoothstep(0.32, 0.66, sl));
+        if (sunP > 0.02) {
+          fg.appendChild(makeSvg("circle", { cx: 20, cy: -13, r: (7 * sunP).toFixed(2), fill: "var(--square-ink)" }));
+        }
+        subG.appendChild(fg);
+      }
+    } else {
+      // Vignette C: Inline video post (Alex + play frame + wavy scrub bar)
+      avatarIcon(subG, 66, 126, 16.5, "/sizzle/avatars/callum.jpg", easeOutBack(smoothstep(0.0, 0.30, sl)));
+      const vp = easeOutBack(smoothstep(0.06, 0.36, sl));
+      if (vp > 0.02) {
+        const vg = makeSvg("g", { transform: `translate(150, 134) scale(${vp.toFixed(4)})` });
+        vg.appendChild(makeSvg("rect", {
+          x: -48, y: -28, width: 96, height: 56, rx: 13,
+          fill: "var(--square-frame-bg)", stroke: "var(--square-ink)", "stroke-width": 5,
+        }));
+        const playP = easeOutBack(smoothstep(0.18, 0.46, sl));
+        if (playP > 0.02) {
+          const pg = makeSvg("g", { transform: `scale(${(playP * (1 + Math.sin(t * 6) * 0.07)).toFixed(4)})` });
+          pg.appendChild(makeSvg("path", {
+            d: "M -8 -11 L 13 0 L -8 11 Z",
+            fill: "var(--square-ink)", stroke: "var(--square-ink)", "stroke-width": 4, "stroke-linejoin": "round",
+          }));
+          vg.appendChild(pg);
+        }
+        subG.appendChild(vg);
+      }
+      wavyLine(subG, 54, 200, 176, 2.0, 1.3, t * 2.4, smoothstep(0.18, 0.44, sl), { width: 6, opacity: 0.28, boilStep: bStep, seed: 38 });
+      const ph = clamp01(smoothstep(0.24, 0.88, sl));
+      if (ph > 0.02) {
+        const xh = lerp(54, 196, ph);
+        wavyLine(subG, 54, xh, 176, 2.0, 1.3 * ph, t * 2.4, 1, { width: 6.2, opacity: 1, boilStep: bStep, seed: 38 });
+        subG.appendChild(makeSvg("circle", { cx: xh.toFixed(1), cy: 176, r: 5.5, fill: "var(--square-ink)" }));
+      }
+    }
+  }
+
+  // =========================================================================
+  // BEAT 3: USE NATIVE WIDGETS
+  // =========================================================================
+  function drawWidgets(g, local, t, bStep) {
+    const bar1P = easeOutBack(smoothstep(0.04, 0.48, local));
+    const bar1End = lerp(74, 158, clamp01(bar1P));
+    wavyLine(g, 52, 204, 96, 2.2, 1.0, t * 1.8, 1, { width: 13, opacity: 0.16, boilStep: bStep, seed: 81 });
+    wavyLine(g, 52, bar1End, 96, 2.2, 0.75, t * 1.8, 1, { width: 13, opacity: 1.0, boilStep: bStep, seed: 81 });
+
+    avatarIcon(g, 178, 96, 12.2, "/sizzle/avatars/hannah.jpg", easeOutBack(smoothstep(0.24, 0.46, local)));
+    avatarIcon(g, 198, 96, 12.2, "/public/agent-icons/muse.png", easeOutBack(smoothstep(0.36, 0.58, local)));
+
+    const bar2P = easeOutBack(smoothstep(0.14, 0.54, local));
+    const bar2End = lerp(68, 124, clamp01(bar2P));
+    wavyLine(g, 52, 204, 130, 2.0, 1.0, t * 1.8 - 0.6, 1, { width: 12, opacity: 0.16, boilStep: bStep, seed: 82 });
+    wavyLine(g, 52, bar2End, 130, 2.0, 0.55, t * 1.8 - 0.6, 1, { width: 12, opacity: 0.58, boilStep: bStep, seed: 82 });
+
+    avatarIcon(g, 144, 130, 11.5, "/sizzle/avatars/callum.jpg", easeOutBack(smoothstep(0.34, 0.56, local)));
+
+    const chkP = smoothstep(0.46, 0.76, local);
+    g.appendChild(makeSvg("path", {
+      d: "M 51 163 L 60 172 L 75 154",
+      fill: "none",
+      stroke: "var(--square-ink)",
+      "stroke-width": 6.2,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "stroke-dasharray": "42",
+      "stroke-dashoffset": (42 * (1 - chkP)).toFixed(1),
+    }));
+    wavyLine(g, 89, 190, 164, 3.0, 0.9, t * 2.1, smoothstep(0.40, 0.74, local), { width: 8.5, opacity: 0.86, boilStep: bStep, seed: 83 });
+  }
+
+  // =========================================================================
+  // BEAT 4: CREATE FEEDS (Living multi-row stream scrolling smoothly inside!)
+  // =========================================================================
+  function drawCreateFeeds(g, local, t, bStep) {
+    const items = [
+      { av: "/sizzle/avatars/hannah.jpg", w1: 112, w2: 72, kind: "note" },
+      { av: "/public/agent-icons/muse.png", w1: 96,  w2: 58, kind: "poll" },
+      { av: "/sizzle/avatars/priya.jpg",  w1: 86,  w2: 52, kind: "media" },
+      { av: "/public/agent-icons/claude.png", w1: 108, w2: 66, kind: "note" },
+    ];
+    const scrollY = lerp(24, -42, smoothstep(0.0, 0.92, local));
+    const fg = makeSvg("g", { transform: `translate(0, ${scrollY.toFixed(2)})` });
+    g.appendChild(fg);
+
+    items.forEach((it, i) => {
+      const y = 90 + i * 44;
+      const pop = easeOutBack(smoothstep(i * 0.11, i * 0.11 + 0.28, local));
+      avatarIcon(fg, 62, y, 13.5, it.av, pop);
+
+      wavyLine(fg, 86, 86 + it.w1, y - 5, 2.4, 0.9, t * 2.0 + i, smoothstep(i * 0.10, i * 0.10 + 0.34, local), { width: 7.4, opacity: 0.94, boilStep: bStep, seed: 90 + i });
+      wavyLine(fg, 86, 86 + it.w2, y + 9, 2.0, 0.7, t * 2.0 + i - 0.5, smoothstep(i * 0.14, i * 0.14 + 0.38, local), { width: 6.2, opacity: 0.44, boilStep: bStep, seed: 100 + i });
+
+      if (it.kind === "media" && pop > 0.1) {
+        fg.appendChild(makeSvg("rect", {
+          x: 180, y: y - 11, width: 24, height: 22, rx: 6,
+          fill: "var(--square-frame-bg)", stroke: "var(--square-ink)", "stroke-width": 3, "stroke-opacity": 0.78,
+        }));
+      } else if (it.kind === "poll" && pop > 0.1) {
+        fg.appendChild(makeSvg("circle", { cx: 194, cy: y - 5, r: 4.5, fill: "var(--square-ink)", opacity: 0.85 }));
+      }
+    });
+  }
+
+  // =========================================================================
+  // BEAT 5 (FINALE): PRONTO — YOUR PERSONAL FEED
+  // =========================================================================
+  function drawFinale(g, local, t, bStep) {
+    const r1 = smoothstep(0.04, 0.34, local);
+    const r2 = smoothstep(0.18, 0.48, local);
+    const ph = t * 1.6;
+    wavyLine(g, 48, 208, 108, 7.4, 1.15, ph, r1, { width: 14.5, boilStep: bStep, seed: 1 });
+    wavyLine(g, 49, 166, 156, 6.6, 0.95, ph - 0.8, r2, { width: 14.5, boilStep: bStep, seed: 20 });
+  }
+
+  window.__seek = function (timeSec) {
+    const s = timeSec % DURATION;
+    let beat = BEATS[BEATS.length - 1];
+    for (const b of BEATS) {
+      if (s >= b.start && s < b.end) { beat = b; break; }
+    }
+    const local = clamp01((s - beat.start) / (beat.end - beat.start));
+    const bStep = Math.floor(timeSec * 10);
+
+    const pop = easeOutBack(smoothstep(0.0, 0.20, local));
+    const sqScale = lerp(0.968, 1.0, pop);
+    const sqRot = Math.sin((s / DURATION) * Math.PI * 2) * 1.2;
+    document.getElementById("sqWrap").style.transform =
+      `scale(${sqScale.toFixed(4)}) rotate(${sqRot.toFixed(2)}deg)`;
+
+    // Right side: ONLY the big plain headline (and "Your personal feed" on the finale)
+    const inVis = beat.id === "tag-people" ? 1 : smoothstep(0.0, 0.15, local);
+    const outVis = beat.finale ? 1 : (1 - smoothstep(0.86, 1.0, local));
+    const textOp = clamp01(inVis * outVis);
+    const textY = lerp(12, 0, inVis) - lerp(0, 8, 1 - outVis);
+
+    const block = document.getElementById("copyBlock");
+    block.style.opacity = textOp.toFixed(3);
+    block.style.transform = `translateY(${textY.toFixed(2)}px)`;
+
+    const titleEl = document.getElementById("copyTitle");
+    const subEl = document.getElementById("copySub");
+    titleEl.textContent = beat.title;
+    subEl.textContent = beat.sub;
+    titleEl.className = "copy-title" + (beat.finale ? " finale" : "");
+    subEl.className = "copy-sub" + (beat.finale ? " finale" : "");
+
+    clearDynamicClips();
+    const interior = document.getElementById("sqInterior");
+    interior.innerHTML = "";
+    const contentIn = beat.id === "tag-people" ? 1 : smoothstep(0.0, 0.10, local);
+    const contentOut = beat.finale ? 1 : (1 - smoothstep(0.88, 1.0, local));
+    interior.setAttribute("opacity", clamp01(contentIn * contentOut).toFixed(3));
+
+    if (beat.id === "tag-people") drawTagPeople(interior, Math.max(0.22, local), s, bStep);
+    else if (beat.id === "tag-agents") drawTagAgents(interior, local, s, bStep);
+    else if (beat.id === "spaces") drawPostInSpaces(interior, local, s, bStep);
+    else if (beat.id === "widgets") drawWidgets(interior, local, s, bStep);
+    else if (beat.id === "feeds") drawCreateFeeds(interior, local, s, bStep);
+    else drawFinale(interior, local, s, bStep);
+  };
+
+  window.__seek(0);
+
+  if (!manual) {
+    const start = performance.now();
+    function tick(now) {
+      window.__seek((now - start) / 1000);
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+</script>
+</body>
+</html>
