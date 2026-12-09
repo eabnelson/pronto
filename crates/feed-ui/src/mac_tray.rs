@@ -10,6 +10,7 @@ mod imp {
     use crate::{Route, State};
 
     const TRAY_PNG: &[u8] = include_bytes!("../assets/tray-icon-template@2x.png");
+    const TRAY_BADGE_PNG: &[u8] = include_bytes!("../assets/tray-icon-badge-template@2x.png");
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct ChannelTrayRow {
@@ -82,14 +83,18 @@ mod imp {
         }
     }
 
-    fn build_title(snap: &TraySnapshot) -> String {
-        let any_channel = snap.channels.iter().any(|c| c.running);
-        match (snap.unread > 0, any_channel) {
-            (true, true) => format!("{} •", snap.unread),
-            (true, false) => format!("{}", snap.unread),
-            (false, true) => "•".to_owned(),
-            (false, false) => String::new(),
-        }
+    fn build_icon(has_unread: bool) -> Option<TrayIcon> {
+        let bytes = if has_unread { TRAY_BADGE_PNG } else { TRAY_PNG };
+        Some(
+            TrayIcon::from_png(bytes)
+                .ok()?
+                .point_size(22.0, 16.0)
+                .template(true),
+        )
+    }
+
+    fn build_title(_snap: &TraySnapshot) -> String {
+        String::new()
     }
 
     fn build_tooltip(snap: &TraySnapshot) -> String {
@@ -161,11 +166,8 @@ mod imp {
             if is_headless_invocation() {
                 return None;
             }
-            let icon = TrayIcon::from_png(TRAY_PNG)
-                .ok()?
-                .point_size(22.0, 16.0)
-                .template(true);
             let snap = snapshot_of(s);
+            let icon = build_icon(snap.unread > 0)?;
             let spec = TraySpec::new("dev.zofeed.mac.tray", build_title(&snap), icon)
                 .tooltip(build_tooltip(&snap))
                 .menu(build_menu(&snap))
@@ -231,6 +233,13 @@ mod imp {
             let snap = snapshot_of(s);
             if self.last.as_ref() == Some(&snap) {
                 return;
+            }
+            let prev_unread = self.last.as_ref().is_some_and(|p| p.unread > 0);
+            let next_unread = snap.unread > 0;
+            if (self.last.is_none() || prev_unread != next_unread)
+                && let Some(icon) = build_icon(next_unread)
+            {
+                let _ = self.tray.set_icon(icon);
             }
             self.tray.set_title(build_title(&snap));
             self.tray.set_tooltip(build_tooltip(&snap));

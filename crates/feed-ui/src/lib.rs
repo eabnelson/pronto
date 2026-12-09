@@ -24,6 +24,7 @@ pub mod app_icon;
 pub mod app_update;
 mod avatar;
 mod composer;
+pub mod desktop_notify;
 pub mod download;
 pub mod glyphs;
 pub mod link;
@@ -237,6 +238,8 @@ pub struct State {
     mac_tray: Option<mac_tray::MacTray>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mac_tray_attempted: bool,
+    /// Native desktop notification delivery & Dock badge tracker.
+    desktop_notify: desktop_notify::DesktopNotifyState,
     /// Newer Pronto desktop release discovered via `/download/appcast.xml`.
     pub available_update: Option<app_update::AvailableUpdate>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -324,6 +327,7 @@ impl State {
             app_icon: app_icon::load_saved(),
             mac_tray: None,
             mac_tray_attempted: false,
+            desktop_notify: desktop_notify::DesktopNotifyState::default(),
             available_update: None,
             update_checked: false,
             remote_auth_code: TextEdit::new(""),
@@ -2853,9 +2857,11 @@ fn spec() -> AppSpec<State> {
             photos::want(s);
             video::want(s);
             mac_tray::sync(s);
+            desktop_notify::sync(s);
         }),
         poll: Some(|s: &mut State, _, _: &mut Tx| {
             mac_tray::sync(s);
+            desktop_notify::sync(s);
             photos::poll(s) | s.poll_outbox() | video::poll(s)
         }),
         ..AppSpec::new(
