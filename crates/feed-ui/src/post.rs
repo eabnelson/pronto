@@ -1009,7 +1009,8 @@ fn video_attachment(
                     .font(t.ty.small)
                     .color(Color::WHITE),
             );
-        if let Some(href) = resolve_url(s, &a.url) {
+        if crate::download::open_original_url(s, &a.url).is_some() {
+            let open_raw = a.url.clone();
             err_box = err_box.child(
                 row()
                     .h(32.0)
@@ -1019,10 +1020,10 @@ fn video_attachment(
                     .fill(Color::WHITE.alpha(0.18))
                     .hover_fill(Color::WHITE.alpha(0.28))
                     .role("button")
-                    .label("Open video externally")
+                    .label("Open video in Zo")
                     .focusable(true)
-                    .on_press_tx(move |_: &mut State, tx| {
-                        tx.open_url(&href).ok();
+                    .on_press_tx(move |s: &mut State, tx| {
+                        crate::download::open_original(s, &open_raw, tx);
                     })
                     .child(text("Open video").font(t.ty.small_strong).color(Color::WHITE)),
             );
@@ -1371,7 +1372,6 @@ fn file_attachment(s: &State, a: &Artifact, t: &Theme) -> El {
     if let Some(size) = a.size {
         meta.push(format_bytes(size));
     }
-    let url = resolve_url(s, &a.url);
     let mut card = row()
         .key(format!("att/{}", a.id))
         .w_full()
@@ -1421,9 +1421,10 @@ fn file_attachment(s: &State, a: &Artifact, t: &Theme) -> El {
                 }),
         )
         .child(icon(&glyphs::ARROW, 16.0).color(t.muted));
-    if let Some(href) = url {
-        card = card.on_press_tx(move |_: &mut State, tx| {
-            tx.open_url(&href).ok();
+    if crate::download::open_original_url(s, &a.url).is_some() {
+        let open_raw = a.url.clone();
+        card = card.on_press_tx(move |s: &mut State, tx| {
+            crate::download::open_original(s, &open_raw, tx);
         });
     }
     card
@@ -1436,25 +1437,6 @@ fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", bytes as f64 / 1024.0)
     } else {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
-
-fn resolve_url(s: &State, raw: &str) -> Option<String> {
-    if raw.starts_with("https://") || raw.starts_with("http://") {
-        Some(raw.to_owned())
-    } else if raw.starts_with('/') {
-        let origin = s
-            .net
-            .as_ref()
-            .map(|n| n.server.origin.as_str())
-            .unwrap_or("");
-        if origin.is_empty() {
-            Some(raw.to_owned())
-        } else {
-            Some(format!("{origin}{raw}"))
-        }
-    } else {
-        None
     }
 }
 
@@ -1718,7 +1700,45 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
         }
     });
 
-    let mut out = bar.child(reply_btn).child(el().grow(1.0));
+    let mut out = bar.child(reply_btn);
+    let media_downloads: Vec<crate::download::DownloadItem> = post
+        .attachments()
+        .filter(|a| (a.is_image() || a.is_video()) && !a.url.is_empty())
+        .map(|a| crate::download::DownloadItem {
+            url: a.url.clone(),
+            name: a.name.clone(),
+            is_video: a.is_video(),
+        })
+        .collect();
+    if !media_downloads.is_empty() {
+        let dl_key = format!("post/{}/download", post.id);
+        let dl_label = if media_downloads.len() == 1 {
+            let name = media_downloads[0].name.trim();
+            if name.is_empty() {
+                "Download original".to_owned()
+            } else {
+                format!("Download {name}")
+            }
+        } else {
+            format!("Download {} originals", media_downloads.len())
+        };
+        let anchor_key = dl_key.clone();
+        out = out.child(
+            row()
+                .key(dl_key)
+                .h(40.0)
+                .min_w(36.0)
+                .center_y()
+                .role("button")
+                .label(dl_label)
+                .focusable(true)
+                .on_press_tx(move |s: &mut State, tx| {
+                    crate::download::start(s, media_downloads.clone(), anchor_key.clone(), tx);
+                })
+                .child(icon(&glyphs::DOWNLOAD, 20.0).color(t.muted)),
+        );
+    }
+    out = out.child(el().grow(1.0));
     if let Some(ch_kind) = post.channel_kind() {
         let ch_name = match ch_kind {
             "imessage" => "iMessage",

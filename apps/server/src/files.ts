@@ -17,6 +17,8 @@ export interface FileStore {
   save(uploadId: string): Promise<{ fileId: string }>;
   /** An address the bytes can be fetched from for a few minutes. */
   address(fileId: string): Promise<string>;
+  /** Both the temporary bytes address and the file's Zo workspace URL, when available. */
+  locate?(fileId: string): Promise<{ url: string; appUrl: string | null }>;
   remove(fileId: string): Promise<void>;
   /** A kept file's bytes, wherever this store can read them from. */
   read(fileId: string): Promise<Uint8Array>;
@@ -81,13 +83,17 @@ export function zoFiles(zo: ZoClient, folderId: string): FileStore {
         throw error;
       }
     },
-    async address(fileId) {
-      const read = await zoInvoke<{ content?: { url?: string } }>(zo, "zo.file.read", {
+    async locate(fileId) {
+      const read = await zoInvoke<{ content?: { url?: string }; app_url?: string | null }>(zo, "zo.file.read", {
         file_id: fileId,
         format: "url",
       });
       if (!read.content?.url) throw new Error("Zo gave no address for the file.");
-      return read.content.url;
+      const appUrl = typeof read.app_url === "string" && read.app_url.startsWith("https://") ? read.app_url : null;
+      return { url: read.content.url, appUrl };
+    },
+    async address(fileId) {
+      return (await store.locate!(fileId)).url;
     },
     async remove(fileId) {
       await zoInvoke(zo, "zo.file.delete", { file_id: fileId });

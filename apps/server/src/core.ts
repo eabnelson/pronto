@@ -2959,6 +2959,7 @@ export function createServer(deps: {
       .object({
         artifactId: z.string().min(1).max(160),
         address: z.boolean().optional(),
+        appUrl: z.boolean().optional(),
         // The display copy instead of the original, when there is one.
         variant: z.enum(["preview"]).optional(),
       })
@@ -2987,10 +2988,17 @@ export function createServer(deps: {
         ...(input.address && files ? { address: await files.address(preview.store_file_id) } : {}),
       };
     }
+    const locate =
+      (input.address || input.appUrl) && files
+        ? files.locate
+          ? await files.locate(file.store_file_id)
+          : { url: await files.address(file.store_file_id), appUrl: null }
+        : null;
     return {
       ...attachment(file),
       size: Number(file.size),
-      ...(input.address && files ? { address: await files.address(file.store_file_id) } : {}),
+      ...(input.address && locate ? { address: locate.url } : {}),
+      ...(locate?.appUrl ? { appUrl: locate.appUrl } : {}),
     };
   }
 

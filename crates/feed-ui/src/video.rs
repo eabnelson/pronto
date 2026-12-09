@@ -58,10 +58,28 @@ pub type NativeVideoFactory =
     Arc<dyn Fn(&str, Option<&str>) -> Arc<dyn NativeVideoPlayer> + Send + Sync>;
 
 static NATIVE_FACTORY: OnceLock<NativeVideoFactory> = OnceLock::new();
+static FALLBACK_FACTORY: OnceLock<NativeVideoFactory> = OnceLock::new();
 
 /// Registers the platform-native video player factory (called once at startup on iOS).
 pub fn register_native_backend(factory: NativeVideoFactory) {
     let _ = NATIVE_FACTORY.set(factory);
+}
+
+/// Registers a platform-native fallback video factory used automatically when Rune's
+/// built-in player rejects a clip's color metadata or pixel format (e.g. macOS videos
+/// with BT.2020, unspecified YCbCr matrix, or HDR transfer functions).
+pub fn register_fallback_backend(factory: NativeVideoFactory) {
+    let _ = FALLBACK_FACTORY.set(factory);
+}
+
+/// Returns `true` when a Rune `PlayerState::Failed` error indicates unsupported color
+/// metadata or pixel format that a native BGRA `AVPlayer` fallback can decode and tone-map.
+pub fn should_use_fallback_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("unsupported ycbcr matrix")
+        || lower.contains("unsupported transfer function")
+        || lower.contains("unsupported color primaries")
+        || lower.contains("unsupported cvpixelbuffer format")
 }
 
 #[derive(Clone)]
@@ -93,6 +111,22 @@ impl VideoClip {
             clip.set_waker(w);
         }
         clip
+    }
+
+    pub fn open_fallback(url: &str, bearer: Option<&str>, waker: Option<Waker>) -> Option<Self> {
+        let factory = FALLBACK_FACTORY.get()?;
+        let clip = Self {
+            backend: Backend::Native(factory(url, bearer)),
+        };
+        clip.set_looping(true);
+        if let Some(w) = waker {
+            clip.set_waker(w);
+        }
+        Some(clip)
+    }
+
+    pub fn is_rune_backend(&self) -> bool {
+        matches!(self.backend, Backend::Rune(_))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -248,6 +282,8 @@ pub struct VideoPool {
     user_muted: BTreeSet<String>,
     /// Live scrub target (seconds) while dragging a clip's timeline.
     scrubbing: BTreeMap<String, f64>,
+    /// URLs already switched to the native fallback backend so we never retry in a loop.
+    fallback_attempted: BTreeSet<String>,
     snapshots: BTreeMap<String, PollSnapshot>,
     pub waker: Option<Waker>,
 }
@@ -296,6 +332,7 @@ impl VideoPool {
         self.engaged.clear();
         self.user_muted.clear();
         self.scrubbing.clear();
+        self.fallback_attempted.clear();
         self.snapshots.clear();
     }
 }
@@ -451,6 +488,38 @@ pub fn poll(s: &mut State) -> bool {
             continue;
         };
         let state = clip.state();
+
+        // Automatically switch to the native BGRA fallback (macOS) if Rune's player rejected
+        // the clip's color matrix, transfer function, primaries, or pixel format.
+        if let VideoState::Failed(ref msg) = state
+            && clip.is_rune_backend()
+            && should_use_fallback_error(msg)
+            && !s.videos.fallback_attempted.contains(&key)
+            && let Some((resolved, bearer)) = resolve_media_target(s, &key)
+            && let Some(fallback) =
+                VideoClip::open_fallback(&resolved, bearer.as_deref(), s.videos.waker.clone())
+        {
+            let was_playing =
+                s.videos.active.as_deref() == Some(key.as_str()) || clip.is_playing();
+            let was_muted = s.videos.user_muted.contains(&key) || clip.muted();
+            let resume_time = clip.time();
+            clip.pause();
+            fallback.set_muted(was_muted);
+            if resume_time > 0.1 {
+                fallback.seek(resume_time);
+            }
+            if was_playing {
+                fallback.play();
+            } else {
+                fallback.preload();
+            }
+            s.videos.fallback_attempted.insert(key.clone());
+            s.videos.clips.insert(key.clone(), fallback);
+            s.videos.snapshots.remove(&key);
+            changed = true;
+            continue;
+        }
+
         let snap = PollSnapshot {
             state: state.clone(),
             time_quarter: (clip.time().max(0.0) * 4.0) as u64,
@@ -484,5 +553,28 @@ pub fn format_time(seconds: f64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m}:{s:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_matcher_catches_rune_color_metadata_rejections() {
+        assert!(should_use_fallback_error(
+            "unsupported YCbCr matrix; use BT.601 or BT.709"
+        ));
+        assert!(should_use_fallback_error(
+            "unsupported transfer function; use sRGB or BT.709 (HDR is not supported)"
+        ));
+        assert!(should_use_fallback_error(
+            "unsupported color primaries; use BT.709, SMPTE-C, EBU-3213 or Display P3 (HDR is not supported)"
+        ));
+        assert!(should_use_fallback_error(
+            "unsupported CVPixelBuffer format 0x78343230; use BGRA, 420v or 420f"
+        ));
+        assert!(!should_use_fallback_error("network error while loading media"));
+        assert!(!should_use_fallback_error("Video failed to load"));
     }
 }

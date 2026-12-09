@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderCanvasHtml } from "../src/pages/canvas";
 import app from "../src/server-app";
 import { CookieJar } from "../src/server/cookies";
+import { fileHeaders } from "../src/server/files";
 
 describe("Hono web host routes", () => {
   test("CookieJar parses incoming cookies and appends multiple Set-Cookie headers", () => {
@@ -53,7 +54,7 @@ describe("Hono web host routes", () => {
     expect(await session.json()).toEqual({ signedIn: false });
   });
 
-  test("renderCanvasHtml embeds bootstrap session safely, pre-warms feed, and renders GPU splash curtains", () => {
+  test("renderCanvasHtml embeds bootstrap session safely, guards WebGPU video copies, and renders looping GPU splash", () => {
     const html = renderCanvasHtml("v-test", {
       signedIn: true,
       person: { id: "p-1", name: "Alex </script>" },
@@ -64,8 +65,31 @@ describe("Hono web host routes", () => {
     expect(html).toContain('"studio.state.read"');
     expect(html).toContain("Alex \\u003c/script>");
     expect(html).not.toContain("Alex </script>");
+    expect(html).toContain("copyExternalImageToTexture");
+    expect(html).toContain("HTMLVideoElement");
     expect(html).toContain('class="band band-0"');
     expect(html).toContain('class="band band-1"');
     expect(html).toContain("@keyframes pronto-wipe");
+    expect(html).toContain("@keyframes pronto-mark-breathe");
+    expect(html).toContain("settleCurtains");
+  });
+
+  test("fileHeaders lets inline video/image play without scripts while forcing sandbox on downloads", () => {
+    const video = fileHeaders(
+      { id: "v1", name: "reel.mp4", kind: "uploaded_file", mimeType: "video/mp4", size: 100, versionId: null },
+      false,
+    );
+    expect(video.get("content-type")).toBe("video/mp4");
+    expect(video.get("content-disposition")).toContain("inline");
+    expect(video.get("content-security-policy")).toContain("media-src 'self'");
+    expect(video.get("content-security-policy")).not.toContain("sandbox");
+
+    const dl = fileHeaders(
+      { id: "v1", name: "reel.mp4", kind: "uploaded_file", mimeType: "video/mp4", size: 100, versionId: null },
+      true,
+    );
+    expect(dl.get("content-type")).toBe("application/octet-stream");
+    expect(dl.get("content-disposition")).toContain("attachment");
+    expect(dl.get("content-security-policy")).toBe("default-src 'none'; sandbox");
   });
 });

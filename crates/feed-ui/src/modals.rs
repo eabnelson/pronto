@@ -1799,18 +1799,8 @@ fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t:
     };
     let url = item.url.as_str();
     let name = item.name.as_str();
-    let open_href = if url.starts_with("https://") || url.starts_with("http://") {
-        Some(url.to_owned())
-    } else if url.starts_with('/') {
-        let origin = s
-            .net
-            .as_ref()
-            .map(|n| n.server.origin.as_str())
-            .unwrap_or("");
-        Some(format!("{origin}{url}"))
-    } else {
-        None
-    };
+    let open_raw = item.url.clone();
+    let can_open = crate::download::open_original_url(s, &open_raw).is_some();
 
     let stage = if item.is_video {
         crate::post::lightbox_video_stage(s, item, t)
@@ -1858,7 +1848,35 @@ fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t:
                 ),
         );
     }
-    if let Some(href) = open_href {
+    let dl_item = crate::download::DownloadItem {
+        url: item.url.clone(),
+        name: item.name.clone(),
+        is_video: item.is_video,
+    };
+    if crate::download::original_download_url(s, &dl_item.url).is_some() {
+        let compact = vp.width < 460.0;
+        let mut dl_btn = row()
+            .key("lightbox/download")
+            .h(34.0)
+            .px(if compact { 10.0 } else { 12.0 })
+            .gap(6.0)
+            .radius(17.0)
+            .center()
+            .fill(Color::WHITE.alpha(0.14))
+            .hover_fill(Color::WHITE.alpha(0.24))
+            .role("button")
+            .label("Download original")
+            .focusable(true)
+            .on_press_tx(move |s: &mut State, tx| {
+                crate::download::start(s, vec![dl_item.clone()], "lightbox/download".into(), tx);
+            })
+            .child(icon(&glyphs::DOWNLOAD, 16.0).color(Color::WHITE));
+        if !compact {
+            dl_btn = dl_btn.child(text("Download").font(t.ty.small_strong).color(Color::WHITE));
+        }
+        top_bar = top_bar.child(dl_btn);
+    }
+    if can_open {
         top_bar = top_bar.child(
             row()
                 .key("lightbox/open")
@@ -1869,10 +1887,10 @@ fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t:
                 .fill(Color::WHITE.alpha(0.14))
                 .hover_fill(Color::WHITE.alpha(0.24))
                 .role("button")
-                .label("Open original")
+                .label("Open in Zo")
                 .focusable(true)
-                .on_press_tx(move |_: &mut State, tx| {
-                    tx.open_url(&href).ok();
+                .on_press_tx(move |s: &mut State, tx| {
+                    crate::download::open_original(s, &open_raw, tx);
                 })
                 .child(text("Open").font(t.ty.small_strong).color(Color::WHITE)),
         );

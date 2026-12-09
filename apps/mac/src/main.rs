@@ -7,7 +7,9 @@
 //! `ZO_FEED_URL=https://… cargo run -p zo-feed-mac` opens it; `-- --snap feed.png --scene dark`
 //! renders the sample headless.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+mod video;
 
 fn in_app_bundle() -> bool {
     std::env::current_exe().ok().is_some_and(|p| {
@@ -18,6 +20,7 @@ fn in_app_bundle() -> bool {
 
 fn main() {
     let _ = feed_ui::app_icon::apply_saved();
+    video::install_mac_video();
     let sample = std::env::var_os("ZO_FEED_SAMPLE").is_some();
     let origin = if sample {
         None

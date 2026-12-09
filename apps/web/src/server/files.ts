@@ -131,11 +131,37 @@ export type FileDetails = {
   mimeType: string | null;
   size: number;
   versionId: string | null;
+  appUrl?: string | null;
 };
 
 /**
+ * Short-lived per-person signed-URL cache so consecutive HTTP `Range` requests
+ * during video playback skip redundant Zo `cloud.artifact.read` round-trips.
+ */
+const RESOLVED_FILE_TTL_MS = 45_000;
+const RESOLVED_FILE_MAX = 256;
+const resolvedFileCache = new Map<string, { details: FileDetails; from: string; expiresAt: number }>();
+
+function cacheResolvedFile(key: string, details: FileDetails, from: string): void {
+  if (resolvedFileCache.size >= RESOLVED_FILE_MAX) {
+    const oldest = resolvedFileCache.keys().next().value;
+    if (oldest !== undefined) resolvedFileCache.delete(oldest);
+  }
+  resolvedFileCache.set(key, { details, from, expiresAt: Date.now() + RESOLVED_FILE_TTL_MS });
+}
+
+async function fetchStoreBytes(from: string, range: string | null): Promise<Response | null> {
+  const content = await fetch(from, {
+    headers: range ? { range } : {},
+    cache: "no-store",
+    signal: AbortSignal.timeout(120_000),
+  }).catch(() => null);
+  return content && (content.ok || content.status === 206) ? content : null;
+}
+
+/**
  * One file, if the signed-in person may see its Post. A file's address names
- * no workspace, so each of the person's workspaces is asked in turn.
+ * no workspace, so each of the person's workspaces is asked in parallel.
  * `bytes` fetches the file itself, passing `range` on for video seeking.
  */
 export async function findFile(
@@ -143,35 +169,54 @@ export async function findFile(
   artifactId: string,
   bytes?: { range: string | null },
   variant?: "preview",
+  options?: { appUrl?: boolean },
 ): Promise<{ details: FileDetails; content: Response | null } | null> {
   const workspaces = LOCAL
     ? LOCAL_SESSION.workspaces.map((workspace) => workspace.id)
     : (session?.workspaces ?? []).filter((workspace) => workspace.host).map((workspace) => workspace.id);
-  for (const workspaceId of workspaces) {
-    const found = dataOf<FileDetails & { address?: string }>(
-      await act(session, workspaceId, {
-        actionId: "cloud.artifact.read",
-        input: { artifactId, ...(bytes ? { address: true } : {}), ...(variant ? { variant } : {}) },
-      }),
-    );
-    if (!found) continue;
-    const { address, ...details } = found;
-    if (!bytes) return { details, content: null };
-    if (LOCAL) {
-      const { files } = await local();
-      const held = files.bytes(String(address).replace(/^local-file:/, ""));
-      return held ? { details, content: new Response(held as Uint8Array<ArrayBuffer>) } : null;
+  const cacheKey =
+    !LOCAL && bytes && !options?.appUrl && session?.person.id
+      ? `${session.person.id}:${artifactId}:${variant ?? ""}:${workspaces.join(",")}`
+      : null;
+  if (cacheKey && bytes) {
+    const cached = resolvedFileCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      const content = await fetchStoreBytes(cached.from, bytes.range);
+      if (content) return { details: cached.details, content };
+      resolvedFileCache.delete(cacheKey);
+    } else if (cached) {
+      resolvedFileCache.delete(cacheKey);
     }
-    const from = storeAddress(address);
-    if (!from) return null;
-    const content = await fetch(from, {
-      headers: bytes.range ? { range: bytes.range } : {},
-      cache: "no-store",
-      signal: AbortSignal.timeout(120_000),
-    }).catch(() => null);
-    return content && (content.ok || content.status === 206) ? { details, content } : null;
   }
-  return null;
+  const results = await Promise.all(
+    workspaces.map(async (workspaceId) =>
+      dataOf<FileDetails & { address?: string }>(
+        await act(session, workspaceId, {
+          actionId: "cloud.artifact.read",
+          input: {
+            artifactId,
+            ...(bytes ? { address: true } : {}),
+            ...(options?.appUrl ? { appUrl: true } : {}),
+            ...(variant ? { variant } : {}),
+          },
+        }),
+      ),
+    ),
+  );
+  const found = results.find((entry): entry is FileDetails & { address?: string } => entry !== null);
+  if (!found) return null;
+  const { address, ...details } = found;
+  if (!bytes) return { details, content: null };
+  if (LOCAL) {
+    const { files } = await local();
+    const held = files.bytes(String(address).replace(/^local-file:/, ""));
+    return held ? { details, content: new Response(held as Uint8Array<ArrayBuffer>) } : null;
+  }
+  const from = storeAddress(address);
+  if (!from) return null;
+  if (cacheKey) cacheResolvedFile(cacheKey, details, from);
+  const content = await fetchStoreBytes(from, bytes.range);
+  return content ? { details, content } : null;
 }
 
 /** Types a browser shows as they are and that cannot run script. Anything else is handed over as a download. */
@@ -190,6 +235,13 @@ export function fileHeaders(details: FileDetails, download: boolean): Headers {
     // shared cache. Its bytes never change under the same address, so the browser keeps it as long as it likes.
     "cache-control": "private, max-age=31536000, immutable",
   });
-  if (mime !== "application/pdf") headers.set("content-security-policy", "default-src 'none'; sandbox");
+  if (shown && (mime.startsWith("video/") || mime.startsWith("audio/"))) {
+    // Browser-synthesized media viewers need media-src 'self' to play direct links; keep scripts blocked.
+    headers.set("content-security-policy", "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'");
+  } else if (shown && mime.startsWith("image/")) {
+    headers.set("content-security-policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
+  } else if (mime !== "application/pdf") {
+    headers.set("content-security-policy", "default-src 'none'; sandbox");
+  }
   return headers;
 }

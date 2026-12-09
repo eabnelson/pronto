@@ -95,6 +95,7 @@ fn keychain_service(origin: &str) -> String {
 
 /// Starts the link: the saved token, then who is signed in, then the feed.
 pub fn start(s: &mut State) {
+    crate::app_update::check_for_updates(s);
     let Some(net) = &s.net else { return };
     s.link = Link::Connecting;
     #[cfg(not(target_arch = "wasm32"))]

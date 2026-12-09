@@ -1,36 +1,56 @@
 #!/usr/bin/env bash
-# Builds and bundles Pronto.app for macOS with the compiled AppIcon.icon (AppIcon.icns + Assets.car).
-#   scripts/mac-app                  # debug bundle in target/mac/Pronto.app
-#   scripts/mac-app --release        # release bundle
-#   scripts/mac-app --open           # build and open Pronto.app
+# Builds and bundles Pronto.app (or Pronto Next.app) for macOS with the compiled AppIcon.
+#   scripts/mac-app                         # debug Pronto.app in target/mac/Pronto.app
+#   scripts/mac-app --next --open           # debug Pronto Next.app (blue icon, separate bundle ID)
+#   scripts/mac-app --release               # release bundle
+#   scripts/mac-app --out /Applications     # install directly into /Applications
+#   scripts/mac-app --version 0.1.2005 --build 200501
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="debug"
 OPEN_APP=0
 OUT_DIR=""
+CHANNEL="stable"
+VERSION_OVERRIDE=""
+BUILD_NUMBER="1"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --release) PROFILE="release" ;;
     --debug) PROFILE="debug" ;;
+    --next) CHANNEL="next" ;;
     --open) OPEN_APP=1 ;;
     --out) shift; OUT_DIR="$1" ;;
+    --version) shift; VERSION_OVERRIDE="$1" ;;
+    --build) shift; BUILD_NUMBER="$1" ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
 
+if [ "$CHANNEL" = "next" ]; then
+  APP_NAME="Pronto Next"
+  BUNDLE_ID="dev.zofeed.mac.next"
+  URL_SCHEME="zofeed-next"
+  ICON_NAME="AppIconNext"
+else
+  APP_NAME="Pronto"
+  BUNDLE_ID="dev.zofeed.mac"
+  URL_SCHEME="zofeed"
+  ICON_NAME="AppIcon"
+fi
+
 CARGO_ARGS=(--manifest-path "$ROOT/Cargo.toml" -p zo-feed-mac --bin zo-feed)
 [ "$PROFILE" = "release" ] && CARGO_ARGS+=(--release)
 
-echo "Building zo-feed-mac ($PROFILE)..."
+echo "Building zo-feed-mac ($PROFILE, $APP_NAME)..."
 cargo build "${CARGO_ARGS[@]}"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 BIN="$TARGET_DIR/$PROFILE/zo-feed"
 [ -n "$OUT_DIR" ] || OUT_DIR="$TARGET_DIR/mac"
-APP="$OUT_DIR/Pronto.app"
+APP="$OUT_DIR/${APP_NAME}.app"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
@@ -56,23 +76,29 @@ if [ -d "$ROOT/packages/channels/src" ] && command -v bun >/dev/null 2>&1; then
   chmod +x "$APP/Contents/Helpers/pronto-channel"
 fi
 
-if [ -d "$ROOT/apps/mac/AppIcon.icon" ] && command -v xcrun >/dev/null 2>&1; then
+ICON_COMPOSER="$ROOT/apps/mac/${ICON_NAME}.icon"
+ICON_ICNS="$ROOT/apps/mac/${ICON_NAME}.icns"
+if [ -d "$ICON_COMPOSER" ] && command -v xcrun >/dev/null 2>&1; then
   PARTIAL="$(mktemp "${TMPDIR:-/tmp}/zofeed-mac-actool.XXXXXX.plist")"
   trap 'rm -f "$PARTIAL"' EXIT
-  if ! xcrun actool "$ROOT/apps/mac/AppIcon.icon" \
+  if ! xcrun actool "$ICON_COMPOSER" \
     --compile "$APP/Contents/Resources" \
     --platform macosx \
     --minimum-deployment-target 14.0 \
-    --app-icon AppIcon \
+    --app-icon "$ICON_NAME" \
     --output-partial-info-plist "$PARTIAL" >/dev/null 2>&1; then
-    [ -f "$ROOT/apps/mac/AppIcon.icns" ] && cp "$ROOT/apps/mac/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+    [ -f "$ICON_ICNS" ] && cp "$ICON_ICNS" "$APP/Contents/Resources/${ICON_NAME}.icns"
   fi
-elif [ -f "$ROOT/apps/mac/AppIcon.icns" ]; then
-  cp "$ROOT/apps/mac/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+elif [ -f "$ICON_ICNS" ]; then
+  cp "$ICON_ICNS" "$APP/Contents/Resources/${ICON_NAME}.icns"
 fi
 
-VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$ROOT/Cargo.toml")"
-[ -n "$VERSION" ] || VERSION="0.1.0"
+if [ -n "$VERSION_OVERRIDE" ]; then
+  VERSION="$VERSION_OVERRIDE"
+else
+  VERSION="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' "$ROOT/Cargo.toml")"
+  [ -n "$VERSION" ] || VERSION="0.1.0"
+fi
 
 cat >"$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -82,19 +108,19 @@ cat >"$APP/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>Pronto</string>
+  <string>${APP_NAME}</string>
   <key>CFBundleExecutable</key>
   <string>zo-feed</string>
   <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
+  <string>${ICON_NAME}</string>
   <key>CFBundleIconName</key>
-  <string>AppIcon</string>
+  <string>${ICON_NAME}</string>
   <key>CFBundleIdentifier</key>
-  <string>dev.zofeed.mac</string>
+  <string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Pronto</string>
+  <string>${APP_NAME}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -105,23 +131,23 @@ cat >"$APP/Contents/Info.plist" <<EOF
       <key>CFBundleTypeRole</key>
       <string>Editor</string>
       <key>CFBundleURLName</key>
-      <string>dev.zofeed.mac</string>
+      <string>${BUNDLE_ID}</string>
       <key>CFBundleURLSchemes</key>
       <array>
-        <string>zofeed</string>
+        <string>${URL_SCHEME}</string>
       </array>
     </dict>
   </array>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${BUILD_NUMBER}</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>Pronto sends agent replies back through Messages when you turn on iMessage.</string>
+  <string>${APP_NAME} sends agent replies back through Messages when you turn on iMessage.</string>
   <key>NSContactsUsageDescription</key>
-  <string>Pronto reads macOS Contacts to show names for people in your iMessage chats.</string>
+  <string>${APP_NAME} reads macOS Contacts to show names for people in your iMessage chats.</string>
 </dict>
 </plist>
 EOF

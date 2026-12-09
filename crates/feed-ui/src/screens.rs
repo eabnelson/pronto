@@ -1898,22 +1898,24 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
 
     // 3. Desktop App Icon section (macOS)
     if cfg!(target_os = "macos") {
-        let icon_option = |key: &str, style: AppIconStyle, title: &str, subtitle: &str, dark_tile: bool| {
+        let icon_option = |key: &str, style: AppIconStyle, title: &str, subtitle: &str| {
             let on = s.app_icon == style;
-            let tile_bg = if dark_tile {
-                Color::p3(0.055, 0.055, 0.065)
-            } else {
-                Color::WHITE
-            };
-            let tile_fg = if dark_tile {
-                Color::WHITE
-            } else {
-                Color::p3(0.04, 0.04, 0.05)
-            };
-            let tile_border = if dark_tile {
-                Color::WHITE.alpha(0.18)
-            } else {
-                Color::BLACK.alpha(0.12)
+            let (tile_bg, tile_fg, tile_border) = match style {
+                AppIconStyle::Light => (
+                    Color::WHITE,
+                    Color::p3(0.04, 0.04, 0.05),
+                    Color::BLACK.alpha(0.12),
+                ),
+                AppIconStyle::Dark => (
+                    Color::p3(0.055, 0.055, 0.065),
+                    Color::WHITE,
+                    Color::WHITE.alpha(0.18),
+                ),
+                AppIconStyle::Next => (
+                    Color::p3(0.055, 0.525, 0.980),
+                    Color::WHITE,
+                    Color::WHITE.alpha(0.22),
+                ),
             };
             let notice = format!("App icon set to {title}");
             row()
@@ -1945,7 +1947,7 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                         .center()
                         .fill(tile_bg)
                         .border(1.0, tile_border)
-                        .child(icon(&glyphs::LOGO, 26.0).color(tile_fg)),
+                        .child(icon(&glyphs::LOGO, 42.0).color(tile_fg)),
                 )
                 .child(
                     col()
@@ -1973,6 +1975,29 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                 })
         };
 
+        let mut icon_choices = row().w_full().gap(10.0);
+        if crate::app_icon::is_next_channel() {
+            icon_choices = icon_choices.child(icon_option(
+                "settings/icon/next",
+                AppIconStyle::Next,
+                "Pronto Next",
+                "White on blue",
+            ));
+        }
+        icon_choices = icon_choices
+            .child(icon_option(
+                "settings/icon/light",
+                AppIconStyle::Light,
+                "Black on white",
+                "Classic light tile",
+            ))
+            .child(icon_option(
+                "settings/icon/dark",
+                AppIconStyle::Dark,
+                "White on black",
+                "Obsidian dark tile",
+            ));
+
         let app_icon_section = col()
             .w_full()
             .px(g)
@@ -1988,25 +2013,7 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                             .color(t.muted),
                     ),
             )
-            .child(
-                row()
-                    .w_full()
-                    .gap(10.0)
-                    .child(icon_option(
-                        "settings/icon/light",
-                        AppIconStyle::Light,
-                        "Black on white",
-                        "Classic light tile",
-                        false,
-                    ))
-                    .child(icon_option(
-                        "settings/icon/dark",
-                        AppIconStyle::Dark,
-                        "White on black",
-                        "Obsidian dark tile",
-                        true,
-                    )),
-            );
+            .child(icon_choices);
         page = page.child(app_icon_section).child(rule(t));
     }
 
@@ -2158,6 +2165,59 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
 
     // 6. Resources & About
     let mut about = col().w_full().px(g).py(18.0).gap(12.0);
+    if let Some(update) = &s.available_update {
+        let dl_url = update.download_url.clone();
+        let ver = update.version.clone();
+        let subtitle = if ver.is_empty() {
+            "A newer version of Pronto is ready to download.".to_owned()
+        } else {
+            format!("Pronto {ver} is ready to download.")
+        };
+        about = about.child(
+            row()
+                .key("settings/update")
+                .w_full()
+                .px(14.0)
+                .py(12.0)
+                .gap(12.0)
+                .center_y()
+                .radius(14.0)
+                .continuous_corners()
+                .fill(t.raised)
+                .hover_fill(t.hover)
+                .border(1.0, t.line)
+                .role("button")
+                .label(format!("Download Pronto {ver} update"))
+                .focusable(true)
+                .on_press_tx(move |s: &mut State, tx| {
+                    tx.open_url(&dl_url).ok();
+                    if ver.is_empty() {
+                        s.show_notice("Downloading Pronto update…");
+                    } else {
+                        s.show_notice(format!("Downloading Pronto {ver}…"));
+                    }
+                })
+                .child(icon(&glyphs::DOWNLOAD, 19.0).color(t.link))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(text("Update available").font(t.ty.small_strong).color(t.text))
+                        .child(text(subtitle).font(t.ty.tiny).color(t.muted).truncate()),
+                )
+                .child(
+                    row()
+                        .h(30.0)
+                        .px(12.0)
+                        .radius(15.0)
+                        .center()
+                        .fill(t.text)
+                        .child(text("Download").font(t.ty.tiny).color(t.canvas)),
+                ),
+        );
+    }
     if let Some(net) = &s.net {
         let docs_url = format!("{}/docs", net.server.origin);
         about = about.child(

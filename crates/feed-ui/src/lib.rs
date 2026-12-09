@@ -21,8 +21,10 @@ use rune::{App, AppSpec, Cx, El, Image, ImageCache, TextEdit, Tx};
 use serde_json::json;
 
 pub mod app_icon;
+pub mod app_update;
 mod avatar;
 mod composer;
+pub mod download;
 pub mod glyphs;
 pub mod link;
 mod mac_channels;
@@ -235,6 +237,10 @@ pub struct State {
     mac_tray: Option<mac_tray::MacTray>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     mac_tray_attempted: bool,
+    /// Newer Pronto desktop release discovered via `/download/appcast.xml`.
+    pub available_update: Option<app_update::AvailableUpdate>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) update_checked: bool,
     /// Input buffer for pasting a cross-device approval code on sign-in.
     pub remote_auth_code: TextEdit,
     sample_seq: u64,
@@ -318,6 +324,8 @@ impl State {
             app_icon: app_icon::load_saved(),
             mac_tray: None,
             mac_tray_attempted: false,
+            available_update: None,
+            update_checked: false,
             remote_auth_code: TextEdit::new(""),
             sample_seq: 1,
         }
@@ -2850,7 +2858,16 @@ fn spec() -> AppSpec<State> {
             mac_tray::sync(s);
             photos::poll(s) | s.poll_outbox() | video::poll(s)
         }),
-        ..AppSpec::new("Pronto", (1280.0, 860.0), State::sample, view)
+        ..AppSpec::new(
+            if app_icon::is_next_channel() {
+                "Pronto Next"
+            } else {
+                "Pronto"
+            },
+            (1280.0, 860.0),
+            State::sample,
+            view,
+        )
     }
 }
 
@@ -3357,7 +3374,7 @@ mod tests {
         ];
         feed.posts.insert(0, post);
 
-        let mut rt = rune::Runtime::new(s, view, (402.0, 1200.0), rune::Env::new(false, 3.0));
+        let mut rt = rune::Runtime::new(s, view, (402.0, 1500.0), rune::Env::new(false, 3.0));
         rt.frame(1.0 / 60.0);
 
         // Both inline image tiles and inline video cards are rendered (not generic file rows).
@@ -3367,9 +3384,30 @@ mod tests {
         assert!(rt.presented("att/video/vid-1").is_some());
         assert!(rt.presented("att/video/vid-2").is_some());
 
-        // Clicking an image opens Modal::Media gallery at that exact index (0..5 items).
+        // Posts with images/videos show a download icon next to Reply; text-only posts do not.
+        assert!(rt.presented("post/media-test-post/download").is_some());
+        let text_only_id = rt
+            .state
+            .feed
+            .as_ref()
+            .unwrap()
+            .posts
+            .iter()
+            .find(|p| p.id != "media-test-post" && !p.attachments().any(|a| a.is_image() || a.is_video()))
+            .map(|p| p.id.clone());
+        if let Some(pid) = text_only_id {
+            assert!(rt.presented(&format!("post/{pid}/download")).is_none());
+        }
+
+        // Clicking the download icon stays on the feed (does not open the thread).
+        rt.click("post/media-test-post/download");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.route, Route::Feed);
+
+        // Clicking an image opens Modal::Media gallery at that exact index (0..5 items) with a download button.
         rt.click("att/img-2");
         rt.frame(1.0 / 60.0);
+        assert!(rt.presented("lightbox/download").is_some());
         match &rt.state.modal {
             Some(Modal::Media { items, index }) => {
                 assert_eq!(items.len(), 5);
@@ -3421,10 +3459,25 @@ mod tests {
 
         // Clicking Settings in the desktop sidebar navigates to Route::Settings.
         assert!(rt.presented("nav/settings").is_some());
+        assert!(rt.presented("nav/update").is_none());
         rt.click("nav/settings");
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.route, Route::Settings);
         assert!(rt.presented("screen/settings").is_some());
+        assert!(rt.presented("settings/update").is_none());
+
+        // When a newer download is available, both the sidebar indicator and Settings card appear.
+        rt.update(|s, _| {
+            s.available_update = Some(app_update::AvailableUpdate {
+                version: "0.1.2005".into(),
+                build: 200501,
+                download_url: "https://downloads.pronto.ooo/mac/releases/200501/Pronto-0.1.2005.dmg"
+                    .into(),
+            });
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("nav/update").is_some());
+        assert!(rt.presented("settings/update").is_some());
 
         // Switching Appearance updates state directly.
         rt.click("settings/dark");
@@ -3440,6 +3493,7 @@ mod tests {
             assert!(rt.presented("settings/icon/dark").is_some());
             assert_eq!(app_icon::AppIconStyle::parse("dark"), Some(app_icon::AppIconStyle::Dark));
             assert_eq!(app_icon::AppIconStyle::parse("light"), Some(app_icon::AppIconStyle::Light));
+            assert_eq!(app_icon::AppIconStyle::parse("next"), Some(app_icon::AppIconStyle::Next));
         }
 
         // Mobile sidebar also routes cleanly to Route::Settings.

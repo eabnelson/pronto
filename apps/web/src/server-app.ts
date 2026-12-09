@@ -545,7 +545,7 @@ app.get("/api/studio/artifacts/:id", async (c) => {
   const foundSession = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
   const session = foundSession.session;
   if (!LOCAL && !session) return jar.apply(json({ ok: false, message: "Sign in with Zo again." }, 401));
-  const found = await findFile(session, id);
+  const found = await findFile(session, id, undefined, undefined, { appUrl: true });
   if (!found) return jar.apply(json({ ok: false, message: "This file is unavailable." }, 404));
   return jar.apply(
     json(
@@ -566,6 +566,13 @@ app.get("/artifacts/:id", async (c) => {
   const session = foundSession.session;
   if (!LOCAL && !session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
   const asked = new URL(c.req.url).searchParams;
+  if (asked.get("open") === "1") {
+    const meta = await findFile(session, id, undefined, undefined, { appUrl: true });
+    const appUrl = meta?.details.appUrl;
+    if (typeof appUrl === "string" && appUrl.startsWith("https://")) {
+      return jar.apply(Response.redirect(appUrl, 307));
+    }
+  }
   const variant = asked.get("v") === "preview" ? "preview" : undefined;
   const found = await findFile(session, id, { range: c.req.header("range") ?? null }, variant);
   if (!found?.content) return jar.apply(new Response("This file is unavailable.", { status: 404 }));

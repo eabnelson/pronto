@@ -1342,17 +1342,47 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
         }
     }
 
-    let settings_btn = nav_row(
+    let mut footer = col().w_full().pt(8.0).gap(4.0);
+    if let Some(update) = &s.available_update {
+        let dl_url = update.download_url.clone();
+        let ver = update.version.clone();
+        let a11y_label = if ver.is_empty() {
+            "Download new Pronto update".to_owned()
+        } else {
+            format!("Download Pronto {ver} update")
+        };
+        let lead = icon(&glyphs::DOWNLOAD, 20.0).color(t.link);
+        let update_btn = plain_nav_row(s, t, open, "nav/update", "Update", false, lead)
+            .label(a11y_label)
+            .on_press_tx(move |s: &mut State, tx| {
+                tx.open_url(&dl_url).ok();
+                if ver.is_empty() {
+                    s.show_notice("Downloading Pronto update…");
+                } else {
+                    s.show_notice(format!("Downloading Pronto {ver}…"));
+                }
+            });
+        footer = footer.child(update_btn);
+    }
+
+    let settings_active = is(Route::Settings);
+    let settings_hovered = s.hovered_nav.as_deref() == Some("nav/settings");
+    let settings_color = if settings_active || settings_hovered {
+        t.text
+    } else {
+        t.muted
+    };
+    let settings_btn = plain_nav_row(
         s,
         t,
         open,
         "nav/settings",
-        &glyphs::SETTINGS,
         "Settings",
-        is(Route::Settings),
-        0,
+        settings_active,
+        icon(&glyphs::SETTINGS, 20.0).color(settings_color),
     )
     .on_press(|s: &mut State| s.go(Route::Settings));
+    footer = footer.child(settings_btn);
 
     let mut nav = col()
         .key("sidebar")
@@ -1373,7 +1403,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 .child(brand_item(s, feed, t, open)),
         )
         .child(list)
-        .child(row().w_full().pt(8.0).child(settings_btn));
+        .child(footer);
 
     if drawer {
         nav = nav.fill(t.canvas);
@@ -1904,6 +1934,75 @@ fn nav_row(
 ) -> El {
     let leading = icon(if on { solid(glyph) } else { glyph }, 20.0).color(t.text);
     bridged_pill(s, t, open, key, label, on, leading, badge)
+}
+
+/// Transparent footer navigation row aligned with the sidebar rail, with no pill background.
+fn plain_nav_row(
+    s: &State,
+    t: &Theme,
+    open: bool,
+    key: &str,
+    label: &str,
+    on: bool,
+    leading: El,
+) -> El {
+    const ICON_W: f32 = 38.0;
+    const GAP_W: f32 = 6.0;
+    const PILL_H: f32 = 36.0;
+    let hovered = s.hovered_nav.as_deref() == Some(key);
+    let max_label_w = (t.size.sidebar - 32.0 - ICON_W - GAP_W).max(56.0);
+    let label_w = estimate_tab_label_width(label, 15.0, on).clamp(52.0, max_label_w);
+    let total_w = if open {
+        ICON_W + GAP_W + label_w
+    } else {
+        ICON_W
+    };
+    let text_color = if on || hovered { t.text } else { t.muted };
+
+    let icon_cell = row()
+        .key("icon")
+        .size(ICON_W, PILL_H)
+        .center()
+        .child(leading);
+    let mut content = row()
+        .key("content")
+        .size(total_w, PILL_H)
+        .center_y()
+        .child(icon_cell);
+    if open {
+        let label_cell = row()
+            .key("label")
+            .size(label_w, PILL_H)
+            .ml(GAP_W)
+            .px(12.0)
+            .center_y()
+            .child(
+                text(label.to_owned())
+                    .key("text")
+                    .font(TextStyle::new(15.0, if on { 600.0 } else { 500.0 }))
+                    .color(text_color)
+                    .truncate(),
+            );
+        content = content.child(label_cell);
+    }
+
+    let hover_key = key.to_owned();
+    row()
+        .key(key.to_owned())
+        .size(total_w, PILL_H)
+        .center_y()
+        .role("button")
+        .label(label.to_owned())
+        .checked(on)
+        .focusable(true)
+        .on_hover_change(move |s: &mut State, entered: bool, _| {
+            if entered {
+                s.hovered_nav = Some(hover_key.clone());
+            } else if s.hovered_nav.as_deref() == Some(hover_key.as_str()) {
+                s.hovered_nav = None;
+            }
+        })
+        .child(content)
 }
 
 /// The web's `.navBadge`: a red pill with a white count, ringed in the page colour.
@@ -2609,39 +2708,74 @@ fn phone_sidebar(
     }
 
     let settings_active = s.route == Route::Settings;
-    let settings_footer = col()
+    let mut settings_footer = col()
         .w_full()
         .px(8.0)
         .pt(8.0)
         .pb(bottom.max(16.0))
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .on_press(|_: &mut State| {})
-        .child(
+        .on_press(|_: &mut State| {});
+    if let Some(update) = &s.available_update {
+        let dl_url = update.download_url.clone();
+        let ver = update.version.clone();
+        settings_footer = settings_footer.child(
             row()
-                .key("phone-nav/settings")
+                .key("phone-nav/update")
                 .w_full()
-                .h(46.0)
+                .h(44.0)
                 .px(14.0)
                 .gap(12.0)
-                .radius(12.0)
-                .continuous_corners()
                 .center_y()
-                .fill(if settings_active {
-                    card_hover
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover_fill(card_hover)
+                .fill(Color::TRANSPARENT)
                 .role("button")
-                .label("Settings")
-                .focusable(sidebar_focus)
-                .on_press(|s: &mut State| {
-                    s.sidebar_open = false;
-                    s.go(Route::Settings);
+                .label(if ver.is_empty() {
+                    "Download Pronto update".to_owned()
+                } else {
+                    format!("Download Pronto {ver} update")
                 })
-                .child(icon_slot(&glyphs::SETTINGS, 19.0, t.text))
-                .child(text("Settings").font(row_font).color(t.text).grow(1.0)),
+                .focusable(sidebar_focus)
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.sidebar_open = false;
+                    tx.open_url(&dl_url).ok();
+                    if ver.is_empty() {
+                        s.show_notice("Downloading Pronto update…");
+                    } else {
+                        s.show_notice(format!("Downloading Pronto {ver}…"));
+                    }
+                })
+                .child(icon_slot(&glyphs::DOWNLOAD, 19.0, t.link))
+                .child(text("Update").font(row_font).color(t.muted).grow(1.0)),
         );
+    }
+    let settings_tint = if settings_active { t.text } else { t.muted };
+    settings_footer = settings_footer.child(
+        row()
+            .key("phone-nav/settings")
+            .w_full()
+            .h(46.0)
+            .px(14.0)
+            .gap(12.0)
+            .center_y()
+            .fill(Color::TRANSPARENT)
+            .role("button")
+            .label("Settings")
+            .focusable(sidebar_focus)
+            .on_press(|s: &mut State| {
+                s.sidebar_open = false;
+                s.go(Route::Settings);
+            })
+            .child(icon_slot(&glyphs::SETTINGS, 19.0, settings_tint))
+            .child(
+                text("Settings")
+                    .font(if settings_active {
+                        TextStyle::new(16.0, 600.0)
+                    } else {
+                        row_font
+                    })
+                    .color(settings_tint)
+                    .grow(1.0),
+            ),
+    );
 
     let bg_fade = el()
         .key("phone/sidebar-bg")

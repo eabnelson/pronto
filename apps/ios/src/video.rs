@@ -10,7 +10,6 @@
 
 #[cfg(target_os = "ios")]
 pub fn install_ios_video() {
-    use std::ffi::c_void;
     use std::ptr::{self, NonNull};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -34,22 +33,32 @@ pub fn install_ios_video() {
         fn CMTimeGetSeconds(time: CMTime) -> f64;
     }
 
+    #[repr(C)]
+    struct CVBuffer {
+        _private: [u8; 0],
+    }
+
+    // SAFETY: Matches CoreVideo's opaque `struct __CVBuffer` Objective-C type encoding `^{__CVBuffer=}`.
+    unsafe impl RefEncode for CVBuffer {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CVBuffer", &[]));
+    }
+
     #[link(name = "CoreVideo", kind = "framework")]
     unsafe extern "C" {
         static kCVPixelBufferPixelFormatTypeKey: *mut AnyObject;
-        fn CVPixelBufferLockBaseAddress(pixel_buffer: *mut c_void, lock_flags: u64) -> i32;
-        fn CVPixelBufferUnlockBaseAddress(pixel_buffer: *mut c_void, unlock_flags: u64) -> i32;
-        fn CVPixelBufferGetWidthOfPlane(pixel_buffer: *mut c_void, plane_index: usize) -> usize;
-        fn CVPixelBufferGetHeightOfPlane(pixel_buffer: *mut c_void, plane_index: usize) -> usize;
+        fn CVPixelBufferLockBaseAddress(pixel_buffer: *mut CVBuffer, lock_flags: u64) -> i32;
+        fn CVPixelBufferUnlockBaseAddress(pixel_buffer: *mut CVBuffer, unlock_flags: u64) -> i32;
+        fn CVPixelBufferGetWidthOfPlane(pixel_buffer: *mut CVBuffer, plane_index: usize) -> usize;
+        fn CVPixelBufferGetHeightOfPlane(pixel_buffer: *mut CVBuffer, plane_index: usize) -> usize;
         fn CVPixelBufferGetBytesPerRowOfPlane(
-            pixel_buffer: *mut c_void,
+            pixel_buffer: *mut CVBuffer,
             plane_index: usize,
         ) -> usize;
         fn CVPixelBufferGetBaseAddressOfPlane(
-            pixel_buffer: *mut c_void,
+            pixel_buffer: *mut CVBuffer,
             plane_index: usize,
         ) -> *const u8;
-        fn CVPixelBufferRelease(pixel_buffer: *mut c_void);
+        fn CVPixelBufferRelease(pixel_buffer: *mut CVBuffer);
     }
 
     #[link(name = "QuartzCore", kind = "framework")]
@@ -267,7 +276,7 @@ pub fn install_ios_video() {
         }
     }
 
-    fn copy_nv12_upright(buf: *mut c_void, rotation: Rotation) -> Option<ByteFrame> {
+    fn copy_nv12_upright(buf: *mut CVBuffer, rotation: Rotation) -> Option<ByteFrame> {
         // SAFETY: `buf` is a live `CVPixelBufferRef` locked read-only for the duration of the copy.
         unsafe {
             if CVPixelBufferLockBaseAddress(buf, 1) != 0 {
@@ -656,7 +665,7 @@ pub fn install_ios_video() {
                             let need_first = self.surface.latest().is_none();
                             if has_new.as_bool() || need_first {
                                 let mut display_t = cm_zero();
-                                let pb: *mut c_void = msg_send![
+                                let pb: *mut CVBuffer = msg_send![
                                     &*h.output,
                                     copyPixelBufferForItemTime: item_t,
                                     itemTimeForDisplay: &mut display_t
