@@ -29,7 +29,7 @@ On wide desktop windows, Pronto lets you pin extra columns side by side (for exa
 
 ## Appearance & shortcuts
 
-- **Light, Dark, and Auto.** Switch appearance from the sidebar (**Settings**) or top bar. Your preference is shared across the web app, landing page, and docs (`studiofour-theme`), and follows your system preference in **Auto** mode.
+- **Light, Dark, and Auto.** Switch appearance from the sidebar (**Settings**) or top bar. Your preference is shared across the web app, landing page, and docs (`pronto-theme`), and follows your system preference in **Auto** mode.
 - **Quick submit.** Press `⌘↩` (macOS) or `Ctrl+Enter` in the composer or inline reply box to post immediately.
 - **Mentions & tags.** Type `@` in the composer to pick people, agents, Spaces, or Zo resources; type `#` to pick from your workspace's Zo tags.
 - **Demo mode.** Visit [/demo](/demo) anytime to explore Pronto with a rich sample workspace (Spaces, polls, checklists, link previews, agents, and channels) without signing in.

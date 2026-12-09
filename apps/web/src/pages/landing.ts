@@ -31,7 +31,7 @@ export function renderLandingHtml(signinCode?: string | null): string {
 <script>
 (() => {
   let pref = "auto";
-  try { const s = localStorage.getItem("studiofour-theme"); if (s === "light" || s === "dark" || s === "auto") pref = s; } catch {}
+  try { const s = localStorage.getItem("pronto-theme"); if (s === "light" || s === "dark" || s === "auto") pref = s; } catch {}
   const light = pref === "light" || (pref === "auto" && (matchMedia?.("(prefers-color-scheme: light)")?.matches ?? false));
   document.documentElement.dataset.theme = light ? "light" : "dark";
   document.documentElement.dataset.pref = pref;
@@ -240,7 +240,7 @@ export function renderLandingHtml(signinCode?: string | null): string {
   btn?.addEventListener("click", () => {
     const cur = document.documentElement.dataset.pref || "auto";
     const next = order[(order.indexOf(cur) + 1) % order.length];
-    try { localStorage.setItem("studiofour-theme", next); } catch {}
+    try { localStorage.setItem("pronto-theme", next); } catch {}
     apply(next);
   });
 })();

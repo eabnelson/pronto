@@ -40,8 +40,6 @@
 | **Web & Docs** | [pronto.ooo](https://pronto.ooo) · [Docs](https://pronto.ooo/docs) |
 | **Interactive Demo** (no sign-in) | [pronto.ooo/demo](https://pronto.ooo/demo) |
 
-<sub>Looking for the earlier TypeScript/Electron Pronto codebase? It is preserved at <a href="https://github.com/eabnelson/pronto-legacy">eabnelson/pronto-legacy</a>.</sub>
-
 ## What's inside
 
 <p align="center">

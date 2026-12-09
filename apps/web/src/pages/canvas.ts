@@ -53,7 +53,7 @@ export function renderCanvasHtml(version = canvasBuildTag(), initialSession?: Ca
   else if (q === "dark") light = false;
   else {
     let stored = null;
-    try { stored = localStorage.getItem("studiofour-theme"); } catch {}
+    try { stored = localStorage.getItem("pronto-theme"); } catch {}
     if (stored === "light") light = true;
     else if (stored === "dark") light = false;
     else light = matchMedia?.("(prefers-color-scheme: light)")?.matches ?? false;
