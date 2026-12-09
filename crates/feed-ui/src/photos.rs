@@ -72,11 +72,17 @@ pub fn want(s: &mut State) {
         }
     }
     for state in s.link_previews.values() {
-        if let crate::LinkPreviewState::Ready(preview) = state
-            && let Some(img) = &preview.image
-            && !img.is_empty()
-        {
-            wanted.push(img.clone());
+        if let crate::LinkPreviewState::Ready(preview) = state {
+            if let Some(img) = &preview.image
+                && !img.is_empty()
+            {
+                wanted.push(img.clone());
+            }
+            if let Some(avatar_img) = &preview.author_avatar
+                && !avatar_img.is_empty()
+            {
+                wanted.push(avatar_img.clone());
+            }
         }
     }
     for icon in [
@@ -157,7 +163,13 @@ fn request(s: &mut State, url: String) {
 
 /// True once more pictures finished loading than last time, so the view draws them.
 pub fn poll(s: &mut State) -> bool {
-    let ready = s.photos.values().filter(|p| p.size().is_some()).count();
+    let composer_ready = s.composer.as_ref().map_or(0, |c| {
+        c.attachments
+            .iter()
+            .filter(|a| a.preview.as_ref().is_some_and(|p| p.size().is_some()))
+            .count()
+    });
+    let ready = s.photos.values().filter(|p| p.size().is_some()).count() + composer_ready;
     let changed = ready != s.photos_ready;
     s.photos_ready = ready;
     changed

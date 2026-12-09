@@ -604,6 +604,14 @@ impl State {
     // Composer, replies, edit, delete, move
     // -----------------------------------------------------------------------
 
+    pub fn accepts_composer_drop(&self) -> bool {
+        matches!(self.modal, Some(Modal::Composer))
+            && self
+                .composer
+                .as_ref()
+                .is_some_and(|c| matches!(c.mode, ComposerMode::New { .. }) && !c.busy)
+    }
+
     pub fn open_new_composer(&mut self, space_id: Option<String>) {
         self.close_popovers();
         self.sidebar_open = false;
@@ -683,11 +691,18 @@ impl State {
         let mut uploads: Vec<(u64, String, String, Vec<u8>)> = Vec::new();
         for file in incoming.files {
             let local_id = self.next_local_id();
+            let preview = if file.mime_type.starts_with("image/") {
+                self.images.as_ref().map(|c| c.load(file.bytes.clone()))
+            } else {
+                None
+            };
             comp.attachments.push(composer::PendingAttachment {
                 id: local_id,
                 name: file.name.clone(),
+                mime: file.mime_type.clone(),
                 size: file.bytes.len(),
                 status: composer::UploadStatus::Uploading,
+                preview,
                 source: Some((file.mime_type.clone(), file.bytes.clone())),
             });
             uploads.push((local_id, file.name, file.mime_type, file.bytes));
@@ -798,9 +813,52 @@ impl State {
             }
         } else {
             // Sample mode: apply locally so the demo is genuinely interactive.
+            let sample_attachments: Vec<(String, String, usize, Option<Vec<u8>>)> = c
+                .attachments
+                .iter()
+                .filter(|a| matches!(a.status, composer::UploadStatus::Ready(_)))
+                .map(|a| {
+                    let bytes = a.source.as_ref().map(|(_, b)| b.clone());
+                    (a.name.clone(), a.mime.clone(), a.size, bytes)
+                })
+                .collect();
             match mode {
                 ComposerMode::New { space_id } => {
                     self.sample_create_post(text, &space_id, None, widgets);
+                    if !sample_attachments.is_empty() {
+                        if let Some(feed) = &mut self.feed
+                            && let Some(post) = feed.posts.first_mut()
+                        {
+                            for (i, (name, mime, size, bytes)) in
+                                sample_attachments.into_iter().enumerate()
+                            {
+                                let is_img = mime.starts_with("image/");
+                                let url = if is_img
+                                    && let Some(bytes) = bytes
+                                {
+                                    let encoded = encode_base64(&bytes);
+                                    format!("data:{mime};base64,{encoded}")
+                                } else {
+                                    String::new()
+                                };
+                                post.artifacts.push(Artifact {
+                                    id: format!("att_local_{}_{i}", self.sample_seq),
+                                    name,
+                                    kind: if is_img { "image" } else { "file" }.into(),
+                                    url,
+                                    mime_type: Some(mime),
+                                    size: Some(size as u64),
+                                    width: None,
+                                    height: None,
+                                    presentation: None,
+                                    poster: None,
+                                    link_url: None,
+                                    native_widget: None,
+                                });
+                            }
+                        }
+                        photos::want(self);
+                    }
                 }
                 ComposerMode::Edit { post_id, .. } => {
                     if let Some(feed) = &mut self.feed
@@ -1946,12 +2004,31 @@ impl State {
         if let Some(feed) = &mut self.feed {
             feed.channels.retain(|c| c.id != channel_id);
             feed.channel_chats.retain(|c| c.channel_id != channel_id);
+            feed.channel_notifications
+                .retain(|n| n.channel_id != channel_id);
         }
         if matches!(&self.route, Route::Channel(id) if id == channel_id) {
             self.go(Route::Feed);
         }
         if self.net.is_some() {
             link::delete_channel(self, channel_id);
+        }
+    }
+
+    pub fn toggle_channel_notification(&mut self, id: &str) {
+        let next_enabled = self
+            .feed
+            .as_ref()
+            .and_then(|f| f.channel_notifications.iter().find(|n| n.id == id))
+            .map(|n| !n.enabled)
+            .unwrap_or(true);
+        if let Some(feed) = &mut self.feed
+            && let Some(notif) = feed.channel_notifications.iter_mut().find(|n| n.id == id)
+        {
+            notif.enabled = next_enabled;
+        }
+        if self.net.is_some() {
+            link::toggle_channel_notification(self, id, next_enabled);
         }
     }
 
@@ -2503,7 +2580,7 @@ fn seed_channels_showcase(s: &mut State) {
             external_chat_id: "iMessage;+;chat_sample_01".into(),
             title: "Sunday Pick'em Group".into(),
             is_group: true,
-            space_id,
+            space_id: space_id.clone(),
             space_name: "Draft".into(),
             space_handle: "draft".into(),
             has_guests: true,
@@ -2511,6 +2588,50 @@ fn seed_channels_showcase(s: &mut State) {
             participants: vec![guest_a.clone(), guest_b.clone()],
             last_message_at: Some("2026-01-12T15:55:00.000Z".into()),
         }];
+        feed.channel_notifications = vec![
+            feed_model::ChannelNotificationSummary {
+                id: "cnt_wed_picks".into(),
+                channel_id: "chn_imessage".into(),
+                channel_kind: "imessage".into(),
+                channel_name: "iMessage".into(),
+                trigger_tag: "@pronto".into(),
+                chat_id: Some("cch_pickem".into()),
+                chat_title: Some("Sunday Pick'em Group".into()),
+                space_id: Some(space_id.clone()),
+                space_name: Some("Draft".into()),
+                space_handle: Some("draft".into()),
+                tag: "@pronto".into(),
+                title: "Wednesday picks reminder".into(),
+                schedule_label: "Wednesdays · 9:00 AM ET".into(),
+                description: "Reminds everyone in the group chat to get their weekly picks in."
+                    .into(),
+                enabled: true,
+                source_kind: Some("zo_schedule".into()),
+                source_id: None,
+                last_sent_at: None,
+            },
+            feed_model::ChannelNotificationSummary {
+                id: "cnt_gameday_nudge".into(),
+                channel_id: "chn_imessage".into(),
+                channel_kind: "imessage".into(),
+                channel_name: "iMessage".into(),
+                trigger_tag: "@pronto".into(),
+                chat_id: Some("cch_pickem".into()),
+                chat_title: Some("Sunday Pick'em Group".into()),
+                space_id: Some(space_id),
+                space_name: Some("Draft".into()),
+                space_handle: Some("draft".into()),
+                tag: "@pronto".into(),
+                title: "Game-day missing picks callout".into(),
+                schedule_label: "First game day · before kickoff".into(),
+                description: "Checks who hasn't submitted picks yet and calls them out by name."
+                    .into(),
+                enabled: true,
+                source_kind: Some("zo_schedule".into()),
+                source_id: None,
+                last_sent_at: None,
+            },
+        ];
         feed.channel_contacts = vec![owner_contact, guest_a, guest_b];
     }
     s.go(Route::Channel("chn_imessage".into()));
@@ -2567,6 +2688,8 @@ fn seed_link_previews_showcase(s: &mut State) {
             site_name: Some("X".into()),
             kind: Some("post".into()),
             author: Some("Alex Rivera".into()),
+            author_handle: Some("@alex_rivera".into()),
+            published_at: Some("Dec 9, 2026".into()),
             action_label: Some("View post".into()),
             ..Default::default()
         }),
@@ -3515,5 +3638,76 @@ mod tests {
         assert_eq!(prt.state.route, Route::Settings);
         assert!(!prt.state.sidebar_open);
         assert!(prt.presented("screen/settings").is_some());
+    }
+
+    #[test]
+    fn custom_notifications_render_in_channel_and_space_and_tag_views() {
+        let mut s = State::sample();
+        seed_channels_showcase(&mut s);
+        let mut rt = rune::Runtime::new(s, view, (1200.0, 900.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+
+        // Channel detail screen shows the Custom notifications section and cards.
+        assert!(rt.presented("custom-notifications/section").is_some());
+        assert!(rt.presented("custom-notif/cnt_wed_picks").is_some());
+        assert!(rt.presented("custom-notif/cnt_gameday_nudge").is_some());
+
+        // Clicking Active/Paused toggles enabled state cleanly.
+        assert!(
+            rt.state
+                .feed
+                .as_ref()
+                .unwrap()
+                .channel_notifications
+                .iter()
+                .find(|n| n.id == "cnt_wed_picks")
+                .unwrap()
+                .enabled
+        );
+        rt.click("custom-notif/cnt_wed_picks/toggle");
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state
+                .feed
+                .as_ref()
+                .unwrap()
+                .channel_notifications
+                .iter()
+                .find(|n| n.id == "cnt_wed_picks")
+                .unwrap()
+                .enabled
+        );
+
+        // Navigating to the bound Space shows the Custom notifications section too.
+        let space_id = rt
+            .state
+            .feed
+            .as_ref()
+            .unwrap()
+            .channel_notifications[0]
+            .space_id
+            .clone()
+            .unwrap();
+        rt.update(move |s, _| s.go(Route::Profile(space_id)));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("custom-notifications/section").is_some());
+        assert!(rt.presented("custom-notif/cnt_wed_picks").is_some());
+
+        // Navigating to a matching Topic/Tag also shows the Custom notifications section.
+        rt.update(|s, _| {
+            if let Some(feed) = &mut s.feed {
+                feed.topics.push(feed_model::Topic {
+                    id: "top_draft".into(),
+                    name: "Draft".into(),
+                    tags: vec!["draft".into()],
+                    tag_ids: vec![],
+                });
+            }
+            s.go(Route::Feed);
+            s.active_topic = Some("Draft".into());
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("custom-notifications/section").is_some());
+        assert!(rt.presented("custom-notif/cnt_wed_picks").is_some());
     }
 }

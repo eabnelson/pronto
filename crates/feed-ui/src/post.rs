@@ -1955,22 +1955,47 @@ fn fallback_link_preview(url: &str) -> feed_client::LinkPreview {
             ..Default::default()
         };
     }
-    if host == "x.com" || host == "twitter.com" {
+    if matches!(
+        host,
+        "x.com"
+            | "twitter.com"
+            | "fxtwitter.com"
+            | "vxtwitter.com"
+            | "fixupx.com"
+            | "fixvx.com"
+    ) {
         let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-        let handle = if segs.len() >= 3 && segs[1] == "status" && segs[0] != "i" {
+        let handle = if segs.len() >= 3
+            && (segs[1].eq_ignore_ascii_case("status") || segs[1].eq_ignore_ascii_case("statuses"))
+            && !segs[0].eq_ignore_ascii_case("i")
+            && !segs[0].is_empty()
+        {
             Some(segs[0])
         } else {
             None
         };
-        return feed_client::LinkPreview {
-            url: url.to_owned(),
-            title: handle.map_or_else(|| "Post on X".into(), |h| format!("Post by @{h}")),
-            site_name: Some("X".into()),
-            kind: Some("post".into()),
-            author: handle.map(|h| format!("@{h}")),
-            action_label: Some("View post".into()),
-            ..Default::default()
-        };
+        let is_status = handle.is_some()
+            || (segs.len() >= 3
+                && segs[0].eq_ignore_ascii_case("i")
+                && (segs[1].eq_ignore_ascii_case("status")
+                    || segs[1].eq_ignore_ascii_case("statuses")))
+            || (segs.len() >= 4
+                && segs[0].eq_ignore_ascii_case("i")
+                && segs[1].eq_ignore_ascii_case("web")
+                && (segs[2].eq_ignore_ascii_case("status")
+                    || segs[2].eq_ignore_ascii_case("statuses")));
+        if is_status {
+            return feed_client::LinkPreview {
+                url: url.to_owned(),
+                title: handle.map_or_else(|| "Post on X".into(), |h| format!("Post by @{h}")),
+                site_name: Some("X".into()),
+                kind: Some("post".into()),
+                author: handle.map(|h| format!("@{h}")),
+                author_handle: handle.map(|h| format!("@{h}")),
+                action_label: Some("View post".into()),
+                ..Default::default()
+            };
+        }
     }
     if host == "tiktok.com" || host.ends_with(".tiktok.com") {
         return feed_client::LinkPreview {
@@ -2028,7 +2053,21 @@ fn link_preview_card(
                     .filter(|s| !s.is_empty())
                     .or(fallback.site_name.clone()),
                 kind: p.kind.clone().or(fallback.kind.clone()),
-                author: p.author.clone().or(fallback.author.clone()),
+                author: p
+                    .author
+                    .clone()
+                    .filter(|a| !a.is_empty())
+                    .or(fallback.author.clone()),
+                author_handle: p
+                    .author_handle
+                    .clone()
+                    .filter(|h| !h.is_empty())
+                    .or(fallback.author_handle.clone()),
+                author_avatar: p.author_avatar.clone().filter(|a| !a.is_empty()),
+                media_kind: p.media_kind.clone().filter(|m| !m.is_empty()),
+                published_at: p.published_at.clone().filter(|d| !d.is_empty()),
+                quote_author: p.quote_author.clone().filter(|a| !a.is_empty()),
+                quote_text: p.quote_text.clone().filter(|q| !q.is_empty()),
                 action_label: p.action_label.clone().or(fallback.action_label.clone()),
                 unavailable: p.unavailable,
             };
@@ -2041,6 +2080,10 @@ fn link_preview_card(
         }
         None => (fallback, false, false),
     };
+
+    if meta.kind.as_deref() == Some("post") {
+        return x_post_preview_card(s, post_id, idx, url, &meta, loading, t, phone);
+    }
 
     let href = url.to_owned();
     let short = short_link(url);
@@ -2194,6 +2237,236 @@ fn link_preview_card(
     card.child(inner.child(content))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn x_post_preview_card(
+    s: &State,
+    post_id: &str,
+    idx: usize,
+    url: &str,
+    meta: &feed_client::LinkPreview,
+    loading: bool,
+    t: &Theme,
+    phone: bool,
+) -> El {
+    let href = url.to_owned();
+    let short = short_link(url);
+    let display_name = meta
+        .author
+        .as_deref()
+        .filter(|a| !a.is_empty())
+        .or(meta.author_handle.as_deref().filter(|h| !h.is_empty()))
+        .unwrap_or("Post on X");
+    let handle_distinct = meta
+        .author_handle
+        .as_deref()
+        .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case(display_name));
+
+    let avatar_size = 30.0;
+    let avatar_el = if let Some(avatar_url) = &meta.author_avatar
+        && let Some(photo) = s.photos.get(avatar_url).filter(|p| p.size().is_some())
+    {
+        row()
+            .size(avatar_size, avatar_size)
+            .radius(avatar_size / 2.0)
+            .clip_rounded(avatar_size / 2.0)
+            .child(
+                el().size(avatar_size, avatar_size)
+                    .pixels_fit(photo.pixels(), SurfaceFit::Fill),
+            )
+    } else {
+        let letter = crate::avatar::initial(display_name.trim_start_matches('@'));
+        row()
+            .size(avatar_size, avatar_size)
+            .radius(avatar_size / 2.0)
+            .center()
+            .fill(t.raised)
+            .border(1.0, t.line)
+            .child(text(letter).font(t.ty.small_strong).color(t.muted))
+    };
+
+    let mut sub_parts: Vec<&str> = Vec::new();
+    if let Some(h) = handle_distinct {
+        sub_parts.push(h);
+    }
+    if let Some(date) = meta.published_at.as_deref().filter(|d| !d.is_empty()) {
+        sub_parts.push(date);
+    } else if loading {
+        sub_parts.push("Loading preview…");
+    }
+
+    let mut author_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(1.0)
+        .child(
+            text(display_name.to_owned())
+                .font(t.ty.name)
+                .color(t.text)
+                .truncate(),
+        );
+    if !sub_parts.is_empty() {
+        author_col = author_col.child(
+            text(sub_parts.join(" · "))
+                .font(t.ty.tiny)
+                .color(t.muted)
+                .truncate(),
+        );
+    }
+
+    let x_badge = row()
+        .h(22.0)
+        .px(7.0)
+        .radius(6.0)
+        .center()
+        .fill(t.raised)
+        .child(text("X").font(t.ty.tiny).color(t.muted));
+
+    let header = row()
+        .w_full()
+        .gap(9.0)
+        .center_y()
+        .child(avatar_el)
+        .child(author_col)
+        .child(x_badge);
+
+    let mut body = col().w_full().px(14.0).py(12.0).gap(9.0).child(header);
+
+    // Show a dedicated heading for X Articles (when title isn't the generic "Post by ...").
+    let is_generic_title = meta.title.is_empty()
+        || meta.title.starts_with("Post by ")
+        || meta.title == "Post on X";
+    if !is_generic_title {
+        body = body.child(
+            text(meta.title.clone())
+                .font(t.ty.body_strong)
+                .color(t.text)
+                .max_lines(2)
+                .wrap(),
+        );
+    }
+
+    if let Some(desc) = &meta.description {
+        body = body.child(
+            text(desc.clone())
+                .font(t.ty.body)
+                .color(t.text)
+                .max_lines(8)
+                .wrap(),
+        );
+    }
+
+    if let Some(quote_text) = &meta.quote_text {
+        let mut quote_box = col()
+            .key(format!("post/{post_id}/link/{idx}/quote"))
+            .w_full()
+            .px(11.0)
+            .py(9.0)
+            .gap(3.0)
+            .radius(10.0)
+            .continuous_corners()
+            .fill(t.raised)
+            .border(1.0, t.line);
+        if let Some(qa) = &meta.quote_author {
+            quote_box = quote_box.child(
+                text(qa.clone())
+                    .font(t.ty.small_strong)
+                    .color(t.text)
+                    .truncate(),
+            );
+        }
+        quote_box = quote_box.child(
+            text(quote_text.clone())
+                .font(t.ty.small)
+                .color(t.muted)
+                .max_lines(4)
+                .wrap(),
+        );
+        body = body.child(quote_box);
+    }
+
+    if let Some(img_url) = &meta.image
+        && let Some(photo) = s.photos.get(img_url).filter(|p| p.size().is_some())
+    {
+        let inner_w: f32 = if phone { 300.0 } else { 490.0 };
+        let max_h: f32 = if phone { 260.0 } else { 340.0 };
+        let media_h: f32 = match photo.size() {
+            Some([pw, ph]) if pw > 0 && ph > 0 => {
+                (inner_w * (ph as f32 / pw as f32)).clamp(150.0, max_h)
+            }
+            _ => {
+                if phone {
+                    190.0
+                } else {
+                    240.0
+                }
+            }
+        };
+        let mut media = col()
+            .key(format!("post/{post_id}/link/{idx}/media"))
+            .w_full()
+            .h(media_h)
+            .radius(10.0)
+            .continuous_corners()
+            .clip_rounded(10.0)
+            .fill(t.raised)
+            .border(1.0, t.line)
+            .child(
+                el().w_full()
+                    .h_full()
+                    .pixels_fit(photo.pixels(), SurfaceFit::Fill),
+            );
+        if meta.media_kind.as_deref() == Some("video") {
+            media = media.child(
+                row().absolute(0.0, 0.0).w_full().h_full().center().child(
+                    row()
+                        .size(48.0, 48.0)
+                        .radius(24.0)
+                        .center()
+                        .fill(Color::BLACK.alpha(0.62))
+                        .border(1.0, Color::WHITE.alpha(0.22))
+                        .child(icon(&glyphs::PLAY, 20.0).color(Color::WHITE).ml(2.0)),
+                ),
+            );
+        }
+        body = body.child(media);
+    }
+
+    let has_content =
+        meta.description.is_some() || meta.image.is_some() || meta.quote_text.is_some();
+    if !has_content {
+        let hint = if loading {
+            "Loading post…"
+        } else {
+            "Open post on X"
+        };
+        body = body.child(
+            row()
+                .w_full()
+                .gap(5.0)
+                .center_y()
+                .child(text(hint).font(t.ty.small).color(t.muted))
+                .child(icon(&glyphs::EXTERNAL, 12.0).color(t.muted)),
+        );
+    }
+
+    col()
+        .key(format!("post/{post_id}/link/{idx}"))
+        .w_full()
+        .radius(14.0)
+        .continuous_corners()
+        .border(1.0, t.line)
+        .fill(t.surface)
+        .hover_fill(t.hover)
+        .role("link")
+        .label(format!("{display_name} — {short}"))
+        .focusable(true)
+        .on_press_tx(move |_: &mut State, tx| {
+            tx.open_url(&href).ok();
+        })
+        .child(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{link_tags, links_in_text, post_preview, strip_previewed_links};
@@ -2254,5 +2527,48 @@ mod tests {
             strip_previewed_links(utf8, &links),
             "Good breakdown — 🚀 see too"
         );
+    }
+
+    #[test]
+    fn renders_rich_x_post_preview_cards_and_recognizes_x_hosts() {
+        let fb1 = super::fallback_link_preview("https://fxtwitter.com/alex_rivera/status/12345");
+        assert_eq!(fb1.kind.as_deref(), Some("post"));
+        assert_eq!(fb1.author_handle.as_deref(), Some("@alex_rivera"));
+
+        let fb2 = super::fallback_link_preview("https://x.com/i/status/12345");
+        assert_eq!(fb2.kind.as_deref(), Some("post"));
+        assert_eq!(fb2.author_handle, None);
+
+        let fb3 = super::fallback_link_preview("https://twitter.com/sam/statuses/98765/photo/1");
+        assert_eq!(fb3.kind.as_deref(), Some("post"));
+        assert_eq!(fb3.author_handle.as_deref(), Some("@sam"));
+
+        let mut s = crate::State::sample();
+        let x_url = "https://x.com/alex_rivera/status/1900000000000000099";
+        let home = s.feed.as_ref().unwrap().home_id.clone();
+        s.feed.as_mut().unwrap().posts.clear();
+        s.sample_create_post(x_url.into(), &home, None, Vec::new());
+        let post_id = s.feed.as_ref().unwrap().posts[0].id.clone();
+        s.link_previews.insert(
+            x_url.into(),
+            crate::LinkPreviewState::Ready(feed_client::LinkPreview {
+                url: x_url.into(),
+                title: "Post by Alex Rivera".into(),
+                description: Some("First line.\n\nSecond line.".into()),
+                site_name: Some("X".into()),
+                kind: Some("post".into()),
+                author: Some("Alex Rivera".into()),
+                author_handle: Some("@alex_rivera".into()),
+                published_at: Some("Dec 9, 2026".into()),
+                quote_author: Some("Sam Okafor @sam_okafor".into()),
+                quote_text: Some("Quoted note".into()),
+                ..Default::default()
+            }),
+        );
+
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 860.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented(&format!("post/{post_id}/link/0")).is_some());
+        assert!(rt.presented(&format!("post/{post_id}/link/0/quote")).is_some());
     }
 }

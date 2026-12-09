@@ -107,7 +107,8 @@ export type SetupProgress =
 
 const NAMES = {
   database: "Zo Feed",
-  function: "Zo Feed server",
+  function: "Pronto server",
+  legacyFunction: "Zo Feed server",
   website: "Zo Feed",
   slug: "zo-feed",
   folder: "Zo Feed files",
@@ -115,13 +116,15 @@ const NAMES = {
   oldFolder: "Zo Feed uploads",
   agents: "Zo Feed participants",
 };
+const isServerFunction = (row: { display_name?: string }) =>
+  row.display_name === NAMES.function || row.display_name === NAMES.legacyFunction;
 const DESCRIPTIONS = {
   database:
-    "Zo Feed's own data for this workspace: Spaces, Posts, replies, likes, Topics and notifications. Only the Zo Feed server and workspace owners can open it.",
+    "Pronto's own data for this workspace: Spaces, Posts, replies, likes, Topics and notifications. Only the Pronto server and workspace owners can open it.",
   function:
-    'Zo Feed, this workspace\'s social feed of Posts in Spaces. Anyone in the workspace, and their agents, can read the feed and post to it by invoking this Function with {"action": "<name>", "input": {...}}; start with {"action": "guide"}, which lists your Spaces and every action. The Zo Feed app reaches it through the zo-feed Website.',
+    'Pronto, this workspace\'s social feed of Posts in Spaces. Anyone in the workspace, and their agents, can read the feed and post to it by invoking this Function with {"action": "<name>", "input": {...}}; start with {"action": "guide"}, which lists your Spaces and every action. The Pronto app reaches it through the zo-feed Website.',
   website:
-    "The address the Zo Feed app uses to reach this workspace's feed server. It checks each request's Zo sign-in itself; there is nothing to browse here.",
+    "The address the Pronto app uses to reach this workspace's server. It checks each request's Zo sign-in itself; there is nothing to browse here.",
 };
 const REQUIREMENTS = {
   runtime: "node22",
@@ -403,7 +406,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
   // A workspace resource, so any owner can update it and share it (a protected one answers only to the
   // person who made it). One made protected by an earlier setup is replaced, and retired once the Website
   // points at the new one.
-  const ours = functions.filter((row) => row.display_name === NAMES.function);
+  const ours = functions.filter(isServerFunction);
   const installed = ours.find((row) => row.visibility === "workspace");
   const retiring = ours.filter((row) => row.visibility === "protected").map((row) => row.id);
   const fn =
@@ -420,11 +423,15 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
   await zo("zo.function.publish_contract", { function_id: fn.id, ...CONTRACT }).catch((error: unknown) => {
     if (!installed) throw error;
   });
-  // Agents find the feed by this description, so an older install gets the current one.
-  if (installed?.revision && installed.description !== DESCRIPTIONS.function)
+  // Agents find Pronto by this name and description, so an older install gets renamed/updated in place.
+  if (
+    installed?.revision &&
+    (installed.display_name !== NAMES.function || installed.description !== DESCRIPTIONS.function)
+  )
     await zo("zo.function.update", {
       function_id: fn.id,
       expected_revision: installed.revision,
+      display_name: NAMES.function,
       description: DESCRIPTIONS.function,
     });
 
@@ -933,7 +940,7 @@ export async function resetWorkspace(
 
     // If Zo refuses to delete a Function while the Website route still targets it, the next setup retires it
     // right after moving the route to the new server.
-    for (const fn of functions.filter((row) => row.display_name === NAMES.function))
+    for (const fn of functions.filter(isServerFunction))
       await zo("zo.function.delete", { function_id: fn.id }).catch(() => undefined);
 
     for (const entry of entries) {

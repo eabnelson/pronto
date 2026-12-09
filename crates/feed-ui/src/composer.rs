@@ -3,12 +3,15 @@
 
 use feed_model::{Actor, ChecklistItem, Choice, FeedState, Post, WidgetDefinition, WorkspaceTag};
 use rune::{
-    Color, El, FileDialogOptions, FileHandle, Key, ScrollSpec, Span, TextEdit, Tx, col,
-    edit_access, el, icon, row, text, text_input,
+    ClipboardContent, Color, El, FileDialogOptions, FileHandle, Image, Key, ScrollSpec, Span,
+    SurfaceFit, TextEdit, Tx, col, edit_access, el, icon, row, text, text_input,
 };
 
 use crate::avatar::avatar;
 use crate::{State, Theme, glyphs};
+
+/// Maximum attachment size accepted by the server (50 MB).
+pub const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UploadStatus {
@@ -21,8 +24,11 @@ pub enum UploadStatus {
 pub struct PendingAttachment {
     pub id: u64,
     pub name: String,
+    pub mime: String,
     pub size: usize,
     pub status: UploadStatus,
+    /// Optional local preview decoded off the UI thread for image attachments.
+    pub preview: Option<Image>,
     /// Retained bytes for shared/local files so switching Space before posting can re-upload
     /// cleanly into the newly selected Space.
     pub source: Option<(String, Vec<u8>)>,
@@ -158,6 +164,7 @@ pub struct ComposerState {
     pub from_share: bool,
     pub widget: Option<WidgetDraft>,
     pub attachments: Vec<PendingAttachment>,
+    pub drop_hover: bool,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -172,6 +179,7 @@ impl ComposerState {
             from_share: false,
             widget: None,
             attachments: Vec::new(),
+            drop_hover: false,
             busy: false,
             error: None,
         }
@@ -186,6 +194,7 @@ impl ComposerState {
             from_share: true,
             widget: None,
             attachments: Vec::new(),
+            drop_hover: false,
             busy: false,
             error: None,
         }
@@ -200,6 +209,7 @@ impl ComposerState {
             from_share: false,
             widget: None,
             attachments: Vec::new(),
+            drop_hover: false,
             busy: false,
             error: None,
         }
@@ -536,6 +546,8 @@ pub struct ComposerParts {
     pub cancel: El,
     pub submit: El,
     pub space_popover: Option<El>,
+    pub drop_hover: bool,
+    pub drop_overlay: Option<El>,
 }
 
 /// Full composer content (mounted inside `modals::dialog_shell` or `modals::composer_phone_sheet`).
@@ -809,6 +821,7 @@ pub fn parts(
                             .as_mut()
                             .map_or(&mut s.empty_edit, |c| &mut c.text)
                     })
+                    .on_input_paste(handle_input_paste)
                     .on_submit(|s: &mut State, _| {
                         if let Some(c) = &mut s.composer {
                             c.text.insert("\n");
@@ -847,17 +860,43 @@ pub fn parts(
                 UploadStatus::Ready(_) => (format_bytes(att.size), t.muted),
                 UploadStatus::Failed(err) => (err.clone(), t.danger),
             };
+            let leading = if let Some(img) = att.preview.as_ref().filter(|p| p.size().is_some()) {
+                row()
+                    .size(36.0, 36.0)
+                    .radius(8.0)
+                    .clip_rounded(8.0)
+                    .child(
+                        el().size(36.0, 36.0)
+                            .pixels_fit(img.pixels(), SurfaceFit::Fill),
+                    )
+            } else {
+                let glyph = if att.mime.starts_with("image/") {
+                    &glyphs::IMAGE
+                } else if att.mime.starts_with("video/") {
+                    &glyphs::FILM
+                } else if att.mime.starts_with("audio/") {
+                    &glyphs::MUSIC
+                } else {
+                    &glyphs::FILE
+                };
+                row()
+                    .size(36.0, 36.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(Theme::mix(t.text, 0.06, t.raised))
+                    .child(icon(glyph, 16.0).color(t.muted))
+            };
             att_list = att_list.child(
                 row()
                     .key(format!("composer/att/{}", att.id))
                     .w_full()
                     .px(10.0)
                     .py(8.0)
-                    .gap(8.0)
+                    .gap(10.0)
                     .center_y()
                     .radius(10.0)
                     .fill(t.raised)
-                    .child(icon(&glyphs::ATTACHMENT, 15.0).color(t.muted))
+                    .child(leading)
                     .child(
                         col()
                             .grow(1.0)
@@ -1021,6 +1060,45 @@ pub fn parts(
             t.muted
         }));
 
+    let drop_hover = c.drop_hover && !is_edit && !c.busy;
+    let drop_overlay = drop_hover.then(|| {
+        let r = if phone { 36.0 } else { 20.0 };
+        col()
+            .key("composer/drop-overlay")
+            .w_full()
+            .h_full()
+            .absolute(0.0, 0.0)
+            .padding(14.0)
+            .radius(r)
+            .continuous_corners()
+            .fill(t.surface.alpha(0.92))
+            .child(
+                col()
+                    .w_full()
+                    .h_full()
+                    .radius((r - 8.0).max(12.0))
+                    .continuous_corners()
+                    .center()
+                    .gap(8.0)
+                    .fill(Theme::mix(t.accent, 0.10, t.surface))
+                    .border(1.5, t.accent)
+                    .child(
+                        row()
+                            .size(44.0, 44.0)
+                            .radius(22.0)
+                            .center()
+                            .fill(Theme::mix(t.accent, 0.16, t.surface))
+                            .child(icon(&glyphs::ATTACHMENT, 20.0).color(t.accent)),
+                    )
+                    .child(text("Drop to attach").font(t.ty.body_strong).color(t.text))
+                    .child(
+                        text("Images, videos, or files (up to 50 MB)")
+                            .font(t.ty.small)
+                            .color(t.muted),
+                    ),
+            )
+    });
+
     ComposerParts {
         title,
         body: content,
@@ -1028,6 +1106,8 @@ pub fn parts(
         cancel,
         submit,
         space_popover,
+        drop_hover,
+        drop_overlay,
     }
 }
 
@@ -1092,7 +1172,8 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                                     Some(WidgetDraft::Poll { title, .. }) => title,
                                     _ => &mut s.empty_edit,
                                 }
-                            }),
+                            })
+                            .on_input_paste(handle_input_paste),
                     ),
             );
             for (idx, choice) in choices.iter().enumerate() {
@@ -1119,7 +1200,8 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                                         }
                                         _ => &mut s.empty_edit,
                                     }
-                                })),
+                                }))
+                                .on_input_paste(handle_input_paste),
                         ),
                 );
             }
@@ -1187,7 +1269,8 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                                     Some(WidgetDraft::Checklist { title, .. }) => title,
                                     _ => &mut s.empty_edit,
                                 }
-                            }),
+                            })
+                            .on_input_paste(handle_input_paste),
                     ),
             );
             for (idx, item) in items.iter().enumerate() {
@@ -1214,7 +1297,8 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                                         }
                                         _ => &mut s.empty_edit,
                                     }
-                                })),
+                                }))
+                                .on_input_paste(handle_input_paste),
                         ),
                 );
             }
@@ -1282,7 +1366,8 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                                     Some(WidgetDraft::Approval { title, .. }) => title.as_mut(),
                                     _ => &mut s.empty_edit,
                                 }
-                            }),
+                            })
+                            .on_input_paste(handle_input_paste),
                     ),
             )
             .child(
@@ -1305,7 +1390,8 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                                     Some(WidgetDraft::Approval { details, .. }) => details.as_mut(),
                                     _ => &mut s.empty_edit,
                                 }
-                            }),
+                            })
+                            .on_input_paste(handle_input_paste),
                     ),
             ),
     }
@@ -1486,11 +1572,7 @@ fn pick_files(_: &mut State, tx: &mut Tx) {
         ..Default::default()
     };
     tx.pick_files(options, |s: &mut State, result, _| match result {
-        Ok(Some(handles)) => {
-            for file in handles {
-                start_file_read(s, file);
-            }
-        }
+        Ok(Some(handles)) => attach_file_handles(s, &handles),
         Ok(None) => {}
         Err(e) => s.show_notice(format!("Couldn’t open file picker: {e}")),
     });
@@ -1507,6 +1589,7 @@ fn pick_photos(_: &mut State, tx: &mut Tx) {
                 "jpeg".into(),
                 "gif".into(),
                 "webp".into(),
+                "avif".into(),
                 "heic".into(),
                 "heif".into(),
             ],
@@ -1514,56 +1597,457 @@ fn pick_photos(_: &mut State, tx: &mut Tx) {
         ..Default::default()
     };
     tx.pick_files(options, |s: &mut State, result, _| match result {
-        Ok(Some(handles)) => {
-            for file in handles {
-                start_file_read(s, file);
-            }
-        }
+        Ok(Some(handles)) => attach_file_handles(s, &handles),
         Ok(None) => {}
         Err(e) => s.show_notice(format!("Couldn’t open photo picker: {e}")),
     });
 }
 
-fn start_file_read(s: &mut State, file: FileHandle) {
+fn is_single_url(s: &str) -> bool {
+    let trimmed = s.trim();
+    !trimmed.is_empty()
+        && !trimmed.contains(char::is_whitespace)
+        && (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+}
+
+fn should_paste_as_image(content: &ClipboardContent) -> bool {
+    if content.image().is_none() {
+        return false;
+    }
+    let trimmed = content.text().trim();
+    if trimmed.is_empty() || is_single_url(trimmed) {
+        return true;
+    }
+    // Native image apps (Preview, Photos, Keynote) sometimes include a filename without HTML,
+    // while browsers include `<img ...>` HTML. Spreadsheets/word processors put rich HTML
+    // without `<img>` alongside an incidental TIFF preview — let those paste as text.
+    content
+        .html()
+        .is_none_or(|h| h.to_ascii_lowercase().contains("<img"))
+}
+
+fn next_pasted_name(existing: &[PendingAttachment], stem: &str, ext: &str) -> String {
+    let first = if ext.is_empty() {
+        stem.to_owned()
+    } else {
+        format!("{stem}.{ext}")
+    };
+    if !existing.iter().any(|a| a.name == first) {
+        return first;
+    }
+    for n in 2.. {
+        let candidate = if ext.is_empty() {
+            format!("{stem}-{n}")
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
+        if !existing.iter().any(|a| a.name == candidate) {
+            return candidate;
+        }
+    }
+    first
+}
+
+/// Handles pasting files, images, or videos into a focused composer text input.
+/// Returns `true` when the paste was consumed as an attachment, or `false` to let the editor
+/// paste plain text normally.
+pub fn handle_input_paste(s: &mut State, content: &ClipboardContent, _tx: &mut Tx) -> bool {
+    let Some(c) = &s.composer else {
+        return false;
+    };
+    if c.busy {
+        return false;
+    }
+    let is_new = matches!(c.mode, ComposerMode::New { .. });
+    if !is_new {
+        let has_media_only = !content.files().is_empty()
+            || !content.web_files().is_empty()
+            || (should_paste_as_image(content) && content.text().trim().is_empty());
+        if has_media_only {
+            s.show_notice("Attachments can only be added to new posts.");
+            return true;
+        }
+        return false;
+    }
+
+    // Check native file paths before `image()` because macOS Finder copies include a file icon
+    // TIFF alongside the file URL and the filename as plain text.
+    if !content.files().is_empty() {
+        attach_paths(s, content.files());
+        return true;
+    }
+    // Check browser `WebFile` handles before `image()` because browsers expose pasted raster
+    // images in both `web_files()` (preserving original name/MIME) and `image()`.
+    if !content.web_files().is_empty() {
+        #[cfg(target_arch = "wasm32")]
+        attach_web_files(s, content.web_files());
+        return true;
+    }
+    if should_paste_as_image(content)
+        && let Some(image) = content.image()
+    {
+        let name = s
+            .composer
+            .as_ref()
+            .map(|c| next_pasted_name(&c.attachments, "pasted-image", "png"))
+            .unwrap_or_else(|| "pasted-image.png".into());
+        attach_bytes(s, name, "image/png".into(), image.png().to_vec());
+        return true;
+    }
+    false
+}
+
+/// Root-level paste handler so Cmd/Ctrl+V still attaches images, videos, or files (or inserts
+/// text) anywhere while the New Post window is open, even if no text field has focus.
+pub fn handle_root_paste(s: &mut State, content: &ClipboardContent, tx: &mut Tx) {
+    if !matches!(s.modal, Some(crate::Modal::Composer)) || s.composer.is_none() {
+        return;
+    }
+    if handle_input_paste(s, content, tx) {
+        return;
+    }
+    if !content.text().is_empty()
+        && let Some(c) = &mut s.composer
+        && !c.busy
+    {
+        c.text.insert(content.text());
+        tx.focus_when_shown("composer/input", false);
+    }
+}
+
+/// Attaches local paths (from clipboard paste or file drop) into an open New Post composer.
+pub fn attach_paths(s: &mut State, paths: &[std::path::PathBuf]) {
+    let handles: Vec<FileHandle> = paths.iter().map(FileHandle::from_path).collect();
+    attach_file_handles(s, &handles);
+}
+
+/// Attaches platform-neutral `FileHandle`s (from file picker or drag-and-drop on desktop & web)
+/// into an open New Post composer.
+pub fn attach_file_handles(s: &mut State, files: &[FileHandle]) {
+    if !s.accepts_composer_drop() {
+        return;
+    }
+    if let Some(c) = &mut s.composer {
+        c.space_picker_open = false;
+        c.space_filter = TextEdit::new("");
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut skipped_dirs = 0usize;
+    for file in files {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = file.path()
+            && path.is_dir()
+        {
+            skipped_dirs += 1;
+            continue;
+        }
+        start_file_read(s, file.clone());
+    }
+    if skipped_dirs > 0 {
+        let msg = if skipped_dirs == 1 {
+            "Folders can’t be attached — drop individual files instead."
+        } else {
+            "Folders were skipped — drop individual files instead."
+        };
+        s.show_notice(msg);
+    }
+}
+
+/// Attaches already-loaded bytes (e.g. a pasted clipboard image) into an open New Post composer.
+pub fn attach_bytes(s: &mut State, name: String, mime: String, bytes: Vec<u8>) {
     let Some(space_id) = s.composer.as_ref().and_then(|c| match &c.mode {
-        ComposerMode::New { space_id } => Some(space_id.clone()),
-        ComposerMode::Edit { .. } => None,
+        ComposerMode::New { space_id } if !c.busy => Some(space_id.clone()),
+        _ => None,
     }) else {
         return;
     };
-    let name = file.name().to_owned();
+    let local_id = s.next_local_id();
+    let len = bytes.len();
+    if bytes.is_empty() {
+        push_failed_attachment(s, local_id, name, mime, 0, "That file is empty.".into());
+        return;
+    }
+    if len > MAX_ATTACHMENT_BYTES {
+        push_failed_attachment(
+            s,
+            local_id,
+            name,
+            mime,
+            len,
+            "Choose files smaller than 50 MB.".into(),
+        );
+        return;
+    }
+    let preview = make_image_preview(s, &mime, &bytes);
+    if let Some(c) = &mut s.composer {
+        c.space_picker_open = false;
+        c.space_filter = TextEdit::new("");
+        c.attachments.push(PendingAttachment {
+            id: local_id,
+            name: name.clone(),
+            mime: mime.clone(),
+            size: len,
+            status: UploadStatus::Uploading,
+            preview,
+            source: Some((mime.clone(), bytes.clone())),
+        });
+    }
+    crate::link::upload_attachment(s, local_id, space_id, name, mime, bytes);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn attach_web_files(s: &mut State, files: &[rune::clipboard::WebFile]) {
+    let Some(space_id) = s.composer.as_ref().and_then(|c| match &c.mode {
+        ComposerMode::New { space_id } if !c.busy => Some(space_id.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    if let Some(c) = &mut s.composer {
+        c.space_picker_open = false;
+        c.space_filter = TextEdit::new("");
+    }
+    for file in files {
+        let raw_name = file.name().trim();
+        let mime = if !file.mime().is_empty() {
+            file.mime().to_owned()
+        } else {
+            guess_mime(raw_name)
+        };
+        let name = if raw_name.is_empty() {
+            let stem = if mime.starts_with("image/") {
+                "pasted-image"
+            } else if mime.starts_with("video/") {
+                "pasted-video"
+            } else {
+                "pasted-file"
+            };
+            s.composer
+                .as_ref()
+                .map(|c| next_pasted_name(&c.attachments, stem, mime_extension(&mime)))
+                .unwrap_or_else(|| format!("{stem}.{}", mime_extension(&mime)))
+        } else {
+            raw_name.to_owned()
+        };
+        let local_id = s.next_local_id();
+        let reported_size = file.size();
+        if reported_size == 0 {
+            push_failed_attachment(s, local_id, name, mime, 0, "That file is empty.".into());
+            continue;
+        }
+        if reported_size > MAX_ATTACHMENT_BYTES as u64 {
+            push_failed_attachment(
+                s,
+                local_id,
+                name,
+                mime,
+                reported_size.min(usize::MAX as u64) as usize,
+                "Choose files smaller than 50 MB.".into(),
+            );
+            continue;
+        }
+        if let Some(c) = &mut s.composer {
+            c.attachments.push(PendingAttachment {
+                id: local_id,
+                name: name.clone(),
+                mime: mime.clone(),
+                size: reported_size as usize,
+                status: UploadStatus::Uploading,
+                preview: None,
+                source: None,
+            });
+        }
+        let Some(app_handle) = s.handle.clone() else {
+            continue;
+        };
+        let web_file = file.clone();
+        let space_id = space_id.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            match web_file.read(MAX_ATTACHMENT_BYTES).await {
+                Some(bytes) => {
+                    app_handle.update(move |s, _| {
+                        finish_file_read(s, local_id, space_id, name, mime, bytes);
+                    });
+                }
+                None => {
+                    app_handle.update(move |s, _| {
+                        if let Some(c) = &mut s.composer
+                            && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
+                        {
+                            att.status = UploadStatus::Failed("Couldn’t read pasted file.".into());
+                        }
+                    });
+                }
+            }
+        });
+    }
+}
+
+fn make_image_preview(s: &State, mime: &str, bytes: &[u8]) -> Option<Image> {
+    if !mime.starts_with("image/") {
+        return None;
+    }
+    s.images.as_ref().map(|cache| cache.load(bytes.to_vec()))
+}
+
+fn push_failed_attachment(
+    s: &mut State,
+    local_id: u64,
+    name: String,
+    mime: String,
+    size: usize,
+    err: String,
+) {
+    if let Some(c) = &mut s.composer {
+        c.attachments.push(PendingAttachment {
+            id: local_id,
+            name,
+            mime,
+            size,
+            status: UploadStatus::Failed(err),
+            preview: None,
+            source: None,
+        });
+    }
+}
+
+fn finish_file_read(
+    s: &mut State,
+    local_id: u64,
+    space_id: String,
+    name: String,
+    mime: String,
+    bytes: Vec<u8>,
+) {
+    let len = bytes.len();
+    if bytes.is_empty() {
+        if let Some(c) = &mut s.composer
+            && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
+        {
+            att.size = 0;
+            att.status = UploadStatus::Failed("That file is empty.".into());
+        }
+        return;
+    }
+    if len > MAX_ATTACHMENT_BYTES {
+        if let Some(c) = &mut s.composer
+            && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
+        {
+            att.size = len;
+            att.status = UploadStatus::Failed("Choose files smaller than 50 MB.".into());
+        }
+        return;
+    }
+    let preview = make_image_preview(s, &mime, &bytes);
+    let current_space = s.composer.as_ref().and_then(|c| match &c.mode {
+        ComposerMode::New { space_id } => Some(space_id.clone()),
+        ComposerMode::Edit { .. } => None,
+    });
+    let mut still_attached = false;
+    if let Some(c) = &mut s.composer
+        && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
+    {
+        att.size = len;
+        att.preview = preview;
+        att.source = Some((mime.clone(), bytes.clone()));
+        still_attached = true;
+    }
+    if still_attached {
+        let target_space = current_space.unwrap_or(space_id);
+        crate::link::upload_attachment(s, local_id, target_space, name, mime, bytes);
+    }
+}
+
+fn start_file_read(s: &mut State, file: FileHandle) {
+    let Some(space_id) = s.composer.as_ref().and_then(|c| match &c.mode {
+        ComposerMode::New { space_id } if !c.busy => Some(space_id.clone()),
+        _ => None,
+    }) else {
+        return;
+    };
+    let raw_name = file.name().trim();
     let mime = file
         .mime()
         .filter(|m| !m.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| guess_mime(&name));
+        .unwrap_or_else(|| guess_mime(raw_name));
+    let name = if raw_name.is_empty() {
+        let stem = if mime.starts_with("image/") {
+            "image"
+        } else if mime.starts_with("video/") {
+            "video"
+        } else {
+            "file"
+        };
+        s.composer
+            .as_ref()
+            .map(|c| next_pasted_name(&c.attachments, stem, mime_extension(&mime)))
+            .unwrap_or_else(|| format!("{stem}.{}", mime_extension(&mime)))
+    } else {
+        raw_name.to_owned()
+    };
     let local_id = s.next_local_id();
-    let approx_size = file.size().unwrap_or(0) as usize;
+
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut known_size = file.size();
+    #[cfg(not(target_arch = "wasm32"))]
+    if known_size.is_none()
+        && let Some(path) = file.path()
+        && let Ok(meta) = std::fs::metadata(path)
+    {
+        known_size = Some(meta.len());
+    }
+    if let Some(sz) = known_size {
+        if sz == 0 {
+            push_failed_attachment(s, local_id, name, mime, 0, "That file is empty.".into());
+            return;
+        }
+        if sz > MAX_ATTACHMENT_BYTES as u64 {
+            push_failed_attachment(
+                s,
+                local_id,
+                name,
+                mime,
+                sz.min(usize::MAX as u64) as usize,
+                "Choose files smaller than 50 MB.".into(),
+            );
+            return;
+        }
+    }
+
+    let approx_size = known_size.unwrap_or(0) as usize;
     if let Some(c) = &mut s.composer {
         c.attachments.push(PendingAttachment {
             id: local_id,
             name: name.clone(),
+            mime: mime.clone(),
             size: approx_size,
             status: UploadStatus::Uploading,
+            preview: None,
             source: None,
         });
     }
     let Some(app_handle) = s.handle.clone() else {
-        // Headless/no handle fallback.
+        // Headless / test runtime fallback: read synchronously when no background handle exists.
+        #[cfg(not(target_arch = "wasm32"))]
+        match file.read_bytes() {
+            Ok(bytes) => finish_file_read(s, local_id, space_id, name, mime, bytes),
+            Err(e) => {
+                if let Some(c) = &mut s.composer
+                    && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
+                {
+                    att.status = UploadStatus::Failed(e.to_string());
+                }
+            }
+        }
         return;
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
         std::thread::spawn(move || match file.read_bytes() {
             Ok(bytes) => {
-                let len = bytes.len();
                 app_handle.update(move |s, _| {
-                    if let Some(c) = &mut s.composer
-                        && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
-                    {
-                        att.size = len;
-                    }
-                    crate::link::upload_attachment(s, local_id, space_id, name, mime, bytes);
+                    finish_file_read(s, local_id, space_id, name, mime, bytes);
                 });
             }
             Err(e) => {
@@ -1583,14 +2067,8 @@ fn start_file_read(s: &mut State, file: FileHandle) {
         wasm_bindgen_futures::spawn_local(async move {
             match file.read().await {
                 Ok(bytes) => {
-                    let len = bytes.len();
                     app_handle.update(move |s, _| {
-                        if let Some(c) = &mut s.composer
-                            && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
-                        {
-                            att.size = len;
-                        }
-                        crate::link::upload_attachment(s, local_id, space_id, name, mime, bytes);
+                        finish_file_read(s, local_id, space_id, name, mime, bytes);
                     });
                 }
                 Err(e) => {
@@ -1608,6 +2086,33 @@ fn start_file_read(s: &mut State, file: FileHandle) {
     }
 }
 
+fn mime_extension(mime: &str) -> &'static str {
+    let base = mime.split(';').next().unwrap_or(mime).trim();
+    match base {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/avif" => "avif",
+        "image/heic" => "heic",
+        "image/heif" => "heif",
+        "image/svg+xml" => "svg",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" => "m4a",
+        "audio/wav" => "wav",
+        "application/pdf" => "pdf",
+        "text/markdown" => "md",
+        "text/plain" => "txt",
+        "application/json" => "json",
+        "text/csv" => "csv",
+        "application/zip" => "zip",
+        _ => "bin",
+    }
+}
+
 fn guess_mime(name: &str) -> String {
     let ext = name
         .rsplit('.')
@@ -1619,16 +2124,46 @@ fn guess_mime(name: &str) -> String {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "avif" => "image/avif",
         "heic" => "image/heic",
-        "mp4" => "video/mp4",
+        "heif" => "image/heif",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "ico" => "image/x-icon",
+        "mp4" | "m4v" => "video/mp4",
         "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "ogv" => "video/ogg",
+        "3gp" => "video/3gpp",
         "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
         "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
         "pdf" => "application/pdf",
-        "md" => "text/markdown",
+        "md" | "markdown" => "text/markdown",
         "txt" => "text/plain",
         "json" => "application/json",
         "csv" => "text/csv",
+        "xml" => "application/xml",
+        "yaml" | "yml" => "application/yaml",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "js" | "mjs" => "text/javascript",
+        "ts" | "tsx" => "text/typescript",
+        "zip" => "application/zip",
+        "tar" => "application/x-tar",
+        "gz" => "application/gzip",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
     }
     .to_owned()
@@ -1758,5 +2293,241 @@ mod tests {
             Some(first_reply.id.as_str())
         );
         assert_eq!(second_reply.root_id, root_id);
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend_from_slice(&[0, 0, 0, 2, 0, 0, 0, 2]);
+        bytes
+    }
+
+    fn temp_test_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "pronto-composer-test-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn paste_images_videos_and_files_into_new_post() {
+        let dir = temp_test_dir("paste");
+        let video_path = dir.join("demo-clip.mp4");
+        let pdf_path = dir.join("brief.pdf");
+        std::fs::write(&video_path, b"ftypmp42-sample-video-bytes").unwrap();
+        std::fs::write(&pdf_path, b"%PDF-1.7 sample").unwrap();
+
+        let mut s = State::sample();
+        s.open_new_composer(None);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 860.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+
+        // Focus the composer text input.
+        let (cx, cy) = rt.find("composer/input").expect("composer input visible");
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+
+        // 1. Pasting a clipboard image attaches `pasted-image.png` without altering text.
+        let img = rune::ClipboardImage::from_png(tiny_png()).expect("valid png");
+        rt.paste_content(rune::ClipboardContent::default().with_image(img.clone()));
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.composer.as_ref().unwrap();
+            assert_eq!(c.attachments.len(), 1);
+            assert_eq!(c.attachments[0].name, "pasted-image.png");
+            assert_eq!(c.attachments[0].mime, "image/png");
+            assert!(matches!(
+                c.attachments[0].status,
+                super::UploadStatus::Ready(_)
+            ));
+            assert!(c.text.text.is_empty());
+        }
+
+        // 2. Pasting a second clipboard image increments the filename cleanly.
+        rt.paste_content(
+            rune::ClipboardContent::new("https://example.test/photo.png").with_image(img.clone()),
+        );
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.composer.as_ref().unwrap();
+            assert_eq!(c.attachments.len(), 2);
+            assert_eq!(c.attachments[1].name, "pasted-image-2.png");
+            assert!(c.text.text.is_empty());
+        }
+
+        // 3. Pasting Finder-copied video + PDF (which also carry filenames in `text` and an icon
+        //    in `image`) attaches the actual files and does NOT paste filenames or icon PNG.
+        rt.paste_content(
+            rune::ClipboardContent::new("demo-clip.mp4\nbrief.pdf")
+                .with_image(img.clone())
+                .with_files([video_path.clone(), pdf_path.clone()]),
+        );
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.composer.as_ref().unwrap();
+            assert_eq!(c.attachments.len(), 4);
+            assert_eq!(c.attachments[2].name, "demo-clip.mp4");
+            assert_eq!(c.attachments[2].mime, "video/mp4");
+            assert_eq!(c.attachments[3].name, "brief.pdf");
+            assert_eq!(c.attachments[3].mime, "application/pdf");
+            assert!(c.text.text.is_empty());
+        }
+
+        // 4. Pasting rich spreadsheet/table HTML that happens to include a TIFF/PNG preview
+        //    still pastes its text rather than hijacking it as an image.
+        rt.paste_content(
+            rune::ClipboardContent::new("Q1\t42")
+                .with_html("<table><tr><td>Q1</td><td>42</td></tr></table>")
+                .with_image(img.clone()),
+        );
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.composer.as_ref().unwrap();
+            assert_eq!(c.attachments.len(), 4);
+            assert_eq!(c.text.text, "Q1\t42");
+        }
+
+        // 5. Submitting in sample mode attaches all 4 items to the created post.
+        rt.update(|s, _| s.submit_composer());
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.composer.is_none());
+        let newest = &rt.state.feed.as_ref().unwrap().posts[0];
+        assert_eq!(newest.artifacts.len(), 4);
+        assert_eq!(newest.artifacts[2].mime_type.as_deref(), Some("video/mp4"));
+        assert_eq!(
+            newest.artifacts[3].mime_type.as_deref(),
+            Some("application/pdf")
+        );
+
+        // 6. Pasting with NO focused text field while New Post is open still attaches via root
+        //    `on_paste_content`.
+        rt.update(|s, _| s.open_new_composer(None));
+        rt.frame(1.0 / 60.0);
+        rt.paste_content(rune::ClipboardContent::default().with_image(img));
+        rt.frame(1.0 / 60.0);
+        let c = rt.state.composer.as_ref().unwrap();
+        assert_eq!(c.attachments.len(), 1);
+        assert_eq!(c.attachments[0].name, "pasted-image.png");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drag_and_drop_anywhere_in_window_attaches_to_open_new_post() {
+        let dir = temp_test_dir("drop");
+        let img_path = dir.join("shot.png");
+        let vid_path = dir.join("walkthrough.mov");
+        let doc_path = dir.join("notes.md");
+        let sub_dir = dir.join("folder");
+        std::fs::write(&img_path, tiny_png()).unwrap();
+        std::fs::write(&vid_path, b"quicktime-bytes").unwrap();
+        std::fs::write(&doc_path, b"# Notes").unwrap();
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        let s = State::sample();
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 860.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+
+        // Dropping when New Post is NOT open does nothing.
+        rt.drop_files(vec![img_path.clone()], Some((640.0, 430.0)));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.composer.is_none());
+
+        // Open New Post modal.
+        rt.update(|s, _| s.open_new_composer(None));
+        rt.frame(1.0 / 60.0);
+
+        // Dragging over the outer window backdrop (far outside the centered card) lights up the
+        // composer drop overlay.
+        rt.drag_files(vec![img_path.clone()], Some((20.0, 20.0)));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.composer.as_ref().unwrap().drop_hover);
+        assert!(rt.presented("composer/drop-overlay").is_some());
+
+        // Leaving clears the drop overlay.
+        rt.drag_files_leave();
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.composer.as_ref().unwrap().drop_hover);
+        assert!(rt.find("composer/drop-overlay").is_none());
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("composer/drop-overlay").is_none());
+
+        // Dropping onto the outer backdrop attaches image, video, and file, and skips folders.
+        rt.drop_files(
+            vec![img_path.clone(), vid_path.clone(), sub_dir.clone()],
+            Some((20.0, 20.0)),
+        );
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.composer.as_ref().unwrap();
+            assert!(!c.drop_hover);
+            assert_eq!(c.attachments.len(), 2);
+            assert_eq!(c.attachments[0].name, "shot.png");
+            assert_eq!(c.attachments[0].mime, "image/png");
+            assert_eq!(c.attachments[1].name, "walkthrough.mov");
+            assert_eq!(c.attachments[1].mime, "video/quicktime");
+            assert!(rt.state.notice.as_deref().is_some_and(|n| n.contains("Folders")));
+        }
+
+        // Dropping cross-platform `FileHandle`s (web/canvas path) inside the composer card works
+        // identically.
+        let handle = rune::FileHandle::from_bytes("report.csv", b"a,b\n1,2\n".to_vec())
+            .with_mime("text/csv");
+        rt.drop_file_handles(vec![handle], Some((640.0, 430.0)));
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.composer.as_ref().unwrap();
+            assert_eq!(c.attachments.len(), 3);
+            assert_eq!(c.attachments[2].name, "report.csv");
+            assert_eq!(c.attachments[2].mime, "text/csv");
+            assert!(matches!(
+                c.attachments[2].status,
+                super::UploadStatus::Ready(_)
+            ));
+        }
+
+        // Dropping with no coordinates (fallback to app root) also attaches.
+        rt.drop_files(vec![doc_path.clone()], None);
+        rt.frame(1.0 / 60.0);
+        {
+            let c = rt.state.composer.as_ref().unwrap();
+            assert_eq!(c.attachments.len(), 4);
+            assert_eq!(c.attachments[3].name, "notes.md");
+            assert_eq!(c.attachments[3].mime, "text/markdown");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_and_oversized_attachments_fail_cleanly() {
+        let mut s = State::sample();
+        s.open_new_composer(None);
+
+        let empty = rune::FileHandle::from_bytes("empty.txt", Vec::new());
+        super::attach_file_handles(&mut s, &[empty]);
+        let c = s.composer.as_ref().unwrap();
+        assert_eq!(c.attachments.len(), 1);
+        assert!(matches!(
+            &c.attachments[0].status,
+            super::UploadStatus::Failed(msg) if msg.contains("empty")
+        ));
+
+        super::attach_bytes(
+            &mut s,
+            "huge.mp4".into(),
+            "video/mp4".into(),
+            vec![1u8; super::MAX_ATTACHMENT_BYTES + 1],
+        );
+        let c = s.composer.as_ref().unwrap();
+        assert_eq!(c.attachments.len(), 2);
+        assert!(matches!(
+            &c.attachments[1].status,
+            super::UploadStatus::Failed(msg) if msg.contains("50 MB")
+        ));
     }
 }

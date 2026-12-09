@@ -466,6 +466,13 @@ export default async function handler(request: Request, ctx: Context): Promise<R
 
 type Run = { started_by?: { type?: string; kind?: string; id?: string } | null };
 
+const AUTOMATION_CALLER_TYPES = new Set(["function", "workflow", "schedule", "service_account"]);
+const AUTOMATION_ALLOWED_ACTIONS = new Set([
+  "cloud.channel.notify",
+  "cloud.channel.notification.list",
+  "cloud.channel.notification.upsert",
+]);
+
 /** Direct invocation: Zo's record of this run says who is calling. */
 export async function invoke(input: { action?: string; input?: unknown } | null, ctx: Context) {
   const server = await serverFor(ctx);
@@ -475,15 +482,31 @@ export async function invoke(input: { action?: string; input?: unknown } | null,
   });
   const by = run.started_by;
   const type = by?.type ?? by?.kind ?? "";
-  if (!by?.id || (type !== "user" && type !== "agent"))
+  let caller: Caller;
+  if (by?.id && (type === "user" || type === "agent")) {
+    caller =
+      type === "user"
+        ? { kind: "person", id: by.id, via: { kind: "zo", label: "Zo" } }
+        : { kind: "agent", id: by.id, via: { kind: "agent", label: null } };
+  } else if (by?.id && AUTOMATION_CALLER_TYPES.has(type)) {
+    const action = typeof input?.action === "string" ? input.action : "";
+    if (!AUTOMATION_ALLOWED_ACTIONS.has(action)) {
+      return {
+        ok: false,
+        result: {
+          code: "caller_not_supported",
+          message: "Workspace automations can only call channel notification actions.",
+          caller: type,
+        },
+      };
+    }
+    caller = { kind: "agent", id: by.id, via: { kind: "zo_automation", label: `${type}:${by.id}` } };
+  } else {
     return {
       ok: false,
       result: { code: "caller_not_supported", message: "Only people and agents can use the feed.", caller: type },
     };
-  const caller: Caller =
-    type === "user"
-      ? { kind: "person", id: by.id, via: { kind: "zo", label: "Zo" } }
-      : { kind: "agent", id: by.id, via: { kind: "agent", label: null } };
+  }
   const result = await answer(
     server,
     caller,

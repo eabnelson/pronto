@@ -7,6 +7,12 @@ export type LinkPreviewMetadata = {
   siteName?: string | undefined;
   kind?: "video" | "post" | "place" | undefined;
   author?: string | undefined;
+  authorHandle?: string | undefined;
+  authorAvatar?: string | undefined;
+  mediaKind?: "photo" | "video" | undefined;
+  publishedAt?: string | undefined;
+  quoteAuthor?: string | undefined;
+  quoteText?: string | undefined;
   actionLabel?: string | undefined;
   unavailable?: boolean | undefined;
 };
@@ -22,11 +28,32 @@ export function youtubeVideoId(url: URL): string | undefined {
   return id && /^[\w-]{11}$/.test(id) ? id : undefined;
 }
 
+const X_HOSTS = new Set([
+  "x.com",
+  "www.x.com",
+  "mobile.x.com",
+  "m.x.com",
+  "twitter.com",
+  "www.twitter.com",
+  "mobile.twitter.com",
+  "m.twitter.com",
+  "fxtwitter.com",
+  "www.fxtwitter.com",
+  "vxtwitter.com",
+  "www.vxtwitter.com",
+  "fixupx.com",
+  "www.fixupx.com",
+  "fixvx.com",
+  "www.fixvx.com",
+]);
+
 export function xPost(url: URL): { handle: string | undefined; id: string } | undefined {
-  if (!["x.com", "twitter.com", "mobile.twitter.com", "www.x.com", "www.twitter.com"].includes(url.hostname))
-    return undefined;
-  const match = url.pathname.match(/^\/(?:([\w]{1,15})\/status|i\/web\/status)\/(\d+)(?:\/|$)/);
-  return match ? { handle: match[1], id: match[2]! } : undefined;
+  if (!X_HOSTS.has(url.hostname.toLowerCase())) return undefined;
+  const match = url.pathname.match(/^\/(?:([\w]{1,15})\/status(?:es)?|i\/(?:web\/)?status(?:es)?)\/(\d+)(?:\/|$)/i);
+  if (!match) return undefined;
+  const rawHandle = match[1];
+  const handle = rawHandle && rawHandle.toLowerCase() !== "i" ? rawHandle : undefined;
+  return { handle, id: match[2]! };
 }
 
 export function linkPreviewFallback(value: string): LinkPreviewMetadata {
@@ -48,6 +75,7 @@ export function linkPreviewFallback(value: string): LinkPreviewMetadata {
       siteName: "X",
       kind: "post",
       author: post.handle ? `@${post.handle}` : undefined,
+      authorHandle: post.handle ? `@${post.handle}` : undefined,
       actionLabel: "View post",
     };
   const google = /^(?:maps\.)?google\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$/.test(host);

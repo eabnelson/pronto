@@ -48,6 +48,8 @@ import {
   type ChannelContactRow,
   type ChannelContactSummary,
   type ChannelKind,
+  type ChannelNotificationRow,
+  type ChannelNotificationSummary,
   type ChannelOutboxItem,
   type ChannelRow,
   type ChannelSummary,
@@ -122,6 +124,7 @@ export type FeedState = CloudState & {
   channels?: ChannelSummary[];
   channelChats?: ChannelChatSummary[];
   channelContacts?: ChannelContactSummary[];
+  channelNotifications?: ChannelNotificationSummary[];
 };
 
 export type ExternalAgentRuntime = "gemini" | "claude" | "codex" | "muse" | "custom";
@@ -652,12 +655,13 @@ export function createServer(deps: {
       : given;
     let [spaces, everyGroups, external] = await readSpaces();
     const externalAgents = external.agents;
+    const isAutomation = caller.via?.kind === "zo_automation";
     const person = caller.kind === "person" ? dir.people.find((p) => p.id === caller.id) : undefined;
     const agent =
       caller.kind === "agent"
         ? (dir.agents.find((a) => a.id === caller.id) ?? externalAgents.find((a) => a.id === caller.id))
         : undefined;
-    if (!person && !agent)
+    if (!person && !agent && !isAutomation)
       throw new ActionInputError({
         code: "not_found",
         message:
@@ -776,6 +780,21 @@ export function createServer(deps: {
     }
     for (const ext of [...externalAgents].sort((x, y) => x.id.localeCompare(y.id))) {
       add(externalAgentActor(ext, claim(slug(ext.display_name, ext.runtime))));
+    }
+    if (isAutomation && !actors.has(caller.id)) {
+      add({
+        id: caller.id,
+        kind: "agent",
+        name: caller.via?.label || "Workspace automation",
+        handle: claim("automation"),
+        bio: "",
+        visibility: "private",
+        spaceId: null,
+        ownerId: caller.id,
+        avatarUrl: null,
+        verified: true,
+        categories: [],
+      });
     }
     const me = actors.get(caller.id)!;
     const visible = [...roles.keys()];
@@ -1405,7 +1424,13 @@ export function createServer(deps: {
     const more = data.posts.length > input.limit;
     const rows = more ? data.posts.slice(0, input.limit) : data.posts;
     const last = rows.at(-1);
-    const channelSnapshot = ctx.isOwner && !scope ? await readChannelSnapshot(ctx).catch(() => null) : null;
+    const channelSnapshot = !scope ? await readChannelSnapshot(ctx).catch(() => null) : null;
+    const visibleSpaceIds = new Set(ctx.visible);
+    const visibleNotifications = channelSnapshot
+      ? ctx.isOwner
+        ? channelSnapshot.notifications
+        : channelSnapshot.notifications.filter((n) => !n.spaceId || visibleSpaceIds.has(n.spaceId))
+      : [];
     return {
       ...baseState(ctx),
       ...(await told),
@@ -1414,13 +1439,16 @@ export function createServer(deps: {
       deletedPostRoots: [],
       nextCursor: more && last ? encodeCursor([last.created_at, last.id]) : null,
       topics: data.topics.map((row) => toTopic(ctx.tags, row)),
-      ...(channelSnapshot
+      ...(channelSnapshot && ctx.isOwner
         ? {
             channels: channelSnapshot.channels,
             channelChats: channelSnapshot.chats,
             channelContacts: channelSnapshot.contacts,
+            channelNotifications: visibleNotifications,
           }
-        : {}),
+        : visibleNotifications.length > 0
+          ? { channelNotifications: visibleNotifications }
+          : {}),
       ...(scope?.kind === "space" ? { spaceApps: [] } : {}),
     };
   }
@@ -1495,6 +1523,147 @@ export function createServer(deps: {
   }
 
   /**
+   * Writes a finished file directly to `FileStore` and records it in `file`, optionally
+   * attaching it immediately to an existing Post (e.g. inbound channel messages).
+   */
+  async function storeDirectFile(
+    spaceId: string,
+    createdBy: string,
+    att: { name: string; mimeType?: string | undefined; bytes: Uint8Array },
+    attach?: { postId: string; position: number },
+  ): Promise<{ artifactId: string; name: string; mimeType: string; size: number } | null> {
+    if (!files || att.bytes.length === 0 || att.bytes.length > MAX_FILE_BYTES) return null;
+    const id = crypto.randomUUID();
+    const mimeType =
+      (att.mimeType ?? "application/octet-stream").split(";")[0]?.trim().toLowerCase() || "application/octet-stream";
+    const name =
+      (att.name || "File")
+        .replace(/[\u0000-\u001f\u007f/\\]/g, " ")
+        .trim()
+        .slice(0, 200) || "File";
+    const saved = await files.write({ id, size: att.bytes.length, mimeType }, att.bytes);
+    await db.run([
+      {
+        sql: `insert into file (
+                id, space_id, created_by, post_id, position, name, mime_type, size,
+                store_upload_id, store_file_id, store_folder_id, attached_at
+              ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, case when $4::text is not null then now() else null end)`,
+        params: [
+          id,
+          spaceId,
+          createdBy,
+          attach?.postId ?? null,
+          attach?.position ?? 0,
+          name,
+          mimeType,
+          att.bytes.length,
+          saved.fileId,
+          saved.fileId,
+          files.place,
+        ],
+      },
+    ]);
+    return { artifactId: id, name, mimeType, size: att.bytes.length };
+  }
+
+  /**
+   * Lets an agent (e.g. via MCP `pronto_post_create`) upload an inline base64 file into a
+   * writable Space so it can be attached to a new Post.
+   */
+  async function createDirectAttachment(
+    caller: Caller,
+    spaceId: string | null | undefined,
+    att: { name: string; mimeType?: string | undefined; dataBase64: string },
+    parentId?: string | null | undefined,
+  ): Promise<{ artifactId: string; name: string; mimeType: string; size: number }> {
+    if (!files) throw unavailable("Attaching files");
+    const ctx = await context(caller);
+    let targetSpace = spaceId || null;
+    if (!targetSpace && parentId) {
+      const [parentSpace] = (await db.run([
+        { sql: `select to_json(space_id)::text as data from post where id = $1`, params: [parentId] },
+      ])) as [string | null];
+      targetSpace = parentSpace;
+    }
+    targetSpace = targetSpace || ctx.defaultSpaceId;
+    if (!targetSpace || !ctx.writable.includes(targetSpace)) {
+      throw actionRefused("Choose a Space you can post to.");
+    }
+    const bytes = new Uint8Array(Buffer.from(att.dataBase64, "base64"));
+    if (bytes.length === 0) throw actionRefused("That file is empty.");
+    if (bytes.length > MAX_FILE_BYTES) throw actionRefused("Choose files smaller than 50 MB.");
+    const stored = await storeDirectFile(targetSpace, ctx.caller.id, {
+      name: att.name,
+      mimeType: att.mimeType,
+      bytes,
+    });
+    if (!stored) throw unavailable("Attaching files");
+    return stored;
+  }
+
+  /**
+   * For agent callers (including a person's default Zo agent), clones any `fileIds` that point
+   * to an already-posted file in a visible Space (such as an inbound iMessage/channel attachment)
+   * into a fresh upload owned by the caller so `createPost` can attach it cleanly to the
+   * destination Space without violating one-post-per-file.
+   */
+  async function resolveAgentFileIds(
+    ctx: Context,
+    targetSpaceId: string | null,
+    fileIds: string[],
+  ): Promise<string[]> {
+    const isAgentCaller = ctx.caller.kind === "agent" || ctx.caller.via?.kind === "zo";
+    if (!fileIds.length || !isAgentCaller || !files) return fileIds;
+    const [existing] = (await db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object(
+                'id', f.id,
+                'name', f.name,
+                'mime_type', f.mime_type,
+                'store_file_id', f.store_file_id,
+                'owned_unattached', (f.post_id is null and f.attached_at is null and f.created_by = $2),
+                'readable_attached', (f.post_id is not null and p.space_id = any($3::text[]))
+              )), '[]')::text as data
+              from file f
+              left join post p on p.id = f.post_id
+              where f.id = any($1::text[]) and f.store_file_id is not null`,
+        params: [fileIds, ctx.caller.id, ctx.visible],
+      },
+    ])) as [
+      Array<{
+        id: string;
+        name: string;
+        mime_type: string;
+        store_file_id: string;
+        owned_unattached: boolean;
+        readable_attached: boolean;
+      }>,
+    ];
+    const byId = new Map(existing.map((r) => [r.id, r]));
+    const resolved: string[] = [];
+    for (const id of fileIds) {
+      const row = byId.get(id);
+      if (row && !row.owned_unattached && row.readable_attached) {
+        const destSpace = targetSpaceId ?? ctx.defaultSpaceId;
+        if (!destSpace) {
+          resolved.push(id);
+          continue;
+        }
+        const bytes = await files.read(row.store_file_id);
+        const cloned = await storeDirectFile(destSpace, ctx.caller.id, {
+          name: row.name,
+          mimeType: row.mime_type,
+          bytes,
+        });
+        resolved.push(cloned ? cloned.artifactId : id);
+      } else {
+        resolved.push(id);
+      }
+    }
+    return resolved;
+  }
+
+  /**
    * Refuses unless each file is the caller's own finished upload that no Post
    * carries yet, or one `postId` already carries.
    */
@@ -1516,11 +1685,12 @@ export function createServer(deps: {
     // The apps send a clientId so a retry never posts twice; an agent calling directly need not.
     const input = cloudActionSchemas["cloud.post.create"].parse({ clientId: crypto.randomUUID(), ...raw });
     if (input.quotedPostId) throw unavailable("Reposting");
-    const { text, body, fileIds, made, kept } = content(input);
+    const { text, body, fileIds: rawFileIds, made, kept } = content(input);
     if (kept.length) throw actionRefused("A new Post makes its own widgets. Describe each one instead of naming one.");
     const destination = input.parentId ? null : (input.destinationId ?? ctx.defaultSpaceId);
     if (!input.parentId && !destination) throw actionRefused(NO_SPACE);
     if (destination && !ctx.writable.includes(destination)) throw actionRefused("Choose a Space you can post to.");
+    let fileIds = rawFileIds;
     if (fileIds.length) {
       // A retry of a Post that was made finds its files already on it, so it is answered before they are checked.
       const [made] = (await db.run([
@@ -1530,6 +1700,14 @@ export function createServer(deps: {
         },
       ])) as [{ id: string } | null];
       if (made) return { id: made.id };
+      let targetSpace = destination;
+      if (!targetSpace && input.parentId) {
+        const [parentSpace] = (await db.run([
+          { sql: `select to_json(space_id)::text as data from post where id = $1`, params: [input.parentId] },
+        ])) as [string | null];
+        targetSpace = parentSpace;
+      }
+      fileIds = await resolveAgentFileIds(ctx, targetSpace, fileIds);
       await requireFiles(ctx, fileIds, null);
     }
     const id = postId();
@@ -1821,7 +1999,7 @@ export function createServer(deps: {
           ]
         : [
             "- A Zo resource above is named by its Zo id. Open it with your own Zo tools. If Zo refuses, say what you could not open instead of guessing.",
-            `- The feed is the Zo Function "Zo Feed server" (${fn}contract version 1). Invoke it with {"action": "<name>", "input": {...}}. You are an Editor of this Space: you can read it and post in it.`,
+            `- The feed is the Zo Function "Pronto server" (${fn}contract version 1). Invoke it with {"action": "<name>", "input": {...}}. You are an Editor of this Space: you can read it and post in it.`,
             `    {"action": "cloud.state.read", "input": {"scopeId": "${space.id}", "limit": 30}} gives the Space's other Posts.`,
             `    {"action": "cloud.post.thread.read", "input": {"postId": "${rootId}"}} gives this whole thread.`,
             '    {"action": "cloud.artifact.read", "input": {"artifactId": "<artifact id>", "address": true}} gives a link to a file\'s bytes.',
@@ -2521,7 +2699,7 @@ export function createServer(deps: {
         "",
         `Space: ${space.name} (id ${space.id}). Your Post: ${row.post_id}.`,
         'Carry on with whatever this was waiting for, with the tools and access you have in Zo, and answer with what you did: your answer is posted in the thread for you. If nothing more is needed, answer with exactly "(no reply)".',
-        `The thread is the Zo Function "Zo Feed server"${fn}: {"action": "cloud.post.thread.read", "input": {"postId": "${row.root_id}"}}.`,
+        `The thread is the Zo Function "Pronto server"${fn}: {"action": "cloud.post.thread.read", "input": {"postId": "${row.root_id}"}}.`,
       ].join("\n"),
     );
   }
@@ -3768,6 +3946,14 @@ export function createServer(deps: {
         return linkChannelContact(ctx, raw);
       case "cloud.channel.notify":
         return notifyChannelChat(ctx, raw);
+      case "cloud.channel.notification.list":
+        return listChannelNotifications(ctx, raw);
+      case "cloud.channel.notification.upsert":
+        return upsertChannelNotification(ctx, raw);
+      case "cloud.channel.notification.toggle":
+        return toggleChannelNotification(ctx, raw);
+      case "cloud.channel.notification.delete":
+        return deleteChannelNotification(ctx, raw);
       case "cloud.space.site.publish":
         return publishSpaceSite(ctx, raw);
       default: {
@@ -4187,6 +4373,7 @@ export function createServer(deps: {
     channels: ChannelSummary[];
     chats: ChannelChatSummary[];
     contacts: ChannelContactSummary[];
+    notifications: ChannelNotificationSummary[];
   }> {
     const [raw] = (await deps.db.run([
       {
@@ -4211,10 +4398,23 @@ export function createServer(deps: {
                   'phone', phone, 'email', email, 'avatar_url', avatar_url,
                   'linked_person_id', linked_person_id, 'metadata', metadata,
                   'created_at', created_at, 'updated_at', updated_at
-                ) order by lower(display_name), id), '[]') from channel_contact where lower(handle) not in ('me', '__owner__'))
+                ) order by lower(display_name), id), '[]') from channel_contact where lower(handle) not in ('me', '__owner__')),
+                'notifications', (select coalesce(json_agg(json_build_object(
+                  'id', id, 'channel_id', channel_id, 'chat_id', chat_id, 'space_id', space_id,
+                  'tag', tag, 'title', title, 'schedule_label', schedule_label, 'description', description,
+                  'enabled', enabled, 'source_kind', source_kind, 'source_id', source_id,
+                  'last_sent_at', last_sent_at, 'created_at', created_at, 'updated_at', updated_at
+                ) order by created_at, id), '[]') from channel_notification)
               )::text as data`,
       },
-    ])) as [{ channels: ChannelRow[]; chats: ChannelChatRow[]; contacts: ChannelContactRow[] }];
+    ])) as [
+      {
+        channels: ChannelRow[];
+        chats: ChannelChatRow[];
+        contacts: ChannelContactRow[];
+        notifications: ChannelNotificationRow[];
+      },
+    ];
 
     const agentName = (id: string | null): string | null => {
       if (!id) return null;
@@ -4304,7 +4504,37 @@ export function createServer(deps: {
       };
     });
 
-    return { channels, chats, contacts };
+    const channelById = new Map(channels.map((c) => [c.id, c]));
+    const chatById = new Map(chats.map((c) => [c.id, c]));
+    const notifications: ChannelNotificationSummary[] = (raw.notifications ?? []).map((n) => {
+      const ch = channelById.get(n.channel_id);
+      const chat = n.chat_id ? chatById.get(n.chat_id) : undefined;
+      const spaceId = n.space_id ?? chat?.spaceId ?? null;
+      const space = spaceId ? ctx.spaces.find((sp) => sp.id === spaceId) : undefined;
+      const fallbackTag = ch?.triggerTag ?? "@pronto";
+      return {
+        id: n.id,
+        channelId: n.channel_id,
+        channelKind: ch?.kind ?? "imessage",
+        channelName: ch?.name ?? "Channel",
+        triggerTag: fallbackTag,
+        chatId: n.chat_id,
+        chatTitle: chat?.title ?? null,
+        spaceId,
+        spaceName: space?.name ?? chat?.spaceName ?? null,
+        spaceHandle: space?.handle ?? chat?.spaceHandle ?? null,
+        tag: n.tag || fallbackTag,
+        title: n.title,
+        scheduleLabel: n.schedule_label,
+        description: n.description,
+        enabled: n.enabled,
+        sourceKind: n.source_kind,
+        sourceId: n.source_id,
+        lastSentAt: n.last_sent_at,
+      };
+    });
+
+    return { channels, chats, contacts, notifications };
   }
 
   async function listChannels(ctx: Context) {
@@ -4415,6 +4645,16 @@ export function createServer(deps: {
               where id = $1`,
         params: [channelId, name, triggerTag, agentId, fallbackAgentId, dmWithoutTag, paused, JSON.stringify(cfg)],
       },
+      ...(triggerTag !== existing.trigger_tag
+        ? [
+            {
+              sql: `update channel_notification
+                    set tag = $2, updated_at = now()
+                    where channel_id = $1 and (tag = '' or lower(tag) = lower($3))`,
+              params: [channelId, triggerTag, existing.trigger_tag],
+            },
+          ]
+        : []),
     ]);
     const snap = await readChannelSnapshot(ctx);
     return { channel: snap.channels.find((c) => c.id === channelId) };
@@ -4540,7 +4780,7 @@ export function createServer(deps: {
     if (!channelId || !externalChatId || !spaceId) {
       throw actionRefused("Provide channelId, externalChatId, and spaceId.");
     }
-    const [ch] = (await db.run([{ sql: `select kind::text as data from channel where id = $1`, params: [channelId] }])) as [
+    const [ch] = (await db.run([{ sql: `select to_json(kind)::text as data from channel where id = $1`, params: [channelId] }])) as [
       ChannelKind | null,
     ];
     if (!ch) throw actionNotFound("Channel not found.");
@@ -5115,7 +5355,38 @@ export function createServer(deps: {
       },
     ]);
 
-    const inboundAttachments = Array.isArray(payload.attachments) ? payload.attachments.slice(0, 6) : [];
+    const rawInbound = Array.isArray(payload.attachments) ? payload.attachments.slice(0, 6) : [];
+    const inboundAttachments: ChannelAttachment[] = [];
+    for (let i = 0; i < rawInbound.length; i++) {
+      const att = rawInbound[i]!;
+      let artifactId = att.artifactId;
+      if (!artifactId && att.dataBase64 && files) {
+        try {
+          const bytes = new Uint8Array(Buffer.from(att.dataBase64, "base64"));
+          const stored = await storeDirectFile(
+            chat.space_id,
+            authorId,
+            { name: att.name, mimeType: att.mimeType, bytes },
+            { postId: mirroredPostId, position: i + 1 },
+          );
+          if (stored) artifactId = stored.artifactId;
+        } catch {
+          // Keep raw inbound attachment for local agent fallback even if FileStore write fails.
+        }
+      }
+      inboundAttachments.push({
+        ...att,
+        ...(artifactId ? { artifactId } : {}),
+      });
+    }
+
+    const delivery = isExternalAgentId(chosenAgentId) ? "pull" : "zo";
+    const availableSpaces = !chat.has_guests
+      ? freshCtx.spaces
+          .filter((sp) => !sp.archived)
+          .map((sp) => ({ id: sp.id, name: sp.name, handle: sp.handle }))
+      : undefined;
+
     const prompt = buildChannelPrompt({
       channelKind: channel.kind,
       channelName: channel.name,
@@ -5141,9 +5412,16 @@ export function createServer(deps: {
         description: r.description ?? null,
       })),
       attachmentNames: inboundAttachments.map((a) => a.name),
+      attachments: inboundAttachments.map((a) => ({
+        artifactId: a.artifactId,
+        name: a.name,
+        mimeType: a.mimeType,
+      })),
+      delivery,
+      selfFunctionId: config.functionId ?? null,
+      availableSpaces,
     });
 
-    const delivery = isExternalAgentId(chosenAgentId) ? "pull" : "zo";
     let sessionId = `pull:${mirroredPostId}:${chosenAgentId}`;
     if (delivery === "zo") {
       if (!agents) throw actionRefused("Cloud Zo agent runner is not available on this server.");
@@ -5209,7 +5487,7 @@ export function createServer(deps: {
     };
   }
 
-  /** Handles incoming Slack Events API webhooks directly on Zo Feed server (zero Mac daemon needed). */
+  /** Handles incoming Slack Events API webhooks directly on Pronto server (zero Mac daemon needed). */
   async function handleSlackEvent(
     channelId: string,
     rawBody: string,
@@ -5283,16 +5561,180 @@ export function createServer(deps: {
     return { status: 200, body: { ok: true } };
   }
 
+  /** Lists configured custom notifications, optionally filtered by channel, space, or tag. */
+  async function listChannelNotifications(ctx: Context, raw: Record<string, unknown>) {
+    const isAutomation = ctx.caller.via?.kind === "zo_automation";
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const channelId = typeof payload.channelId === "string" && payload.channelId.trim() ? payload.channelId.trim() : null;
+    const spaceId = typeof payload.spaceId === "string" && payload.spaceId.trim() ? payload.spaceId.trim() : null;
+    const tagFilter =
+      typeof payload.tag === "string" && payload.tag.trim()
+        ? payload.tag.trim().replace(/^[#@]+/u, "").toLowerCase()
+        : null;
+    const snap = await readChannelSnapshot(ctx);
+    const visible = new Set(ctx.visible);
+    const items = snap.notifications.filter((n) => {
+      if (!ctx.isOwner && !isAutomation && n.spaceId && !visible.has(n.spaceId)) return false;
+      if (channelId && n.channelId !== channelId) return false;
+      if (spaceId && n.spaceId !== spaceId) return false;
+      if (tagFilter) {
+        const cleanTag = n.tag.replace(/^[#@]+/u, "").toLowerCase();
+        const cleanTrigger = n.triggerTag.replace(/^[#@]+/u, "").toLowerCase();
+        const cleanSpace = (n.spaceHandle ?? "").toLowerCase();
+        if (cleanTag !== tagFilter && cleanTrigger !== tagFilter && cleanSpace !== tagFilter) return false;
+      }
+      return true;
+    });
+    return { notifications: items };
+  }
+
+  /** Creates or updates a custom notification definition routed through a channel and tag/Space. */
+  async function upsertChannelNotification(ctx: Context, raw: Record<string, unknown>) {
+    const isAutomation = ctx.caller.via?.kind === "zo_automation";
+    if (!ctx.isOwner && !isAutomation) {
+      throw actionRefused("Only a workspace owner or automation can manage custom channel notifications.");
+    }
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const givenId = typeof payload.id === "string" && payload.id.trim() ? payload.id.trim() : null;
+    const title = typeof payload.title === "string" ? payload.title.trim().slice(0, 120) : "";
+    const scheduleLabel =
+      typeof payload.scheduleLabel === "string" ? payload.scheduleLabel.trim().slice(0, 120) : "";
+    const description =
+      typeof payload.description === "string" ? payload.description.trim().slice(0, 500) : "";
+    if (!title) throw actionRefused("Provide a short title for this notification.");
+    if (!scheduleLabel) throw actionRefused("Provide when this notification goes out (scheduleLabel).");
+
+    let channelId = typeof payload.channelId === "string" && payload.channelId.trim() ? payload.channelId.trim() : null;
+    let chatId = typeof payload.chatId === "string" && payload.chatId.trim() ? payload.chatId.trim() : null;
+    let spaceId = typeof payload.spaceId === "string" && payload.spaceId.trim() ? payload.spaceId.trim() : null;
+    const spaceHandle =
+      typeof payload.spaceHandle === "string" && payload.spaceHandle.trim()
+        ? payload.spaceHandle.trim().replace(/^[@#]/u, "").toLowerCase()
+        : null;
+
+    if ((!channelId || !chatId || !spaceId) && (chatId || spaceId || spaceHandle)) {
+      const [bound] = (await db.run([
+        {
+          sql: `select json_build_object(
+                  'chat_id', cc.id, 'channel_id', cc.channel_id, 'space_id', cc.space_id, 'trigger_tag', ch.trigger_tag
+                )::text as data
+                from channel_chat cc
+                join channel ch on ch.id = cc.channel_id
+                join space sp on sp.id = cc.space_id
+                where ($1::text is not null and cc.id = $1)
+                   or ($2::text is not null and cc.space_id = $2)
+                   or ($3::text is not null and lower(sp.handle) = $3)
+                limit 1`,
+          params: [chatId, spaceId, spaceHandle],
+        },
+      ])) as [{ chat_id: string; channel_id: string; space_id: string; trigger_tag: string } | null];
+      if (bound) {
+        channelId = channelId ?? bound.channel_id;
+        chatId = chatId ?? bound.chat_id;
+        spaceId = spaceId ?? bound.space_id;
+      }
+    }
+    if (!channelId) throw actionRefused("Choose a channel or bound chat/Space for this notification.");
+
+    const [ch] = (await db.run([
+      {
+        sql: `select json_build_object('id', id, 'trigger_tag', trigger_tag)::text as data from channel where id = $1`,
+        params: [channelId],
+      },
+    ])) as [{ id: string; trigger_tag: string } | null];
+    if (!ch) throw actionNotFound("That channel was not found.");
+
+    const tag =
+      typeof payload.tag === "string" && payload.tag.trim()
+        ? payload.tag.trim().slice(0, 80)
+        : ch.trigger_tag;
+    const enabled = payload.enabled !== false;
+    const sourceKind =
+      typeof payload.sourceKind === "string" && payload.sourceKind.trim() ? payload.sourceKind.trim().slice(0, 40) : null;
+    const sourceId =
+      typeof payload.sourceId === "string" && payload.sourceId.trim() ? payload.sourceId.trim().slice(0, 120) : null;
+
+    const id = givenId || `cnt_${crypto.randomUUID()}`;
+    await db.run([
+      {
+        sql: `insert into channel_notification (
+                id, channel_id, chat_id, space_id, tag, title, schedule_label, description, enabled, source_kind, source_id
+              ) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+              on conflict (id) do update set
+                channel_id = excluded.channel_id,
+                chat_id = excluded.chat_id,
+                space_id = excluded.space_id,
+                tag = excluded.tag,
+                title = excluded.title,
+                schedule_label = excluded.schedule_label,
+                description = excluded.description,
+                enabled = excluded.enabled,
+                source_kind = coalesce(excluded.source_kind, channel_notification.source_kind),
+                source_id = coalesce(excluded.source_id, channel_notification.source_id),
+                updated_at = now()`,
+        params: [id, channelId, chatId, spaceId, tag, title, scheduleLabel, description, enabled, sourceKind, sourceId],
+      },
+    ]);
+    const snap = await readChannelSnapshot(ctx);
+    const saved = snap.notifications.find((n) => n.id === id) ?? null;
+    return { ok: true, id, notification: saved };
+  }
+
+  async function toggleChannelNotification(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can pause or resume custom notifications.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const id = typeof payload.id === "string" ? payload.id.trim() : "";
+    if (!id) throw actionRefused("Provide notification id.");
+    const hasExplicit = typeof payload.enabled === "boolean";
+    const [updated] = (await db.run([
+      {
+        sql: `update channel_notification
+              set enabled = case when $2::boolean then $3::boolean else not enabled end,
+                  updated_at = now()
+              where id = $1
+              returning json_build_object('id', id, 'enabled', enabled)::text as data`,
+        params: [id, hasExplicit, hasExplicit ? payload.enabled : true],
+      },
+    ])) as [{ id: string; enabled: boolean } | null];
+    if (!updated) throw actionNotFound("Notification not found.");
+    return { ok: true, ...updated };
+  }
+
+  async function deleteChannelNotification(ctx: Context, raw: Record<string, unknown>) {
+    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can remove custom notifications.");
+    const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
+    const id = typeof payload.id === "string" ? payload.id.trim() : "";
+    if (!id) throw actionRefused("Provide notification id.");
+    await db.run([{ sql: `delete from channel_notification where id = $1`, params: [id] }]);
+    return { ok: true, id };
+  }
+
   /** Proactive notification delivery (e.g. NFL Pick'em alerts -> bound iMessage/WhatsApp/Slack chat). */
   async function notifyChannelChat(ctx: Context, raw: Record<string, unknown>) {
+    const isAutomation = ctx.caller.via?.kind === "zo_automation";
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const text = typeof payload.text === "string" ? payload.text.trim().slice(0, 8000) : "";
     if (!text) throw actionRefused("Provide notification text.");
+    const notificationId =
+      typeof payload.notificationId === "string" && payload.notificationId.trim()
+        ? payload.notificationId.trim()
+        : null;
+    if (notificationId) {
+      const [notif] = (await db.run([
+        {
+          sql: `select json_build_object('id', id, 'enabled', enabled)::text as data from channel_notification where id = $1`,
+          params: [notificationId],
+        },
+      ])) as [{ id: string; enabled: boolean } | null];
+      if (notif && !notif.enabled) {
+        return { ok: false, skipped: true, reason: "paused", notificationId };
+      }
+    }
     const chatId = typeof payload.chatId === "string" && payload.chatId.trim() ? payload.chatId.trim() : null;
     const spaceId = typeof payload.spaceId === "string" && payload.spaceId.trim() ? payload.spaceId.trim() : null;
     const spaceHandle =
       typeof payload.spaceHandle === "string" && payload.spaceHandle.trim()
-        ? payload.spaceHandle.trim().replace(/^@/u, "").toLowerCase()
+        ? payload.spaceHandle.trim().replace(/^[@#]/u, "").toLowerCase()
         : null;
     const postToSpace = payload.postToSpace !== false;
     const attachments = Array.isArray(payload.attachments) ? (payload.attachments as ChannelAttachment[]).slice(0, 6) : [];
@@ -5302,6 +5744,7 @@ export function createServer(deps: {
         sql: `select json_build_object(
                 'chat_id', cc.id,
                 'channel_id', cc.channel_id,
+                'agent_id', ch.agent_id,
                 'space_id', cc.space_id,
                 'notify_enabled', cc.notify_enabled,
                 'external_chat_id', cc.external_chat_id,
@@ -5321,6 +5764,7 @@ export function createServer(deps: {
       {
         chat_id: string;
         channel_id: string;
+        agent_id: string;
         space_id: string;
         notify_enabled: boolean;
         external_chat_id: string;
@@ -5330,10 +5774,14 @@ export function createServer(deps: {
     ];
     if (!target) throw actionNotFound("No channel chat is bound to that Space.");
     if (!target.notify_enabled) throw actionRefused("Notifications are turned off for this channel chat.");
-    if (!ctx.roles.has(target.space_id) && !ctx.isOwner) throw actionRefused("You cannot notify this Space.");
+    if (!ctx.roles.has(target.space_id) && !ctx.isOwner && !isAutomation) {
+      throw actionRefused("You cannot notify this Space.");
+    }
 
     if (postToSpace) {
       const pid = postId();
+      const authorId = isAutomation ? target.agent_id : ctx.caller.id;
+      const authorKind = isAutomation ? "agent" : ctx.caller.kind;
       await db.run([
         {
           sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
@@ -5341,8 +5789,8 @@ export function createServer(deps: {
           params: [
             pid,
             target.space_id,
-            ctx.caller.id,
-            ctx.caller.kind,
+            authorId,
+            authorKind,
             text,
             JSON.stringify({ kind: "notification", label: "Notification" }),
           ],
@@ -5351,6 +5799,9 @@ export function createServer(deps: {
     }
 
     const outboxId = `cob_${crypto.randomUUID()}`;
+    const touchNotification: Statement[] = notificationId
+      ? [{ sql: `update channel_notification set last_sent_at = now(), updated_at = now() where id = $1`, params: [notificationId] }]
+      : [];
     if (target.channel_kind === "slack" && typeof target.config?.botToken === "string" && target.config.botToken.trim()) {
       const sent = await sendSlackReply(target.config.botToken.trim(), target.external_chat_id, text, null, attachments);
       await db.run([
@@ -5359,6 +5810,7 @@ export function createServer(deps: {
                 values ($1, $2, $3, null, $4, $5::jsonb, $6, $7, case when $6 = 'sent' then now() else null end)`,
           params: [outboxId, target.channel_id, target.chat_id, text, JSON.stringify(attachments), sent.ok ? "sent" : "failed", sent.error ?? null],
         },
+        ...(sent.ok ? touchNotification : []),
       ]);
       return { ok: sent.ok, outboxId, status: sent.ok ? "sent" : "failed", error: sent.error };
     }
@@ -5369,6 +5821,7 @@ export function createServer(deps: {
               values ($1, $2, $3, null, $4, $5::jsonb, 'pending')`,
         params: [outboxId, target.channel_id, target.chat_id, text, JSON.stringify(attachments)],
       },
+      ...touchNotification,
     ]);
     return { ok: true, outboxId, status: "pending" };
   }
@@ -5722,6 +6175,7 @@ export function createServer(deps: {
   return {
     handle,
     changeMark,
+    createDirectAttachment,
     authenticateExternalAgent,
     pollExternalAgent,
     completeExternalAgentTurn,

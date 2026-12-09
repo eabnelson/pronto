@@ -109,30 +109,42 @@ async function readPublic(url: string, kind: "html" | "image" | "json", signal: 
     }
     throw new Error("redirect_limit");
   } finally {
-    await dispatcher.destroy();
+    if (typeof dispatcher.destroy === "function") await dispatcher.destroy();
+    else if (typeof dispatcher.close === "function") await dispatcher.close();
   }
 }
+function decodeEntities(value: string) {
+  return value.replace(/&(#x[\da-f]+|#\d+|amp|quot|apos|lt|gt|nbsp);/gi, (_, entity: string) => {
+    if (entity.startsWith("#")) {
+      const n = entity[1]?.toLowerCase() === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+      return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
+    }
+    return (
+      (
+        {
+          amp: "&",
+          quot: '"',
+          apos: "'",
+          lt: "<",
+          gt: ">",
+          nbsp: " ",
+        } as Record<string, string>
+      )[entity.toLowerCase()] ?? ""
+    );
+  });
+}
+
 function decode(value: string) {
-  return value
-    .replace(/&(#x[\da-f]+|#\d+|amp|quot|apos|lt|gt|nbsp);/gi, (_, entity: string) => {
-      if (entity.startsWith("#")) {
-        const n = entity[1]?.toLowerCase() === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
-        return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "";
-      }
-      return (
-        (
-          {
-            amp: "&",
-            quot: '"',
-            apos: "'",
-            lt: "<",
-            gt: ">",
-            nbsp: " ",
-          } as Record<string, string>
-        )[entity.toLowerCase()] ?? ""
-      );
-    })
-    .replace(/\s+/g, " ")
+  return decodeEntities(value).replace(/\s+/g, " ").trim();
+}
+
+function decodeMultiline(value: string) {
+  return decodeEntities(value)
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 export function parseOpenGraph(
@@ -179,27 +191,404 @@ function isTikTok(url: URL): boolean {
   return host === "tiktok.com";
 }
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function cleanPublicUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    return publicPreviewUrl(value).href;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Prefer Retina-sized `pbs.twimg.com` variants (`large` -> `medium`) so photos stay crisp and under 2 MB. */
+function twimgMediaCandidates(rawUrl: string): string[] {
+  const out: string[] = [];
+  try {
+    const parsed = publicPreviewUrl(rawUrl);
+    if (parsed.hostname.toLowerCase() === "pbs.twimg.com" && parsed.pathname.startsWith("/media/")) {
+      for (const size of ["large", "medium"]) {
+        const variant = new URL(parsed.href);
+        variant.searchParams.set("name", size);
+        out.push(variant.href);
+      }
+    }
+    out.push(parsed.href);
+  } catch {}
+  return [...new Set(out)];
+}
+
+/** Upgrade tiny 48px `_normal` X profile avatars to crisp 200px / 73px variants. */
+function twimgAvatarCandidates(rawUrl: string): string[] {
+  const out: string[] = [];
+  try {
+    const parsed = publicPreviewUrl(rawUrl);
+    if (parsed.hostname.toLowerCase() === "pbs.twimg.com" && parsed.pathname.includes("/profile_images/")) {
+      const upgraded200 = parsed.href.replace(/_normal(\.[a-z0-9]+)$/i, "_200x200$1");
+      const upgradedBigger = parsed.href.replace(/_normal(\.[a-z0-9]+)$/i, "_bigger$1");
+      if (upgraded200 !== parsed.href) out.push(upgraded200);
+      if (upgradedBigger !== parsed.href) out.push(upgradedBigger);
+    }
+    out.push(parsed.href);
+  } catch {}
+  return [...new Set(out)];
+}
+
+function formatPublishedDate(raw: unknown): string | undefined {
+  let date: Date | undefined;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    date = new Date(raw > 1e12 ? raw : raw * 1000);
+  } else if (typeof raw === "string" && raw.trim()) {
+    date = new Date(raw);
+  }
+  if (!date || Number.isNaN(date.getTime())) return undefined;
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(date);
+  } catch {
+    return undefined;
+  }
+}
+
+function stripTrailingMediaLinks(text: string): string {
+  return text
+    .replace(/(?:^|\s)(?:https?:\/\/)?(?:pic\.(?:twitter|x)\.com)\/[^\s]+/gi, "")
+    .replace(/\s+https?:\/\/t\.co\/[A-Za-z0-9]+$/gi, "")
+    .trim();
+}
+
+function formatHandle(handle: unknown): string | undefined {
+  if (typeof handle !== "string") return undefined;
+  const clean = handle.trim().replace(/^@+/, "");
+  return clean && /^[\w]{1,20}$/.test(clean) ? `@${clean}` : undefined;
+}
+
+type ProviderResult = Partial<LinkPreview> & {
+  imageUrls?: string[];
+  avatarUrls?: string[];
+};
+
+function cleanFxTweetText(tweet: Record<string, unknown>): string {
+  let text = typeof tweet.text === "string" ? tweet.text : "";
+  const rawText = asRecord(tweet.raw_text);
+  const facets = asArray(rawText?.facets);
+  for (const item of facets) {
+    const facet = asRecord(item);
+    if (!facet) continue;
+    const type = typeof facet.type === "string" ? facet.type : "";
+    const original = typeof facet.original === "string" ? facet.original : "";
+    const display = typeof facet.display === "string" ? facet.display : "";
+    if (!original) continue;
+    if (type === "media") {
+      text = text.split(original).join("");
+    } else if (type === "url" && display) {
+      text = text.split(original).join(display);
+    }
+  }
+  return decodeMultiline(stripTrailingMediaLinks(text)).slice(0, 900);
+}
+
+function fxTweetMedia(tweet: Record<string, unknown>): { urls: string[]; mediaKind?: "photo" | "video" | undefined } {
+  const media = asRecord(tweet.media);
+  const urls: string[] = [];
+  let mediaKind: "photo" | "video" | undefined;
+  if (media) {
+    const photos = asArray(media.photos);
+    for (const p of photos) {
+      const url = cleanPublicUrl(asRecord(p)?.url);
+      if (url) {
+        urls.push(...twimgMediaCandidates(url));
+        mediaKind ??= "photo";
+        break;
+      }
+    }
+    const videos = asArray(media.videos);
+    if (!urls.length) {
+      for (const v of videos) {
+        const rec = asRecord(v);
+        const thumb = cleanPublicUrl(rec?.thumbnail_url);
+        if (thumb) {
+          urls.push(...twimgMediaCandidates(thumb));
+          mediaKind = "video";
+          break;
+        }
+      }
+    }
+    if (!urls.length) {
+      for (const item of asArray(media.all)) {
+        const rec = asRecord(item);
+        const type = typeof rec?.type === "string" ? rec.type : "";
+        const candidate = cleanPublicUrl(rec?.thumbnail_url ?? rec?.url);
+        if (candidate) {
+          urls.push(...twimgMediaCandidates(candidate));
+          mediaKind = type === "video" || type === "gif" ? "video" : "photo";
+          break;
+        }
+      }
+    }
+    if (!urls.length) {
+      const extThumb = cleanPublicUrl(asRecord(media.external)?.thumbnail_url);
+      if (extThumb) urls.push(extThumb);
+    }
+  }
+  const articleCover = cleanPublicUrl(asRecord(asRecord(asRecord(tweet.article)?.cover_media)?.media_info)?.original_img_url);
+  if (!urls.length && articleCover) {
+    urls.push(...twimgMediaCandidates(articleCover));
+    mediaKind ??= "photo";
+  }
+  return { urls: [...new Set(urls)], mediaKind };
+}
+
+export function parseFxTwitterPost(data: unknown, fallbackHandle?: string): ProviderResult | undefined {
+  const root = asRecord(data);
+  const tweet = asRecord(root?.tweet);
+  if (!tweet) return undefined;
+
+  const authorObj = asRecord(tweet.author);
+  const authorName = typeof authorObj?.name === "string" ? decode(authorObj.name).slice(0, 100) : undefined;
+  const authorHandle = formatHandle(authorObj?.screen_name) ?? formatHandle(fallbackHandle);
+  const avatarUrl = cleanPublicUrl(authorObj?.avatar_url);
+
+  const article = asRecord(tweet.article);
+  const articleTitle = typeof article?.title === "string" ? decode(article.title).slice(0, 300) : undefined;
+  const articlePreview = typeof article?.preview_text === "string" ? decodeMultiline(article.preview_text).slice(0, 900) : undefined;
+
+  const text = cleanFxTweetText(tweet);
+  const description = text || articlePreview || undefined;
+
+  let media = fxTweetMedia(tweet);
+  const quote = asRecord(tweet.quote);
+  let quoteAuthor: string | undefined;
+  let quoteText: string | undefined;
+  if (quote) {
+    const qa = asRecord(quote.author);
+    const qName = typeof qa?.name === "string" ? decode(qa.name).slice(0, 80) : undefined;
+    const qHandle = formatHandle(qa?.screen_name);
+    quoteAuthor = qName && qHandle ? `${qName} ${qHandle}` : qName ?? qHandle;
+    quoteText = cleanFxTweetText(quote).slice(0, 400) || undefined;
+    if (!media.urls.length) {
+      media = fxTweetMedia(quote);
+    }
+  }
+
+  if (!description && !media.urls.length && !articleTitle && !quoteText) return undefined;
+
+  const author = authorName || authorHandle;
+  const title = articleTitle || (author ? `Post by ${author}` : "Post on X");
+  return {
+    title,
+    description,
+    siteName: "X",
+    kind: "post",
+    author,
+    authorHandle,
+    mediaKind: media.mediaKind,
+    publishedAt: formatPublishedDate(tweet.created_timestamp ?? tweet.created_at),
+    quoteAuthor,
+    quoteText,
+    actionLabel: "View post",
+    imageUrls: media.urls,
+    avatarUrls: avatarUrl ? twimgAvatarCandidates(avatarUrl) : [],
+  };
+}
+
+function cleanSyndicationText(tweet: Record<string, unknown>): string {
+  let text = typeof tweet.text === "string" ? tweet.text : "";
+  const entities = asRecord(tweet.entities);
+  for (const item of asArray(entities?.media)) {
+    const shortUrl = asRecord(item)?.url;
+    if (typeof shortUrl === "string" && shortUrl) text = text.split(shortUrl).join("");
+  }
+  for (const item of asArray(entities?.urls)) {
+    const rec = asRecord(item);
+    const shortUrl = typeof rec?.url === "string" ? rec.url : "";
+    const display = typeof rec?.display_url === "string" ? rec.display_url : "";
+    if (shortUrl && display) text = text.split(shortUrl).join(display);
+  }
+  return decodeMultiline(stripTrailingMediaLinks(text)).slice(0, 900);
+}
+
+function syndicationMedia(tweet: Record<string, unknown>): {
+  urls: string[];
+  mediaKind?: "photo" | "video" | undefined;
+} {
+  const urls: string[] = [];
+  let mediaKind: "photo" | "video" | undefined;
+  for (const detail of asArray(tweet.mediaDetails)) {
+    const rec = asRecord(detail);
+    const type = typeof rec?.type === "string" ? rec.type : "";
+    const mediaUrl = cleanPublicUrl(rec?.media_url_https);
+    if (mediaUrl) {
+      urls.push(...twimgMediaCandidates(mediaUrl));
+      mediaKind = type === "video" || type === "animated_gif" ? "video" : "photo";
+      break;
+    }
+  }
+  if (!urls.length) {
+    for (const p of asArray(tweet.photos)) {
+      const url = cleanPublicUrl(asRecord(p)?.url);
+      if (url) {
+        urls.push(...twimgMediaCandidates(url));
+        mediaKind = "photo";
+        break;
+      }
+    }
+  }
+  if (!urls.length) {
+    const poster = cleanPublicUrl(asRecord(tweet.video)?.poster);
+    if (poster) {
+      urls.push(...twimgMediaCandidates(poster));
+      mediaKind = "video";
+    }
+  }
+  if (!urls.length) {
+    const bindings = asRecord(asRecord(tweet.card)?.binding_values);
+    for (const key of ["photo_image_full_size_large", "summary_photo_image_large", "thumbnail_image_large"]) {
+      const imgUrl = cleanPublicUrl(asRecord(asRecord(bindings?.[key])?.image_value)?.url);
+      if (imgUrl) {
+        urls.push(...twimgMediaCandidates(imgUrl));
+        mediaKind = "photo";
+        break;
+      }
+    }
+  }
+  return { urls: [...new Set(urls)], mediaKind };
+}
+
+export function parseSyndicationTweet(data: unknown, fallbackHandle?: string): ProviderResult | undefined {
+  const tweet = asRecord(data);
+  if (!tweet) return undefined;
+  const user = asRecord(tweet.user);
+  const authorName = typeof user?.name === "string" ? decode(user.name).slice(0, 100) : undefined;
+  const authorHandle = formatHandle(user?.screen_name) ?? formatHandle(fallbackHandle);
+  const avatarUrl = cleanPublicUrl(user?.profile_image_url_https);
+  const description = cleanSyndicationText(tweet) || undefined;
+  let media = syndicationMedia(tweet);
+
+  const quoted = asRecord(tweet.quoted_tweet);
+  let quoteAuthor: string | undefined;
+  let quoteText: string | undefined;
+  if (quoted) {
+    const qu = asRecord(quoted.user);
+    const qName = typeof qu?.name === "string" ? decode(qu.name).slice(0, 80) : undefined;
+    const qHandle = formatHandle(qu?.screen_name);
+    quoteAuthor = qName && qHandle ? `${qName} ${qHandle}` : qName ?? qHandle;
+    quoteText = cleanSyndicationText(quoted).slice(0, 400) || undefined;
+    if (!media.urls.length) {
+      media = syndicationMedia(quoted);
+    }
+  }
+
+  if (!description && !media.urls.length && !quoteText) return undefined;
+
+  const author = authorName || authorHandle;
+  return {
+    title: author ? `Post by ${author}` : "Post on X",
+    description,
+    siteName: "X",
+    kind: "post",
+    author,
+    authorHandle,
+    mediaKind: media.mediaKind,
+    publishedAt: formatPublishedDate(tweet.created_at),
+    quoteAuthor,
+    quoteText,
+    actionLabel: "View post",
+    imageUrls: media.urls,
+    avatarUrls: avatarUrl ? twimgAvatarCandidates(avatarUrl) : [],
+  };
+}
+
+export function parseXOembed(data: unknown, fallbackHandle?: string): ProviderResult | undefined {
+  const rec = asRecord(data);
+  if (!rec || typeof rec.html !== "string") return undefined;
+  const authorName = typeof rec.author_name === "string" ? decode(rec.author_name).slice(0, 100) : undefined;
+  const handleFromUrl =
+    typeof rec.author_url === "string"
+      ? formatHandle(rec.author_url.replace(/\/+$/, "").split("/").pop())
+      : undefined;
+  const authorHandle = handleFromUrl ?? formatHandle(fallbackHandle);
+  const paragraph = rec.html.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1];
+  const raw =
+    paragraph &&
+    paragraph
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<[^>]*>/g, "");
+  const description = raw ? decodeMultiline(stripTrailingMediaLinks(raw)).slice(0, 900) : undefined;
+  if (!description) return undefined;
+  const author = authorName || authorHandle;
+  return {
+    title: author ? `Post by ${author}` : "Post on X",
+    description,
+    siteName: "X",
+    kind: "post",
+    author,
+    authorHandle,
+    actionLabel: "View post",
+  };
+}
+
+function syndicationToken(id: string): string {
+  return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, "") || "a";
+}
+
+async function fetchXPostPreview(
+  post: { handle: string | undefined; id: string },
+  signal: AbortSignal,
+): Promise<ProviderResult | undefined> {
+  // 1. FxTwitter API: full Note Tweet text, X Articles, photos, video thumbnails, avatars & quotes.
+  try {
+    const fxUrl = `https://api.fxtwitter.com/${post.handle ?? "i"}/status/${post.id}`;
+    const res = await readPublic(fxUrl, "json", AbortSignal.any([signal, AbortSignal.timeout(3500)]));
+    const parsed = parseFxTwitterPost(JSON.parse(res.bytes.toString("utf8")), post.handle);
+    if (parsed) return parsed;
+  } catch {}
+
+  // 2. X's official embed syndication CDN endpoint.
+  try {
+    const synUrl = new URL("https://cdn.syndication.twimg.com/tweet-result");
+    synUrl.searchParams.set("id", post.id);
+    synUrl.searchParams.set("token", syndicationToken(post.id));
+    const res = await readPublic(synUrl.href, "json", AbortSignal.any([signal, AbortSignal.timeout(3000)]));
+    const parsed = parseSyndicationTweet(JSON.parse(res.bytes.toString("utf8")), post.handle);
+    if (parsed) return parsed;
+  } catch {}
+
+  // 3. Publish oEmbed fallback (text-only when rich endpoints fail).
+  try {
+    const endpoint = new URL("https://publish.x.com/oembed");
+    endpoint.searchParams.set("url", `https://x.com/${post.handle ?? "i/web"}/status/${post.id}`);
+    endpoint.searchParams.set("format", "json");
+    endpoint.searchParams.set("omit_script", "true");
+    const res = await readPublic(endpoint.href, "json", AbortSignal.any([signal, AbortSignal.timeout(3000)]));
+    const parsed = parseXOembed(JSON.parse(res.bytes.toString("utf8")), post.handle);
+    if (parsed) return parsed;
+  } catch {}
+
+  return undefined;
+}
+
 /** Only fixed provider endpoints; embed HTML is converted to text, never executed. */
-async function providerPreview(url: URL, signal: AbortSignal) {
+async function providerPreview(url: URL, signal: AbortSignal): Promise<ProviderResult | undefined> {
   const video = youtubeVideoId(url),
     post = xPost(url),
     tiktok = isTikTok(url);
-  if (!video && !post && !tiktok) return undefined;
-  const endpoint = new URL(
-    video
-      ? "https://www.youtube.com/oembed"
-      : tiktok
-        ? "https://www.tiktok.com/oembed"
-        : "https://publish.twitter.com/oembed",
-  );
-  endpoint.searchParams.set(
-    "url",
-    video
-      ? `https://www.youtube.com/watch?v=${video}`
-      : tiktok
-        ? url.href
-        : `https://twitter.com/${post!.handle ?? "i/web"}/status/${post!.id}`,
-  );
+  if (post) return fetchXPostPreview(post, signal);
+  if (!video && !tiktok) return undefined;
+  const endpoint = new URL(video ? "https://www.youtube.com/oembed" : "https://www.tiktok.com/oembed");
+  endpoint.searchParams.set("url", video ? `https://www.youtube.com/watch?v=${video}` : url.href);
   if (!tiktok) {
     endpoint.searchParams.set("format", "json");
     endpoint.searchParams.set("omit_script", "true");
@@ -207,13 +596,16 @@ async function providerPreview(url: URL, signal: AbortSignal) {
   const result = await readPublic(endpoint.href, "json", AbortSignal.any([signal, AbortSignal.timeout(3000)]));
   const data = JSON.parse(result.bytes.toString("utf8")) as Record<string, unknown>;
   const author = typeof data.author_name === "string" ? decode(data.author_name).slice(0, 100) : undefined;
-  if (video && typeof data.title === "string" && data.title.trim())
+  if (video && typeof data.title === "string" && data.title.trim()) {
+    const thumb = cleanPublicUrl(data.thumbnail_url);
     return {
       title: decode(data.title).slice(0, 300),
       author,
-      imageUrl: typeof data.thumbnail_url === "string" ? publicPreviewUrl(data.thumbnail_url).href : undefined,
+      imageUrls: thumb ? [thumb] : [],
     };
-  if (tiktok && (typeof data.title === "string" || author))
+  }
+  if (tiktok && (typeof data.title === "string" || author)) {
+    const thumb = cleanPublicUrl(data.thumbnail_url);
     return {
       title:
         typeof data.title === "string" && data.title.trim()
@@ -225,14 +617,18 @@ async function providerPreview(url: URL, signal: AbortSignal) {
       kind: "video" as const,
       author,
       actionLabel: "Watch video",
-      imageUrl: typeof data.thumbnail_url === "string" ? publicPreviewUrl(data.thumbnail_url).href : undefined,
+      imageUrls: thumb ? [thumb] : [],
     };
-  if (post && typeof data.html === "string") {
-    const paragraph = data.html.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1];
-    const description =
-      paragraph &&
-      decode(paragraph.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "").replace(/<[^>]*>/g, " ")).slice(0, 500);
-    if (description) return { title: author ? `Post by ${author}` : "Post on X", description, author };
+  }
+  return undefined;
+}
+
+async function fetchFirstDataImage(urls: string[], signal: AbortSignal): Promise<string | undefined> {
+  for (const imageUrl of urls) {
+    try {
+      const image = await readPublic(imageUrl, "image", signal);
+      return `data:${image.mime};base64,${image.bytes.toString("base64")}`;
+    } catch {}
   }
   return undefined;
 }
@@ -247,18 +643,21 @@ export async function getLinkPreview(value: string): Promise<LinkPreview> {
   if (pending.has(key)) return pending.get(key)!;
   if (pending.size >= 12) return { ...linkPreviewFallback(url), unavailable: true };
   const work = (async () => {
-    const signal = AbortSignal.timeout(7000);
+    const signal = AbortSignal.timeout(8000);
     let preview: LinkPreview = { ...linkPreviewFallback(url), unavailable: true };
     let imageUrls: string[] = [];
-    let provider;
+    let avatarUrls: string[] = [];
+    let provider: ProviderResult | undefined;
     try {
       provider = await providerPreview(new URL(url), signal);
     } catch {}
     if (provider) {
-      const { imageUrl, ...metadata } = provider;
-      imageUrls = imageUrl ? [imageUrl] : [];
+      const { imageUrls: pImages = [], avatarUrls: pAvatars = [], ...metadata } = provider;
+      imageUrls = pImages;
+      avatarUrls = pAvatars;
       preview = { ...preview, ...metadata, unavailable: false };
-    } else {
+    } else if (!xPost(new URL(url))) {
+      // X blocks HTML scraping with a JS/login shell, so skip wasting time scraping x.com HTML.
       try {
         const page = await readPublic(url, "html", signal);
         const {
@@ -285,13 +684,12 @@ export async function getLinkPreview(value: string): Promise<LinkPreview> {
         imageUrls = consentPage ? [] : candidates;
       } catch {}
     }
-    for (const imageUrl of imageUrls) {
-      try {
-        const image = await readPublic(imageUrl, "image", signal);
-        preview.image = `data:${image.mime};base64,${image.bytes.toString("base64")}`;
-        break;
-      } catch {}
-    }
+    const [imageData, avatarData] = await Promise.all([
+      imageUrls.length ? fetchFirstDataImage(imageUrls, signal) : Promise.resolve(undefined),
+      avatarUrls.length ? fetchFirstDataImage(avatarUrls, signal) : Promise.resolve(undefined),
+    ]);
+    if (imageData) preview.image = imageData;
+    if (avatarData) preview.authorAvatar = avatarData;
     if (cache.size >= 40) cache.delete(cache.keys().next().value!);
     if (!preview.unavailable)
       cache.set(key, {

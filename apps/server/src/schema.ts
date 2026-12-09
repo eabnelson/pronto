@@ -460,6 +460,30 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create index mcp_event_sub_actor on mcp_event_subscription (actor_id, id)`,
     ],
   },
+  {
+    name: "0010-channel-notifications",
+    statements: [
+      // Custom scheduled/automated notifications routed through a channel & tag/Space.
+      `create table channel_notification (
+        id text primary key,
+        channel_id text not null references channel(id) on delete cascade,
+        chat_id text references channel_chat(id) on delete set null,
+        space_id text references space(id) on delete set null,
+        tag text not null default '',
+        title text not null,
+        schedule_label text not null,
+        description text not null default '',
+        enabled boolean not null default true,
+        source_kind text,
+        source_id text,
+        last_sent_at timestamptz,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      )`,
+      `create index channel_notification_channel on channel_notification (channel_id, created_at)`,
+      `create index channel_notification_space on channel_notification (space_id, created_at)`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

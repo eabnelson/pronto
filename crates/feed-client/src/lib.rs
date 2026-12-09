@@ -936,6 +936,15 @@ pub fn link_channel_contact_request(
     )
 }
 
+pub fn toggle_channel_notification_request(workspace: &str, id: &str, enabled: bool) -> Request {
+    action_request(
+        workspace,
+        "cloud.channel.notification.toggle",
+        json!({ "id": id, "enabled": enabled }),
+        None,
+    )
+}
+
 /// Open Graph / oEmbed metadata returned by `POST /api/studio/link-preview`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -954,6 +963,18 @@ pub struct LinkPreview {
     pub kind: Option<String>,
     #[serde(default)]
     pub author: Option<String>,
+    #[serde(default)]
+    pub author_handle: Option<String>,
+    #[serde(default)]
+    pub author_avatar: Option<String>,
+    #[serde(default)]
+    pub media_kind: Option<String>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub quote_author: Option<String>,
+    #[serde(default)]
+    pub quote_text: Option<String>,
     #[serde(default)]
     pub action_label: Option<String>,
     #[serde(default)]
@@ -1083,5 +1104,20 @@ mod tests {
         assert_eq!(preview.kind.as_deref(), Some("video"));
         assert_eq!(preview.image.as_deref(), Some("data:image/png;base64,AAAA"));
         assert!(!preview.unavailable);
+
+        let x_preview = parse_link_preview(&reply(
+            200,
+            r#"{"url":"https://x.com/alex_rivera/status/123","title":"Post by Alex Rivera","description":"Shipped it","siteName":"X","kind":"post","author":"Alex Rivera","authorHandle":"@alex_rivera","authorAvatar":"data:image/jpeg;base64,BBBB","mediaKind":"video","publishedAt":"Mar 10, 2026","quoteAuthor":"Sam @sam","quoteText":"Context"}"#,
+        ))
+        .unwrap();
+        assert_eq!(x_preview.author_handle.as_deref(), Some("@alex_rivera"));
+        assert_eq!(
+            x_preview.author_avatar.as_deref(),
+            Some("data:image/jpeg;base64,BBBB")
+        );
+        assert_eq!(x_preview.media_kind.as_deref(), Some("video"));
+        assert_eq!(x_preview.published_at.as_deref(), Some("Mar 10, 2026"));
+        assert_eq!(x_preview.quote_author.as_deref(), Some("Sam @sam"));
+        assert_eq!(x_preview.quote_text.as_deref(), Some("Context"));
     }
 }

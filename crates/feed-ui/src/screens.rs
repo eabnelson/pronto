@@ -52,6 +52,23 @@ pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) 
             else {
                 return out.child(empty_note("This Topic is unavailable.", t));
             };
+            let matching_notifs = notifications_for_topic(feed, topic);
+            if !matching_notifs.is_empty() {
+                out = out.child(
+                    col()
+                        .w_full()
+                        .px(gutter(t, false))
+                        .pt(12.0)
+                        .pb(4.0)
+                        .child(custom_notifications_section(
+                            feed,
+                            &matching_notifs,
+                            s.now_ms,
+                            t,
+                            false,
+                        )),
+                );
+            }
             out.child(posts(
                 s,
                 feed.threads_in_topic(topic),
@@ -110,12 +127,32 @@ fn feed_screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
     if !feed.writable_spaces().is_empty() {
         out = out.child(intake(s, feed, t, phone, None));
     }
-    let list = if let Some(topic_name) = &s.active_topic
-        && (s.net.is_none() || !s.extra_columns.is_empty())
-        && let Some(topic) = feed
-            .topics
+    let active_topic_obj = s.active_topic.as_ref().and_then(|topic_name| {
+        feed.topics
             .iter()
             .find(|tp| tp.name.eq_ignore_ascii_case(topic_name) || tp.id == *topic_name)
+    });
+    if let Some(topic) = active_topic_obj {
+        let matching_notifs = notifications_for_topic(feed, topic);
+        if !matching_notifs.is_empty() {
+            out = out.child(
+                col()
+                    .w_full()
+                    .px(gutter(t, phone))
+                    .pt(12.0)
+                    .pb(4.0)
+                    .child(custom_notifications_section(
+                        feed,
+                        &matching_notifs,
+                        s.now_ms,
+                        t,
+                        false,
+                    )),
+            );
+        }
+    }
+    let list = if let Some(topic) = active_topic_obj
+        && (s.net.is_none() || !s.extra_columns.is_empty())
     {
         feed.threads_in_topic(topic)
     } else {
@@ -451,6 +488,26 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                 );
             }
             page = page.child(chips);
+        }
+    }
+
+    // Custom notifications routed through this Space / tag.
+    if actor.is_space() {
+        let space_notifs = notifications_for_space(feed, actor);
+        if !space_notifs.is_empty() {
+            page = page.child(
+                col()
+                    .w_full()
+                    .px(g)
+                    .pb(14.0)
+                    .child(custom_notifications_section(
+                        feed,
+                        &space_notifs,
+                        s.now_ms,
+                        t,
+                        false,
+                    )),
+            );
         }
     }
 
@@ -1498,8 +1555,252 @@ fn channel_detail(s: &State, feed: &FeedState, channel_id: &str, t: &Theme, phon
         }
     }
 
+    let channel_notifs: Vec<&feed_model::ChannelNotificationSummary> = feed
+        .channel_notifications
+        .iter()
+        .filter(|n| n.channel_id == ch.id)
+        .collect();
+    page = page.child(custom_notifications_section(
+        feed,
+        &channel_notifs,
+        s.now_ms,
+        t,
+        true,
+    ));
+
     let _ = s;
     page
+}
+
+fn norm_tag_key(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches(['#', '@'])
+        .to_ascii_lowercase()
+}
+
+fn notifications_for_space<'a>(
+    feed: &'a FeedState,
+    space: &Actor,
+) -> Vec<&'a feed_model::ChannelNotificationSummary> {
+    let handle_key = norm_tag_key(&space.handle);
+    let name_key = norm_tag_key(&space.name);
+    feed.channel_notifications
+        .iter()
+        .filter(|n| {
+            n.space_id.as_deref() == Some(space.id.as_str())
+                || (!handle_key.is_empty()
+                    && (n.space_handle.as_deref().map(norm_tag_key).as_deref()
+                        == Some(handle_key.as_str())
+                        || norm_tag_key(&n.tag) == handle_key))
+                || (!name_key.is_empty() && norm_tag_key(&n.tag) == name_key)
+        })
+        .collect()
+}
+
+fn notifications_for_topic<'a>(
+    feed: &'a FeedState,
+    topic: &feed_model::Topic,
+) -> Vec<&'a feed_model::ChannelNotificationSummary> {
+    let mut keys: Vec<String> = topic.tags.iter().map(|tg| norm_tag_key(tg)).collect();
+    keys.push(norm_tag_key(&topic.name));
+    keys.retain(|k| !k.is_empty());
+    feed.channel_notifications
+        .iter()
+        .filter(|n| {
+            let tag_key = norm_tag_key(&n.tag);
+            let trig_key = norm_tag_key(&n.trigger_tag);
+            let sp_handle = n.space_handle.as_deref().map(norm_tag_key).unwrap_or_default();
+            let sp_name = n.space_name.as_deref().map(norm_tag_key).unwrap_or_default();
+            keys.iter()
+                .any(|k| *k == tag_key || *k == trig_key || *k == sp_handle || *k == sp_name)
+        })
+        .collect()
+}
+
+fn custom_notifications_section(
+    feed: &FeedState,
+    items: &[&feed_model::ChannelNotificationSummary],
+    now_ms: i64,
+    t: &Theme,
+    show_empty: bool,
+) -> El {
+    let mut section = col().key("custom-notifications/section").w_full().gap(10.0);
+    section = section.child(
+        row()
+            .w_full()
+            .center_y()
+            .mt(4.0)
+            .child(
+                text("Custom notifications")
+                    .font(t.ty.section)
+                    .color(t.muted),
+            )
+            .child(el().grow(1.0))
+            .child(
+                text(format!("{}", items.len()))
+                    .font(t.ty.tiny)
+                    .color(t.muted),
+            ),
+    );
+    if items.is_empty() {
+        if show_empty {
+            section = section.child(empty_note(
+                "No custom notifications yet. Scheduled reminders and recaps wired to this channel appear here.",
+                t,
+            ));
+        }
+        return section;
+    }
+
+    for notif in items {
+        let toggle_id = notif.id.clone();
+        let ch_id = notif.channel_id.clone();
+        let sp_id = notif.space_id.clone();
+        let tag_display = if !notif.tag.is_empty() {
+            notif.tag.clone()
+        } else if !notif.trigger_tag.is_empty() {
+            notif.trigger_tag.clone()
+        } else {
+            "@pronto".into()
+        };
+        let route_label = match (&notif.space_handle, &notif.chat_title) {
+            (Some(handle), Some(chat)) if !handle.is_empty() => {
+                format!("{} · {chat} (#{handle})", notif.channel_name)
+            }
+            (_, Some(chat)) => format!("{} · {chat}", notif.channel_name),
+            (Some(handle), None) if !handle.is_empty() => {
+                format!("{} · #{handle}", notif.channel_name)
+            }
+            _ => notif.channel_name.clone(),
+        };
+        let meta_line = match &notif.last_sent_at {
+            Some(ts) => format!("{route_label} · Last sent {}", relative_time(ts, now_ms)),
+            None => route_label,
+        };
+
+        let mut top = row().w_full().gap(8.0).center_y().wrap().child(
+            text(notif.title.clone())
+                .font(t.ty.name)
+                .color(if notif.enabled { t.text } else { t.muted }),
+        );
+
+        // Time / schedule pill
+        top = top.child(
+            row()
+                .px(8.0)
+                .py(3.0)
+                .radius(99.0)
+                .fill(t.raised)
+                .child(
+                    text(notif.schedule_label.clone())
+                        .font(t.ty.tiny)
+                        .color(t.text),
+                ),
+        );
+
+        // Tag pill (navigates to channel or Space)
+        top = top.child(
+            row()
+                .key(format!("custom-notif/{}/tag", notif.id))
+                .px(8.0)
+                .py(3.0)
+                .radius(99.0)
+                .fill(Theme::mix(t.link, 0.14, t.canvas))
+                .hover_fill(Theme::mix(t.link, 0.22, t.canvas))
+                .role("button")
+                .label(format!("Open {tag_display}"))
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    if let Some(sid) = &sp_id
+                        && matches!(&s.route, Route::Channel(_))
+                    {
+                        s.go(Route::Profile(sid.clone()));
+                    } else {
+                        s.go(Route::Channel(ch_id.clone()));
+                    }
+                })
+                .child(text(tag_display).font(t.ty.tiny).color(t.link)),
+        );
+
+        top = top.child(el().grow(1.0));
+
+        if feed.is_owner {
+            top = top.child(
+                row()
+                    .key(format!("custom-notif/{}/toggle", notif.id))
+                    .h(26.0)
+                    .px(10.0)
+                    .radius(8.0)
+                    .center()
+                    .fill(if notif.enabled {
+                        Theme::mix(t.success, 0.14, t.canvas)
+                    } else {
+                        t.raised
+                    })
+                    .hover_fill(t.hover)
+                    .role("button")
+                    .label(if notif.enabled {
+                        "Pause notification"
+                    } else {
+                        "Resume notification"
+                    })
+                    .focusable(true)
+                    .on_press(move |s: &mut State| s.toggle_channel_notification(&toggle_id))
+                    .child(
+                        text(if notif.enabled { "Active" } else { "Paused" })
+                            .font(t.ty.tiny)
+                            .color(if notif.enabled { t.success } else { t.muted }),
+                    ),
+            );
+        } else {
+            top = top.child(
+                row()
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(99.0)
+                    .fill(if notif.enabled {
+                        Theme::mix(t.success, 0.14, t.canvas)
+                    } else {
+                        t.raised
+                    })
+                    .child(
+                        text(if notif.enabled { "Active" } else { "Paused" })
+                            .font(t.ty.tiny)
+                            .color(if notif.enabled { t.success } else { t.muted }),
+                    ),
+            );
+        }
+
+        let mut card = col()
+            .key(format!("custom-notif/{}", notif.id))
+            .w_full()
+            .padding(14.0)
+            .gap(6.0)
+            .radius(14.0)
+            .continuous_corners()
+            .fill(t.surface)
+            .border(1.0, t.line)
+            .child(top);
+
+        if !notif.description.is_empty() {
+            card = card.child(
+                text(notif.description.clone())
+                    .font(t.ty.body)
+                    .color(if notif.enabled { t.text } else { t.muted })
+                    .wrap(),
+            );
+        }
+        card = card.child(
+            text(meta_line)
+                .font(t.ty.tiny)
+                .color(t.muted)
+                .truncate(),
+        );
+
+        section = section.child(card);
+    }
+
+    section
 }
 
 /// Instant local search across Spaces, contacts and loaded Posts, plus server-side

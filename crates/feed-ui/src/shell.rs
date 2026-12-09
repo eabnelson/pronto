@@ -41,7 +41,26 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
     } else {
         phone(s, feed, t, width, height, top, bottom, keyboard)
     };
-    let mut frame = row().w_full().h_full().fill(t.canvas).child(page);
+    let mut frame = row()
+        .w_full()
+        .h_full()
+        .fill(t.canvas)
+        .on_paste_content(crate::composer::handle_root_paste)
+        .child(page);
+    if s.accepts_composer_drop() {
+        frame = frame
+            .on_drop_hover(|s: &mut State, over, _| {
+                if let Some(c) = &mut s.composer {
+                    c.drop_hover = over;
+                }
+            })
+            .on_drop_file_handles(|s: &mut State, files, _| {
+                if let Some(c) = &mut s.composer {
+                    c.drop_hover = false;
+                }
+                crate::composer::attach_file_handles(s, files);
+            });
+    }
     if wide_layout && s.modal.is_none() {
         if s.settings_open {
             frame = frame.child(settings_popover(s, t, wide_top));

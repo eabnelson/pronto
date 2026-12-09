@@ -476,7 +476,7 @@ pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
                     footer = footer.child(tools);
                 }
                 footer = footer.child(el().grow(1.0)).child(p.cancel).child(p.submit);
-                dialog_shell_with_overlay(
+                dialog_shell_with_overlays(
                     &p.title,
                     580.0,
                     vp,
@@ -484,6 +484,8 @@ pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
                     p.body,
                     Some(footer),
                     p.space_popover,
+                    p.drop_overlay,
+                    p.drop_hover,
                 )
             }
         }
@@ -2028,7 +2030,10 @@ fn composer_phone_sheet(p: composer::ComposerParts, vp: Viewport, t: &Theme) -> 
         .radius(36.0)
         .continuous_corners()
         .fill(t.surface)
-        .border(1.0, t.line)
+        .border(
+            if p.drop_hover { 2.0 } else { 1.0 },
+            if p.drop_hover { t.accent } else { t.line },
+        )
         .shadow(12.0, 36.0, Color::BLACK.alpha(0.24))
         .on_press(|_: &mut State| {})
         .child(header)
@@ -2057,6 +2062,9 @@ fn composer_phone_sheet(p: composer::ComposerParts, vp: Viewport, t: &Theme) -> 
     if let Some(popover) = p.space_popover {
         card = card.child(popover);
     }
+    if let Some(drop_overlay) = p.drop_overlay {
+        card = card.child(drop_overlay);
+    }
 
     col()
         .key("modal/backdrop")
@@ -2084,10 +2092,11 @@ fn dialog_shell(
     body: El,
     footer: Option<El>,
 ) -> El {
-    dialog_shell_with_overlay(title, max_w, vp, t, body, footer, None)
+    dialog_shell_with_overlays(title, max_w, vp, t, body, footer, None, None, false)
 }
 
-fn dialog_shell_with_overlay(
+#[allow(clippy::too_many_arguments)]
+fn dialog_shell_with_overlays(
     title: &str,
     max_w: f32,
     vp: Viewport,
@@ -2095,6 +2104,8 @@ fn dialog_shell_with_overlay(
     body: El,
     footer: Option<El>,
     overlay: Option<El>,
+    drop_overlay: Option<El>,
+    drop_hover: bool,
 ) -> El {
     let w = max_w.min((vp.width - 32.0).max(280.0));
     let pad_top = vp.top + 12.0;
@@ -2111,7 +2122,10 @@ fn dialog_shell_with_overlay(
         .radius(20.0)
         .continuous_corners()
         .fill(t.surface)
-        .border(1.0, t.line)
+        .border(
+            if drop_hover { 2.0 } else { 1.0 },
+            if drop_hover { t.accent } else { t.line },
+        )
         .shadow(16.0, 48.0, Color::BLACK.alpha(0.32))
         .on_press(|_: &mut State| {})
         .child(
@@ -2166,6 +2180,9 @@ fn dialog_shell_with_overlay(
     }
     if let Some(ov) = overlay {
         card = card.child(ov);
+    }
+    if let Some(drop_ov) = drop_overlay {
+        card = card.child(drop_ov);
     }
     col()
         .key("modal/backdrop")

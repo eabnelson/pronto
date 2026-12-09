@@ -48,7 +48,7 @@ Setup runs once as the workspace owner who clicks **Set up Pronto**. It creates 
 | Created in the workspace | What it is for |
 | --- | --- |
 | Database **Zo Feed** | Spaces, Posts, likes, Topics, widgets and answers, notifications, external/local agents, channels, channel chats/contacts, and resource references. Only the server and owners can open it |
-| Function **Zo Feed server** | The workspace server handling the client API, Streamable HTTP `/mcp`, channel polling/webhooks, and Space mini-sites. Owned by the workspace so any owner can update it |
+| Function **Pronto server** | The workspace server handling the client API, Streamable HTTP `/mcp`, channel polling/webhooks, and Space mini-sites. Owned by the workspace so any owner can update it |
 | Website `zo-feed`, public route at `/` | How clients, MCP agents, and Slack events reach the Function. Every request is authenticated with a Zo ID token, an agent bearer token (`zfagent_…`), a channel token, or a Slack signing secret |
 | Knowledge folder **Zo Feed files** | Photos, videos, display copies, and file attachments on Posts. Locked to the server and owners; workspace search sees only filenames |
 | Group **Zo Feed participants** | Workspace agents with a place in any Space. Members of this group can invoke the Function |

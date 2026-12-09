@@ -205,6 +205,33 @@ pub fn stop_local_relay(s: &mut State, channel_id: &str) {
     }
 }
 
+/// Starts any saved local channels (`~/.config/pronto-channels/*.json`) immediately when
+/// `ZO_FEED_AUTO_START_RELAYS=1` is set (useful on headless/always-on Macs where the app hosts
+/// local iMessage/WhatsApp relays under its macOS TCC identity without an interactive GUI login).
+pub fn maybe_auto_start_relays_from_env(s: &mut State) {
+    #[cfg(target_os = "macos")]
+    {
+        if std::env::var_os("ZO_FEED_AUTO_START_RELAYS").is_none() {
+            return;
+        }
+        if !s.mac_channels.supported || !s.mac_channels.helper_ready || s.mac_channels.auto_started
+        {
+            return;
+        }
+        s.mac_channels.refresh_sync();
+        if s.mac_channels.saved_channel_ids.is_empty() {
+            return;
+        }
+        s.mac_channels.auto_started = true;
+        let ids: Vec<String> = s.mac_channels.saved_channel_ids.iter().cloned().collect();
+        for id in ids {
+            start_local_relay(s, &id, None, None, "imessage");
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = s;
+}
+
 /// Auto-starts any saved local channels (`~/.config/pronto-channels/*.json`) that belong to this
 /// workspace and aren't paused.
 pub fn maybe_auto_start_saved_relays(s: &mut State) {
@@ -573,6 +600,10 @@ mod platform {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
                     let Some(json_str) = line.strip_prefix("PRONTO_CHANNEL_STATUS ") else {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() {
+                            println!("[relay:{out_cid}] {trimmed}");
+                        }
                         continue;
                     };
                     let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {

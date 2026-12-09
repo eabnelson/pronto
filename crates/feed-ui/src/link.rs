@@ -95,6 +95,7 @@ fn keychain_service(origin: &str) -> String {
 
 /// Starts the link: the saved token, then who is signed in, then the feed.
 pub fn start(s: &mut State) {
+    crate::mac_channels::maybe_auto_start_relays_from_env(s);
     crate::app_update::check_for_updates(s);
     let Some(net) = &s.net else { return };
     s.link = Link::Connecting;
@@ -1701,6 +1702,15 @@ pub fn delete_channel(s: &mut State, channel_id: &str) {
         return;
     };
     let request = feed_client::delete_channel_request(&workspace, channel_id);
+    send_action(net, request, |_| {});
+}
+
+pub fn toggle_channel_notification(s: &mut State, id: &str, enabled: bool) {
+    let Some(net) = &mut s.net else { return };
+    let Some(workspace) = net.workspace.clone() else {
+        return;
+    };
+    let request = feed_client::toggle_channel_notification_request(&workspace, id, enabled);
     send_action(net, request, |_| {});
 }
 

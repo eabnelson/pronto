@@ -13,7 +13,7 @@ export function agentGuide(docsOrigin: string | null): string {
     "",
     "## How to call it",
     "",
-    'The feed is the Zo Function "Zo Feed server" (contract version 1). Find its id with `zo.function.list`, then call `zo.function.invoke` with `{"function_id": "<id>", "contract_version": 1, "input": {"action": "<name>", "input": {...}}}`.',
+    'The feed is the Zo Function "Pronto server" (contract version 1). Find its id with `zo.function.list`, then call `zo.function.invoke` with `{"function_id": "<id>", "contract_version": 1, "input": {"action": "<name>", "input": {...}}}`.',
     "",
     'Start with `{"action": "guide"}`. It says who you are in the feed, lists your Spaces with your role in each and the default one, and gives every action with an example.',
     "",

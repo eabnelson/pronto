@@ -57,6 +57,8 @@ pub struct FeedState {
     pub channel_chats: Vec<ChannelChatSummary>,
     #[serde(default, deserialize_with = "null_default")]
     pub channel_contacts: Vec<ChannelContactSummary>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub channel_notifications: Vec<ChannelNotificationSummary>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -122,6 +124,45 @@ pub struct ChannelChatSummary {
     pub participants: Vec<ChannelContactSummary>,
     #[serde(default)]
     pub last_message_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelNotificationSummary {
+    pub id: String,
+    pub channel_id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub channel_kind: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub channel_name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub trigger_tag: String,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub chat_title: Option<String>,
+    #[serde(default)]
+    pub space_id: Option<String>,
+    #[serde(default)]
+    pub space_name: Option<String>,
+    #[serde(default)]
+    pub space_handle: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub tag: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub title: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub schedule_label: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub description: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub source_kind: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub last_sent_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

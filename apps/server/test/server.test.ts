@@ -2165,4 +2165,197 @@ describe("local and external MCP agents", () => {
     ) as { agents: { id: string }[] };
     expect(listedPayload.agents.some((a) => a.id === createdPayload.agent.id)).toBe(true);
   });
+
+  test("iMessage channel persists inbound picture, exposes artifactId & Spaces in prompt, and agent posts it to target Space", async () => {
+    const files = localFiles();
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE, files });
+    const design = (await s.handle(alex, "cloud.space.create", {
+      name: "Design",
+      description: "Visual inspiration and posters",
+    })) as { id: string };
+    const createdAgent = (await s.handle(alex, "cloud.local_agent.create", {
+      name: "Cloud",
+      runtime: "claude",
+      everywhereRole: "editor",
+    })) as { agent: { id: string; handle: string }; token: string };
+    const createdChannel = (await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage",
+      name: "iMessage",
+      triggerTag: "@cloud",
+      agentId: createdAgent.agent.id,
+      dmWithoutTag: false,
+    })) as { channel: { id: string } };
+
+    // Simulate macOS Messages sending "\uFFFC@cloud add this picture to my design space" with an image attachment.
+    const posterBytes = new TextEncoder().encode("fake-jpeg-poster-bytes-1976");
+    const ingested = await s.ingestChannelMessage(createdChannel.channel.id, {
+      externalChatId: "any;-;+15550101",
+      chatTitle: "Alex Rivera",
+      isGroup: false,
+      externalMessageId: "imsg-1",
+      text: "\uFFFC@cloud add this picture to my design space",
+      sender: { handle: "+15550101", displayName: "Alex Rivera", isOwner: true },
+      participants: [{ handle: "+15550101", displayName: "Alex Rivera", isOwner: true }],
+      attachments: [
+        {
+          name: "cycling-1976.jpg",
+          mimeType: "image/jpeg",
+          dataBase64: Buffer.from(posterBytes).toString("base64"),
+        },
+      ],
+    });
+    expect(ingested.triggered).toBe(true);
+    expect(ingested.guestMode).toBe(false);
+
+    // Agent polls and sees the persisted artifactId, the Design Space ID, and the mirrored attachment.
+    const polled = await s.pollExternalAgent(createdAgent.agent.id);
+    expect(polled?.turns).toHaveLength(1);
+    const turn = polled!.turns[0]!;
+    expect(turn.inboundAttachments).toHaveLength(1);
+    const inboundArtifactId = turn.inboundAttachments![0]!.artifactId!;
+    expect(inboundArtifactId).toBeTruthy();
+    expect(turn.prompt).toContain(`artifactId: ${inboundArtifactId}`);
+    expect(turn.prompt).toContain(`Design (@design, id: ${design.id})`);
+
+    // Agent uses pronto_post_create with artifactIds to post the picture straight into Design Space.
+    const authAgent = (await s.authenticateExternalAgent(createdAgent.token))!;
+    const agentCaller = { kind: "agent" as const, agent: authAgent };
+    const createdPostRes = await handleMcpRequest(s, agentCaller, {
+      jsonrpc: "2.0",
+      id: 10,
+      method: "tools/call",
+      params: {
+        name: "pronto_post_create",
+        arguments: {
+          destinationId: design.id,
+          text: "Montreal 1976 Cycling poster",
+          artifactIds: [inboundArtifactId],
+        },
+      },
+    });
+    const createdPost = JSON.parse(
+      (createdPostRes.body as { result: { content: { text: string }[] } }).result.content[0]!.text,
+    ) as { id: string };
+    expect(createdPost.id).toBeTruthy();
+
+    // Design Space now has the post with a cloned image artifact carrying identical bytes.
+    const designFeed = (await s.handle(alex, "cloud.state.read", { mode: "latest", scopeId: design.id })) as FeedState;
+    const designPost = designFeed.posts.find((p) => p.id === createdPost.id);
+    expect(designPost).toBeDefined();
+    expect(designPost!.artifacts).toHaveLength(1);
+    expect(designPost!.artifacts[0]!.name).toBe("cycling-1976.jpg");
+    expect(designPost!.artifacts[0]!.mimeType).toBe("image/jpeg");
+    expect(designPost!.artifacts[0]!.id).not.toBe(inboundArtifactId);
+
+    // Agent can also attach an inline base64 file directly via pronto_post_create `attachments`.
+    const inlinePostRes = await handleMcpRequest(s, agentCaller, {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: {
+        name: "pronto_post_create",
+        arguments: {
+          destinationId: design.id,
+          text: "Inline upload test",
+          attachments: [
+            {
+              name: "swatch.png",
+              mimeType: "image/png",
+              dataBase64: Buffer.from("png-bytes").toString("base64"),
+            },
+          ],
+        },
+      },
+    });
+    const inlinePost = JSON.parse(
+      (inlinePostRes.body as { result: { content: { text: string }[] } }).result.content[0]!.text,
+    ) as { id: string };
+    const designFeed2 = (await s.handle(alex, "cloud.state.read", { mode: "latest", scopeId: design.id })) as FeedState;
+    const foundInline = designFeed2.posts.find((p) => p.id === inlinePost.id);
+    expect(foundInline?.artifacts.map((a) => a.name)).toEqual(["swatch.png"]);
+  });
+
+  test("custom channel notifications appear in state, support Zo automation callers, and respect pause toggles", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    const league = (await s.handle(alex, "cloud.space.create", {
+      name: "League Pickem",
+      description: "Weekly picks and standings",
+    })) as { id: string };
+    const createdAgent = (await s.handle(alex, "cloud.local_agent.create", {
+      name: "Cloud",
+      runtime: "claude",
+      everywhereRole: "editor",
+    })) as { agent: { id: string } };
+    const createdChannel = (await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage",
+      name: "iMessage",
+      triggerTag: "@cloud",
+      agentId: createdAgent.agent.id,
+      dmWithoutTag: false,
+    })) as { channel: { id: string } };
+    const bound = (await s.handle(alex, "cloud.channel.chat.bind", {
+      channelId: createdChannel.channel.id,
+      externalChatId: "any;+;chat_league_01",
+      title: "League Group",
+      isGroup: true,
+      spaceId: league.id,
+      hasGuests: true,
+      notifyEnabled: true,
+    })) as { chatId: string };
+
+    // Upsert a custom notification routed through this channel & Space.
+    const saved = (await s.handle(alex, "cloud.channel.notification.upsert", {
+      id: "cnt_wed_reminder",
+      channelId: createdChannel.channel.id,
+      chatId: bound.chatId,
+      spaceId: league.id,
+      tag: "@cloud",
+      title: "Wednesday picks reminder",
+      scheduleLabel: "Wednesdays · 9:00 AM ET",
+      description: "Reminds everyone in League Group to get their picks in.",
+      sourceKind: "zo_schedule",
+      sourceId: "sched_demo_01",
+    })) as { ok: boolean; id: string; notification: { id: string; scheduleLabel: string; tag: string; enabled: boolean } };
+    expect(saved.ok).toBe(true);
+    expect(saved.notification.scheduleLabel).toBe("Wednesdays · 9:00 AM ET");
+    expect(saved.notification.tag).toBe("@cloud");
+
+    // FeedState exposes channelNotifications to the owner.
+    const state = (await s.handle(alex, "cloud.state.read", { mode: "latest", limit: 10 })) as FeedState;
+    expect(state.channelNotifications?.some((n) => n.id === "cnt_wed_reminder")).toBe(true);
+
+    // Trusted Zo Function / Schedule automation caller can send cloud.channel.notify and stamp lastSentAt.
+    const autoCaller = {
+      kind: "agent" as const,
+      id: "res_fn_pickem_alerts",
+      via: { kind: "zo_automation", label: "function:res_fn_pickem_alerts" },
+    };
+    const sent = (await s.handle(autoCaller, "cloud.channel.notify", {
+      spaceId: league.id,
+      notificationId: "cnt_wed_reminder",
+      text: "Time to get your picks in!",
+    })) as { ok: boolean; outboxId: string; status: string };
+    expect(sent.ok).toBe(true);
+    expect(sent.status).toBe("pending");
+
+    const listed = (await s.handle(alex, "cloud.channel.notification.list", {
+      channelId: createdChannel.channel.id,
+    })) as { notifications: Array<{ id: string; lastSentAt: string | null }> };
+    expect(listed.notifications[0]?.lastSentAt).toBeTruthy();
+
+    // Pausing the custom notification stops subsequent automation deliveries cleanly.
+    const paused = (await s.handle(alex, "cloud.channel.notification.toggle", {
+      id: "cnt_wed_reminder",
+      enabled: false,
+    })) as { ok: boolean; enabled: boolean };
+    expect(paused.enabled).toBe(false);
+
+    const skipped = (await s.handle(autoCaller, "cloud.channel.notify", {
+      spaceId: league.id,
+      notificationId: "cnt_wed_reminder",
+      text: "Should be skipped while paused",
+    })) as { ok: boolean; skipped?: boolean; reason?: string };
+    expect(skipped.skipped).toBe(true);
+    expect(skipped.reason).toBe("paused");
+  });
 });

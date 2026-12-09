@@ -1,6 +1,6 @@
 /**
  * Streamable HTTP MCP endpoint (`POST /mcp`) hosted directly by the workspace's
- * Pronto server (`Zo Feed server`). Lets external scheduled agents like Muse,
+ * Pronto server (`Pronto server`). Lets external scheduled agents like Muse,
  * ChatGPT, Cursor, or local harnesses (`agy`, `claude`, `codex`) connect with
  * one URL and an agent bearer token (`zfagent_...`) — zero central relay.
  */
@@ -82,14 +82,34 @@ export const MCP_TOOLS = [
   {
     name: "pronto_post_create",
     description:
-      "Create a new Post in a Space (or reply to an existing Post). Supports @mentions, #tags, and interactive widgets.",
+      "Create a new Post in a Space (or reply to an existing Post). Supports @mentions, #tags, image/file attachments (`artifactIds` or inline `attachments`), and interactive widgets.",
     inputSchema: {
       type: "object",
       required: ["text"],
       properties: {
-        text: { type: "string", description: "The Post text." },
+        text: { type: "string", description: "The Post text (may be empty if attachments or widgets are provided)." },
         destinationId: { type: "string", description: "Target Space id (omit to post to your default Space)." },
         parentId: { type: "string", description: "Optional Post id to reply to." },
+        artifactIds: {
+          type: "array",
+          description:
+            "Optional array of artifact/file IDs (for example inbound chat attachment artifactIds) to attach to this Post.",
+          items: { type: "string" },
+        },
+        attachments: {
+          type: "array",
+          description: "Optional inline base64-encoded images or files to upload and attach to this Post.",
+          items: {
+            type: "object",
+            required: ["name", "dataBase64"],
+            properties: {
+              name: { type: "string", description: "File name, e.g. poster.jpg." },
+              mimeType: { type: "string", description: "MIME type, e.g. image/jpeg." },
+              dataBase64: { type: "string", description: "Base64-encoded file bytes." },
+            },
+            additionalProperties: false,
+          },
+        },
         widgets: {
           type: "array",
           description: "Optional interactive widgets (poll, checklist, event, approval, schedule, form).",
@@ -366,14 +386,43 @@ export async function handleMcpRequest(
       case "pronto_thread_read":
         data = await server.handle(caller, "cloud.post.thread.read", { postId: String(args.postId ?? "") });
         break;
-      case "pronto_post_create":
+      case "pronto_post_create": {
+        const destinationId =
+          typeof args.destinationId === "string" && args.destinationId ? args.destinationId : undefined;
+        const parentId = typeof args.parentId === "string" && args.parentId ? args.parentId : undefined;
+        const artifactIds: string[] = Array.isArray(args.artifactIds)
+          ? args.artifactIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+          : [];
+        if (Array.isArray(args.attachments)) {
+          for (const rawAtt of args.attachments.slice(0, 6)) {
+            if (!rawAtt || typeof rawAtt !== "object") continue;
+            const rec = rawAtt as Record<string, unknown>;
+            const name = typeof rec.name === "string" ? rec.name : "";
+            const dataBase64 = typeof rec.dataBase64 === "string" ? rec.dataBase64 : "";
+            const mimeType = typeof rec.mimeType === "string" ? rec.mimeType : undefined;
+            if (!name || !dataBase64) continue;
+            const uploaded = await server.createDirectAttachment(
+              caller,
+              destinationId,
+              {
+                name,
+                mimeType,
+                dataBase64,
+              },
+              parentId,
+            );
+            artifactIds.push(uploaded.artifactId);
+          }
+        }
         data = await server.handle(caller, "cloud.post.create", {
           text: String(args.text ?? ""),
-          ...(typeof args.destinationId === "string" && args.destinationId ? { destinationId: args.destinationId } : {}),
-          ...(typeof args.parentId === "string" && args.parentId ? { parentId: args.parentId } : {}),
+          ...(destinationId ? { destinationId } : {}),
+          ...(parentId ? { parentId } : {}),
+          ...(artifactIds.length ? { artifactIds } : {}),
           ...(Array.isArray(args.widgets) ? { widgets: args.widgets } : {}),
         });
         break;
+      }
       case "pronto_widget_respond":
         data = await server.handle(caller, "cloud.widget.respond", {
           widgetId: String(args.widgetId ?? ""),
@@ -415,7 +464,14 @@ export async function handleMcpRequest(
       }),
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const actionMessage =
+      typeof error === "object" &&
+      error !== null &&
+      "actionError" in error &&
+      typeof (error as { actionError?: { message?: unknown } }).actionError?.message === "string"
+        ? (error as { actionError: { message: string } }).actionError.message
+        : null;
+    const message = actionMessage || (error instanceof Error ? error.message : String(error));
     return {
       status: 200,
       body: ok(req.id, {

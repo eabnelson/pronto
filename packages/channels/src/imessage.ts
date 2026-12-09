@@ -25,7 +25,15 @@ import { MacContactsIndex } from "./contacts-mac";
 
 const execFileAsync = promisify(execFile);
 const CHAT_DB_PATH = join(homedir(), "Library", "Messages", "chat.db");
-const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+const COMPANION_LOOKBACK_MS = 30_000;
+const COMPANION_WAIT_MS = 1_200;
+
+/** Strips macOS Messages attachment placeholder characters (`\uFFFC`) and trims. */
+export function cleanMessageText(raw: string | null | undefined): string {
+  if (!raw) return "";
+  return raw.replace(/[\uFFFC\uFFFD]/gu, "").trim();
+}
 
 /** Extracts plain UTF-8 text from macOS NSAttributedString typedstream blobs. */
 export function decodeAttributedBody(blob: Uint8Array | null | undefined): string {
@@ -47,7 +55,111 @@ export function decodeAttributedBody(blob: Uint8Array | null | undefined): strin
     start = plus + 6;
   }
   if (len <= 0 || start + len > buf.length) return "";
-  return buf.subarray(start, start + len).toString("utf8").replace(/\uFFFC/gu, "").trim();
+  return cleanMessageText(buf.subarray(start, start + len).toString("utf8"));
+}
+
+/** Infers a MIME type when `chat.db` leaves `attachment.mime_type` null (common for iMessage photos). */
+export function inferAttachmentMime(
+  mime: string | null | undefined,
+  uti: string | null | undefined,
+  filename: string | null | undefined,
+): string {
+  const direct = mime?.split(";")[0]?.trim().toLowerCase();
+  if (direct && direct !== "application/octet-stream") return direct;
+  const u = (uti ?? "").trim().toLowerCase();
+  if (u === "public.jpeg") return "image/jpeg";
+  if (u === "public.png") return "image/png";
+  if (u === "public.heic" || u === "public.heif") return "image/heic";
+  if (u === "com.compuserve.gif") return "image/gif";
+  if (u === "org.webmproject.webp") return "image/webp";
+  if (u === "public.mpeg-4") return "video/mp4";
+  if (u === "com.apple.quicktime-movie") return "video/quicktime";
+  if (u === "com.adobe.pdf") return "application/pdf";
+  const ext = (filename ?? "").split(".").pop()?.toLowerCase() ?? "";
+  switch (ext) {
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "png":
+      return "image/png";
+    case "heic":
+      return "image/heic";
+    case "heif":
+      return "image/heif";
+    case "gif":
+      return "image/gif";
+    case "webp":
+      return "image/webp";
+    case "mp4":
+    case "m4v":
+      return "video/mp4";
+    case "mov":
+      return "video/quicktime";
+    case "webm":
+      return "video/webm";
+    case "pdf":
+      return "application/pdf";
+    case "txt":
+      return "text/plain";
+    case "md":
+      return "text/markdown";
+    default:
+      return direct || "application/octet-stream";
+  }
+}
+
+/** Converts macOS Apple CoreData message.date (ns or s since 2001-01-01) to Unix epoch milliseconds. */
+export function appleDateToUnixMs(raw: number | null | undefined): number | null {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
+  const APPLE_EPOCH_MS = 978_307_200_000;
+  // Modern macOS stores nanoseconds (~7e17); older macOS stored seconds (~7e8).
+  const ms = raw > 1e14 ? Math.round(raw / 1_000_000) : raw > 1e11 ? Math.round(raw / 1_000) : Math.round(raw * 1_000);
+  return APPLE_EPOCH_MS + ms;
+}
+
+async function readAttachmentPayload(row: {
+  filename: string | null;
+  mime: string | null;
+  uti: string | null;
+  name: string | null;
+}): Promise<AttachmentPayload | null> {
+  if (!row.filename) return null;
+  const abs = expandTilde(row.filename);
+  if (!existsSync(abs)) return null;
+  const st = statSync(abs);
+  if (!st.isFile() || st.size === 0 || st.size > MAX_ATTACHMENT_BYTES) return null;
+  let name = row.name || basename(abs);
+  let mimeType = inferAttachmentMime(row.mime, row.uti, name || abs);
+  let bytes: Buffer = readFileSync(abs);
+
+  // Convert HEIC/HEIF photos to JPEG via macOS `sips` so they render on WebGPU, Mac, iOS, and cloud agents.
+  if (mimeType === "image/heic" || mimeType === "image/heif") {
+    const tmpDir = await mkdtemp(join(tmpdir(), "pronto-heic-"));
+    try {
+      const outPath = join(tmpDir, "converted.jpg");
+      await execFileAsync("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "85", abs, "--out", outPath], {
+        timeout: 15_000,
+      });
+      if (existsSync(outPath)) {
+        const converted = readFileSync(outPath);
+        if (converted.length > 0 && converted.length <= MAX_ATTACHMENT_BYTES) {
+          bytes = converted;
+          mimeType = "image/jpeg";
+          name = name.replace(/\.(heic|heif)$/iu, ".jpg");
+        }
+      }
+    } catch {
+      // Keep original HEIC bytes if sips conversion fails.
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  return {
+    name,
+    mimeType,
+    dataBase64: bytes.toString("base64"),
+  };
 }
 
 function expandTilde(path: string): string {
@@ -61,12 +173,13 @@ function chatMatchKey(externalChatId: string): string {
   return idx >= 0 ? externalChatId.slice(idx + 1) : externalChatId;
 }
 
-function matchesTagLocally(text: string, triggerTag: string, isGroup: boolean, dmWithoutTag: boolean): boolean {
+export function matchesTagLocally(text: string, triggerTag: string, isGroup: boolean, dmWithoutTag: boolean): boolean {
+  const clean = cleanMessageText(text);
   const word = triggerTag.replace(/^[#@!]+/u, "").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  if (!word) return false;
-  if (new RegExp(`(^|[\\s(])[@#!]${word}(?=$|[\\s:,.!?)-])`, "iu").test(text)) return true;
-  if (new RegExp(`^${word}[,:!]\\s+`, "iu").test(text)) return true;
-  if (new RegExp(`^${word}$`, "iu").test(text)) return true;
+  if (!word || !clean) return false;
+  if (new RegExp(`(^|[\\s(])[@#!]${word}(?=$|[\\s:,.!?)-])`, "iu").test(clean)) return true;
+  if (new RegExp(`^${word}[,:!]\\s+`, "iu").test(clean)) return true;
+  if (new RegExp(`^${word}$`, "iu").test(clean)) return true;
   return !isGroup && dmWithoutTag;
 }
 
@@ -228,6 +341,9 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
     return false;
   };
 
+  // Track attachment-only message ROWIDs already bundled into a triggered text message.
+  const consumedAttachmentRowIds = new Set<number>();
+
   let stopping = false;
   const stop = () => {
     stopping = true;
@@ -303,6 +419,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
             guid: string;
             text: string | null;
             attributedBody: Uint8Array | null;
+            msgDate: number | null;
             isFromMe: number;
             senderHandle: string | null;
             chatId: number;
@@ -319,6 +436,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
              m.guid as guid,
              m.text as text,
              m.attributedBody as attributedBody,
+             m.date as msgDate,
              m.is_from_me as isFromMe,
              h.id as senderHandle,
              c.ROWID as chatId,
@@ -337,9 +455,90 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
         )
         .all(lastRowId);
 
+      const loadAttachmentsForRow = async (messageRowId: number): Promise<AttachmentPayload[]> => {
+        const attRows = db
+          .query<{ filename: string | null; mime: string | null; uti: string | null; name: string | null }, [number]>(
+            `select a.filename as filename, a.mime_type as mime, a.uti as uti, a.transfer_name as name
+             from message_attachment_join maj
+             join attachment a on a.ROWID = maj.attachment_id
+             where maj.message_id = ?1`,
+          )
+          .all(messageRowId);
+        const out: AttachmentPayload[] = [];
+        for (const a of attRows.slice(0, 6)) {
+          const loaded = await readAttachmentPayload(a);
+          if (loaded) out.push(loaded);
+        }
+        return out;
+      };
+
+      const findCompanionAttachments = async (
+        baseRow: (typeof rows)[number],
+        direction: "after" | "before",
+      ): Promise<AttachmentPayload[]> => {
+        const baseMs = appleDateToUnixMs(baseRow.msgDate);
+        const query =
+          direction === "after"
+            ? `select m.ROWID as rowid, m.text as text, m.attributedBody as attributedBody, m.date as msgDate,
+                      m.is_from_me as isFromMe, h.id as senderHandle
+               from message m
+               join chat_message_join cmj on cmj.message_id = m.ROWID
+               left join handle h on h.ROWID = m.handle_id
+               where cmj.chat_id = ?1 and m.ROWID > ?2 and m.associated_message_type = 0
+               order by m.ROWID asc
+               limit 6`
+            : `select m.ROWID as rowid, m.text as text, m.attributedBody as attributedBody, m.date as msgDate,
+                      m.is_from_me as isFromMe, h.id as senderHandle
+               from message m
+               join chat_message_join cmj on cmj.message_id = m.ROWID
+               left join handle h on h.ROWID = m.handle_id
+               where cmj.chat_id = ?1 and m.ROWID < ?2 and m.associated_message_type = 0
+               order by m.ROWID desc
+               limit 6`;
+        const neighbors = db
+          .query<
+            {
+              rowid: number;
+              text: string | null;
+              attributedBody: Uint8Array | null;
+              msgDate: number | null;
+              isFromMe: number;
+              senderHandle: string | null;
+            },
+            [number, number]
+          >(query)
+          .all(baseRow.chatId, baseRow.rowid);
+        const baseText = cleanMessageText(baseRow.text) || decodeAttributedBody(baseRow.attributedBody);
+        const collected: AttachmentPayload[] = [];
+        for (const nb of neighbors) {
+          if (consumedAttachmentRowIds.has(nb.rowid)) continue;
+          const nbText = cleanMessageText(nb.text) || decodeAttributedBody(nb.attributedBody);
+          const sameSender =
+            nb.isFromMe === baseRow.isFromMe &&
+            (nb.isFromMe === 1 || (nb.senderHandle ?? "") === (baseRow.senderHandle ?? ""));
+          if (!sameSender) {
+            // In self-DMs ("Note to Self"), Messages.app interleaves an is_from_me=0 echo of the
+            // exact same text/attachment between sent rows; skip echoes instead of stopping early.
+            if (!nbText || (baseText && nbText === baseText)) continue;
+            break;
+          }
+          if (nbText) break; // Stop at the next/previous text bubble from the same sender.
+          const nbMs = appleDateToUnixMs(nb.msgDate);
+          if (baseMs && nbMs && Math.abs(nbMs - baseMs) > COMPANION_LOOKBACK_MS) break;
+          const nbAtts = await loadAttachmentsForRow(nb.rowid);
+          if (nbAtts.length > 0) {
+            consumedAttachmentRowIds.add(nb.rowid);
+            if (direction === "after") lastRowId = Math.max(lastRowId, nb.rowid);
+            collected.push(...nbAtts);
+            if (collected.length >= 6) break;
+          }
+        }
+        return collected.slice(0, 6);
+      };
+
       for (const row of rows) {
         lastRowId = Math.max(lastRowId, row.rowid);
-        const text = (row.text?.trim() || decodeAttributedBody(row.attributedBody)).trim();
+        const text = cleanMessageText(row.text) || decodeAttributedBody(row.attributedBody);
         if (!text) continue;
         if (seenRecently(`${row.chatGuid}\0${text}`)) continue;
 
@@ -389,34 +588,31 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           .reverse();
         const recentMessages = recentRows
           .map((r) => {
-            const body = (r.text?.trim() || decodeAttributedBody(r.attributedBody)).trim();
+            const body = cleanMessageText(r.text) || decodeAttributedBody(r.attributedBody);
             const who = r.isFromMe ? "Me" : contacts.enrich(r.handle || "Guest").displayName || "Guest";
             return body ? { sender: who, text: body } : null;
           })
           .filter((x): x is { sender: string; text: string } => Boolean(x));
 
-        // Read inbound attachments on this message.
-        const attRows = db
-          .query<{ filename: string | null; mime: string | null; name: string | null }, [number]>(
-            `select a.filename as filename, a.mime_type as mime, a.transfer_name as name
-             from message_attachment_join maj
-             join attachment a on a.ROWID = maj.attachment_id
-             where maj.message_id = ?1`,
-          )
-          .all(row.rowid);
-        const attachments: AttachmentPayload[] = [];
-        for (const a of attRows.slice(0, 4)) {
-          if (!a.filename) continue;
-          const abs = expandTilde(a.filename);
-          if (!existsSync(abs)) continue;
-          const st = statSync(abs);
-          if (!st.isFile() || st.size === 0 || st.size > MAX_ATTACHMENT_BYTES) continue;
-          attachments.push({
-            name: a.name || basename(abs),
-            mimeType: a.mime || "application/octet-stream",
-            dataBase64: readFileSync(abs).toString("base64"),
-          });
+        // Read inbound attachments on this message, plus any companion image/file bubble sent in
+        // the same gesture (Messages.app frequently writes text + photo as two adjacent rows).
+        let attachments = await loadAttachmentsForRow(row.rowid);
+        if (attachments.length === 0) {
+          attachments = await findCompanionAttachments(row, "after");
         }
+        if (attachments.length === 0) {
+          // Wait briefly in case Messages.app is still flushing the companion image row/file.
+          await new Promise((r) => setTimeout(r, COMPANION_WAIT_MS));
+          attachments = await loadAttachmentsForRow(row.rowid);
+          if (attachments.length === 0) {
+            attachments = await findCompanionAttachments(row, "after");
+          }
+        }
+        if (attachments.length === 0) {
+          // Also check an immediately preceding image-only bubble (e.g. photo sent, then "@tag add this").
+          attachments = await findCompanionAttachments(row, "before");
+        }
+        if (consumedAttachmentRowIds.size > 200) consumedAttachmentRowIds.clear();
 
         const res = await ingestMessage(cfg, {
           externalChatId: row.chatGuid,
@@ -431,7 +627,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
         });
         if (res.triggered) {
           console.log(
-            `[imessage] Triggered turn ${res.turnId} in "${chatTitle}" (${res.guestMode ? "guest-contained" : "workspace"})`,
+            `[imessage] Triggered turn ${res.turnId} in "${chatTitle}" (${res.guestMode ? "guest-contained" : "workspace"}, ${attachments.length} attachment(s))`,
           );
         }
       }

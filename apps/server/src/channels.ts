@@ -1,5 +1,5 @@
 /**
- * Channel primitives for iMessage, WhatsApp, and Slack bridging on Zo Feed server:
+ * Channel primitives for iMessage, WhatsApp, and Slack bridging on Pronto server:
  * - Tag matching (`@pronto`, `#pronto`, `pronto:`, or DM without tag)
  * - Contact normalization & enrichment across platforms
  * - Guest containment prompt framing (single-Space boundary vs full Zo workspace context)
@@ -57,6 +57,7 @@ export type ChannelChatRow = {
 };
 
 export type ChannelAttachment = {
+  artifactId?: string | undefined;
   name: string;
   mimeType: string;
   dataBase64?: string | undefined;
@@ -142,6 +143,44 @@ export type ChannelContactSummary = {
   linkedPersonName: string | null;
 };
 
+export type ChannelNotificationRow = {
+  id: string;
+  channel_id: string;
+  chat_id: string | null;
+  space_id: string | null;
+  tag: string;
+  title: string;
+  schedule_label: string;
+  description: string;
+  enabled: boolean;
+  source_kind: string | null;
+  source_id: string | null;
+  last_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ChannelNotificationSummary = {
+  id: string;
+  channelId: string;
+  channelKind: ChannelKind;
+  channelName: string;
+  triggerTag: string;
+  chatId: string | null;
+  chatTitle: string | null;
+  spaceId: string | null;
+  spaceName: string | null;
+  spaceHandle: string | null;
+  tag: string;
+  title: string;
+  scheduleLabel: string;
+  description: string;
+  enabled: boolean;
+  sourceKind: string | null;
+  sourceId: string | null;
+  lastSentAt: string | null;
+};
+
 export const VALID_CHANNEL_KINDS = new Set<ChannelKind>(["imessage", "whatsapp", "slack"]);
 
 export const CHANNEL_ONLINE_MS = 45_000;
@@ -211,7 +250,7 @@ export function matchChannelTrigger(
   dmWithoutTag: boolean,
   slackBotUserId?: string | null,
 ): { matched: boolean; cleanedText: string } {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/[\uFFFC\uFFFD]/gu, "").trim();
   if (!trimmed) return { matched: false, cleanedText: "" };
   const word = triggerTag.replace(/^[#@!]+/u, "").replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const patterns: RegExp[] = [
@@ -256,6 +295,10 @@ export function buildChannelPrompt(input: {
   recentSpacePosts: Array<{ author: string; text: string; createdAt: string }>;
   spaceResources: Array<{ label: string; href: string | null; type: string; description: string | null }>;
   attachmentNames: string[];
+  attachments?: Array<{ artifactId?: string | undefined; name: string; mimeType: string }> | undefined;
+  delivery?: "zo" | "pull" | undefined;
+  selfFunctionId?: string | null | undefined;
+  availableSpaces?: Array<{ id: string; name: string; handle: string }> | undefined;
 }): string {
   const channelLabel =
     input.channelKind === "imessage" ? "iMessage" : input.channelKind === "whatsapp" ? "WhatsApp" : "Slack";
@@ -277,6 +320,25 @@ export function buildChannelPrompt(input: {
       `You are answering a verified workspace member (${input.senderName}) from ${channelLabel} chat "${input.chatTitle}" mapped to Space "${input.spaceName}" (${input.spaceId}).`,
       `You have full Zo workspace context and tools. Keep your reply concise and ready to send directly in ${channelLabel}.`,
     );
+    if (input.delivery === "zo") {
+      const fn = input.selfFunctionId ? `function_id ${input.selfFunctionId}, ` : "";
+      lines.push(
+        `- To read or post to Pronto Spaces, invoke the Zo Function "Pronto server" (${fn}contract version 1) with {"action": "<name>", "input": {...}}:`,
+        `  - {"action": "cloud.post.create", "input": {"text": "...", "destinationId": "<space id>", "artifactIds": ["<artifactId>"]}} posts text and/or attachments to any Space.`,
+        `  - {"action": "cloud.artifact.read", "input": {"artifactId": "<artifactId>", "address": true}} returns a temporary URL to view/download an attached file.`,
+        `  - {"action": "cloud.state.read", "input": {"scopeId": "<space id>", "limit": 20}} reads recent Posts in a Space.`,
+      );
+    } else if (input.delivery === "pull") {
+      lines.push(
+        `- To post text or attached images/files into any Space, call \`pronto_post_create\` with \`destinationId\`, \`text\`, and \`artifactIds\` (from the attachments listed below) or \`attachments\`.`,
+      );
+    }
+    if (input.availableSpaces?.length) {
+      lines.push(``, `Workspace Spaces you can post to:`);
+      for (const sp of input.availableSpaces.slice(0, 30)) {
+        lines.push(`- ${sp.name} (@${sp.handle}, id: ${sp.id})`);
+      }
+    }
   }
 
   lines.push(
@@ -308,8 +370,22 @@ export function buildChannelPrompt(input: {
     }
   }
 
-  if (input.attachmentNames.length) {
-    lines.push(``, `Attachments in this message: ${input.attachmentNames.join(", ")}`);
+  const detailedAttachments: Array<{ name: string; mimeType: string; artifactId?: string | undefined }> =
+    input.attachments?.length
+      ? input.attachments
+      : input.attachmentNames.map((name) => ({ name, mimeType: "application/octet-stream" }));
+  if (detailedAttachments.length) {
+    lines.push(``, `Attachments in this message:`);
+    for (const att of detailedAttachments) {
+      lines.push(
+        `- ${att.name} (${att.mimeType}${att.artifactId ? `, artifactId: ${att.artifactId}` : ""})`,
+      );
+    }
+    if (detailedAttachments.some((a) => a.artifactId)) {
+      lines.push(
+        `To add any of these attachments to a Space (including another Space like Design), pass their \`artifactId\` in \`artifactIds\` when calling \`pronto_post_create\` or \`cloud.post.create\`.`,
+      );
+    }
   }
 
   lines.push(
