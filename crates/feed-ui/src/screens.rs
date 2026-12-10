@@ -55,23 +55,6 @@ pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) 
             else {
                 return out.child(empty_note("This Topic is unavailable.", t));
             };
-            let matching_notifs = notifications_for_topic(feed, topic);
-            if !matching_notifs.is_empty() {
-                out = out.child(
-                    col()
-                        .w_full()
-                        .px(gutter(t, false))
-                        .pt(12.0)
-                        .pb(4.0)
-                        .child(custom_notifications_section(
-                            feed,
-                            &matching_notifs,
-                            s.now_ms,
-                            t,
-                            false,
-                        )),
-                );
-            }
             out.child(posts(
                 s,
                 feed.threads_in_topic(topic),
@@ -135,25 +118,6 @@ fn feed_screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             .iter()
             .find(|tp| tp.name.eq_ignore_ascii_case(topic_name) || tp.id == *topic_name)
     });
-    if let Some(topic) = active_topic_obj {
-        let matching_notifs = notifications_for_topic(feed, topic);
-        if !matching_notifs.is_empty() {
-            out = out.child(
-                col()
-                    .w_full()
-                    .px(gutter(t, phone))
-                    .pt(12.0)
-                    .pb(4.0)
-                    .child(custom_notifications_section(
-                        feed,
-                        &matching_notifs,
-                        s.now_ms,
-                        t,
-                        false,
-                    )),
-            );
-        }
-    }
     let list = if let Some(topic) = active_topic_obj
         && (s.net.is_none() || !s.extra_columns.is_empty())
     {
@@ -504,26 +468,6 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                 );
             }
             page = page.child(chips);
-        }
-    }
-
-    // Custom notifications routed through this Space / tag.
-    if actor.is_space() {
-        let space_notifs = notifications_for_space(feed, actor);
-        if !space_notifs.is_empty() {
-            page = page.child(
-                col()
-                    .w_full()
-                    .px(g)
-                    .pb(14.0)
-                    .child(custom_notifications_section(
-                        feed,
-                        &space_notifs,
-                        s.now_ms,
-                        t,
-                        false,
-                    )),
-            );
         }
     }
 
@@ -1619,7 +1563,7 @@ fn norm_tag_key(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn notifications_for_space<'a>(
+pub(crate) fn notifications_for_space<'a>(
     feed: &'a FeedState,
     space: &Actor,
 ) -> Vec<&'a feed_model::ChannelNotificationSummary> {
@@ -1638,7 +1582,7 @@ fn notifications_for_space<'a>(
         .collect()
 }
 
-fn notifications_for_topic<'a>(
+pub(crate) fn notifications_for_topic<'a>(
     feed: &'a FeedState,
     topic: &feed_model::Topic,
 ) -> Vec<&'a feed_model::ChannelNotificationSummary> {
@@ -1658,7 +1602,7 @@ fn notifications_for_topic<'a>(
         .collect()
 }
 
-fn custom_notifications_section(
+pub(crate) fn custom_notifications_section(
     feed: &FeedState,
     items: &[&feed_model::ChannelNotificationSummary],
     now_ms: i64,
@@ -2512,12 +2456,36 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
     // 6. Resources & About
     let mut about = col().w_full().px(g).py(18.0).gap(12.0);
     if let Some(update) = &s.available_update {
-        let dl_url = update.download_url.clone();
         let ver = update.version.clone();
-        let subtitle = if ver.is_empty() {
-            "A newer version of Pronto is ready to download.".to_owned()
-        } else {
-            format!("Pronto {ver} is ready to download.")
+        let (title_text, subtitle, cta_text) = match &s.update_install {
+            crate::app_update::UpdateInstallState::Downloading => (
+                "Updating Pronto",
+                if ver.is_empty() {
+                    "Downloading the latest update…".to_owned()
+                } else {
+                    format!("Downloading Pronto {ver}…")
+                },
+                "Downloading…",
+            ),
+            crate::app_update::UpdateInstallState::Installing => (
+                "Installing update",
+                "Replacing app bundle and restarting Pronto…".to_owned(),
+                "Restarting…",
+            ),
+            crate::app_update::UpdateInstallState::Failed(err) => (
+                "Update failed",
+                err.clone(),
+                "Retry",
+            ),
+            crate::app_update::UpdateInstallState::Idle => (
+                "Update available",
+                if ver.is_empty() {
+                    "A newer version of Pronto is ready to install.".to_owned()
+                } else {
+                    format!("Pronto {ver} is ready to install and restart.")
+                },
+                "Update & restart",
+            ),
         };
         about = about.child(
             row()
@@ -2533,24 +2501,23 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                 .hover_fill(t.hover)
                 .border(1.0, t.line)
                 .role("button")
-                .label(format!("Download Pronto {ver} update"))
-                .focusable(true)
-                .on_press_tx(move |s: &mut State, tx| {
-                    tx.open_url(&dl_url).ok();
-                    if ver.is_empty() {
-                        s.show_notice("Downloading Pronto update…");
-                    } else {
-                        s.show_notice(format!("Downloading Pronto {ver}…"));
-                    }
+                .label(if ver.is_empty() {
+                    "Update and restart Pronto".to_owned()
+                } else {
+                    format!("Update and restart Pronto {ver}")
                 })
-                .child(icon(&glyphs::DOWNLOAD, 19.0).color(t.link))
+                .focusable(true)
+                .on_press(|s: &mut State| {
+                    crate::app_update::install_update(s);
+                })
+                .child(icon(&glyphs::UPDATE, 19.0).color(t.link))
                 .child(
                     col()
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
                         .gap(1.0)
-                        .child(text("Update available").font(t.ty.small_strong).color(t.text))
+                        .child(text(title_text).font(t.ty.small_strong).color(t.text))
                         .child(text(subtitle).font(t.ty.tiny).color(t.muted).truncate()),
                 )
                 .child(
@@ -2559,8 +2526,16 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                         .px(12.0)
                         .radius(15.0)
                         .center()
-                        .fill(t.text)
-                        .child(text("Download").font(t.ty.tiny).color(t.canvas)),
+                        .fill(if s.update_install.is_busy() {
+                            t.hover
+                        } else {
+                            t.text
+                        })
+                        .child(text(cta_text).font(t.ty.tiny).color(if s.update_install.is_busy() {
+                            t.muted
+                        } else {
+                            t.canvas
+                        })),
                 ),
         );
     }

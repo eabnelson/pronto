@@ -339,7 +339,12 @@ impl VideoPool {
 
 /// Resolves a raw attachment URL plus optional Bearer token for native same-origin requests.
 fn resolve_media_target(s: &State, raw_url: &str) -> Option<(String, Option<String>)> {
-    if raw_url.starts_with("https://") || raw_url.starts_with("http://") {
+    if raw_url.starts_with("https://")
+        || raw_url.starts_with("http://")
+        || raw_url.starts_with("file://")
+        || raw_url.starts_with("data:")
+        || raw_url.starts_with("blob:")
+    {
         Some((raw_url.to_owned(), None))
     } else if raw_url.starts_with('/') {
         let Some(net) = &s.net else {
@@ -392,6 +397,15 @@ pub fn want(s: &mut State) {
             }
         }
     }
+    if let Some(composer) = &s.composer {
+        for att in &composer.attachments {
+            if let Some(url) = &att.video_preview_url
+                && !url.is_empty()
+            {
+                urls.push(url.clone());
+            }
+        }
+    }
     let mut seen = BTreeSet::new();
     for url in urls.into_iter().filter(|u| seen.insert(u.clone())).take(MAX_PRELOAD) {
         if !s.videos.clips.contains_key(&url)
@@ -431,6 +445,17 @@ pub fn pause(s: &mut State, raw_url: &str) {
     if s.videos.active.as_deref() == Some(raw_url) {
         s.videos.active = None;
     }
+}
+
+/// Pauses and evicts a video clip (used when removing a local draft video preview).
+pub fn remove(s: &mut State, raw_url: &str) {
+    pause(s, raw_url);
+    s.videos.clips.remove(raw_url);
+    s.videos.engaged.remove(raw_url);
+    s.videos.user_muted.remove(raw_url);
+    s.videos.scrubbing.remove(raw_url);
+    s.videos.fallback_attempted.remove(raw_url);
+    s.videos.snapshots.remove(raw_url);
 }
 
 /// Toggles Play / Pause for `raw_url`.

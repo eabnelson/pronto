@@ -266,6 +266,12 @@ pub fn maybe_auto_start_saved_relays(s: &mut State) {
     let _ = s;
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn stop_all_relays() {
+    #[cfg(target_os = "macos")]
+    platform::stop_all_relays();
+}
+
 pub fn relaunch_app(s: &State) {
     #[cfg(target_os = "macos")]
     {

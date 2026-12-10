@@ -32,7 +32,15 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
     let [top, _, bottom, _] = cx.safe_area();
     let keyboard = cx.keyboard_inset();
     let Some(feed) = &s.feed else {
-        return status(s, t, height, top, bottom, keyboard);
+        return status(
+            s,
+            t,
+            height,
+            top,
+            bottom,
+            keyboard,
+            cx.is_reduced_motion() || cx.system_reduced_motion(),
+        );
     };
     let wide_layout = width >= t.size.wide_from;
     let wide_top = top + DESKTOP_TOP_INSET;
@@ -92,15 +100,27 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
     if s.post_menu.is_some() && s.modal.is_none() {
         frame = frame.child(crate::post::post_menu_overlay(s, feed, t, width));
     }
+    let vp = modals::Viewport {
+        width,
+        height,
+        top,
+        bottom,
+        keyboard,
+    };
+    if s.modal.is_none()
+        && s.reply.as_ref().is_some_and(|r| r.open)
+        && let Some(pop) =
+            crate::composer::reply_suggestions_overlay(s, feed, t, vp, cx.caret("reply/input"))
+    {
+        frame = frame.child(pop);
+    }
     if s.modal.is_some() {
-        let vp = modals::Viewport {
-            width,
-            height,
-            top,
-            bottom,
-            keyboard,
+        let composer_caret = if matches!(s.modal, Some(Modal::Composer)) {
+            cx.caret("composer/input")
+        } else {
+            None
         };
-        frame = frame.child(modals::overlay(s, feed, t, vp));
+        frame = frame.child(modals::overlay(s, feed, t, vp, composer_caret));
     }
     if let Some(notice) = &s.notice {
         frame = frame.child(toast(notice, t, width, top));
@@ -114,6 +134,7 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
     let main = if multi {
         let available = (width - rail).max(320.0);
         let gap = 18.0;
+        let half_gap = gap * 0.5;
         let count = 1 + s.extra_columns.len();
         let per_col = (available - 48.0 - (count.saturating_sub(1) as f32) * gap) / (count as f32);
         let col_w = per_col.clamp(420.0, 560.0).min(available - 48.0).max(320.0);
@@ -122,31 +143,72 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
         let mut track = row()
             .key("deck/track")
             .h_full()
-            .pl(side_pad)
-            .pr(side_pad)
-            .gap(gap)
+            .child(
+                el().key("deck/pad-left")
+                    .w(side_pad)
+                    .h_full()
+                    .hit()
+                    .wheel_scrolls("panel/scroll"),
+            )
             .child(
                 col()
                     .key("column")
                     .w(col_w)
                     .h_full()
+                    .hit()
+                    .wheel_scrolls("panel/scroll")
                     .child(header(s, feed, t, top))
                     .child(panel(s, feed, t, keyboard, col_w)),
             );
+        let mut prev_scroll_key = "panel/scroll".to_owned();
         for (i, col_item) in s.extra_columns.iter().enumerate() {
-            track = track.child(extra_column(
-                s, feed, col_item, i + 1, col_w, t, top, keyboard,
-            ));
+            let next_scroll_key = extra_column_scroll_key(col_item.id);
+            track = track
+                .child(
+                    el().key(format!("deck/gap/{i}/left"))
+                        .w(half_gap)
+                        .h_full()
+                        .hit()
+                        .wheel_scrolls(prev_scroll_key),
+                )
+                .child(
+                    el().key(format!("deck/gap/{i}/right"))
+                        .w(half_gap)
+                        .h_full()
+                        .hit()
+                        .wheel_scrolls(next_scroll_key.clone()),
+                )
+                .child(extra_column(
+                    s, feed, col_item, i + 1, col_w, t, top, keyboard,
+                ));
+            prev_scroll_key = next_scroll_key;
         }
-        row().w_full().h_full().child(el().w(rail).h_full()).child(
-            row()
-                .key("deck/scroll")
-                .grow(1.0)
-                .min_w(0.0)
+        track = track.child(
+            el().key("deck/pad-right")
+                .w(side_pad)
                 .h_full()
-                .scroll_x()
-                .child(track),
-        )
+                .hit()
+                .wheel_scrolls(prev_scroll_key),
+        );
+        row()
+            .w_full()
+            .h_full()
+            .child(
+                el().key("deck/rail-spacer")
+                    .w(rail)
+                    .h_full()
+                    .hit()
+                    .wheel_scrolls("panel/scroll"),
+            )
+            .child(
+                row()
+                    .key("deck/scroll")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h_full()
+                    .scroll_x()
+                    .child(track),
+            )
     } else {
         let recent = width >= t.size.recent_from;
         let column = t.size.column.min(width - rail - 48.0);
@@ -154,14 +216,21 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
         let left = ((width - column) / 2.0)
             .min(width - 24.0 - group)
             .max(rail + 24.0);
-        let mut single = row().w_full().h_full().child(el().w(left).h_full()).child(
-            col()
-                .key("column")
-                .w(column)
-                .h_full()
-                .child(header(s, feed, t, top))
-                .child(panel(s, feed, t, keyboard, column)),
-        );
+        let mut single = row()
+            .key("single/viewport")
+            .w_full()
+            .h_full()
+            .hit()
+            .wheel_scrolls("panel/scroll")
+            .child(el().w(left).h_full())
+            .child(
+                col()
+                    .key("column")
+                    .w(column)
+                    .h_full()
+                    .child(header(s, feed, t, top))
+                    .child(panel(s, feed, t, keyboard, column)),
+            );
         if recent {
             single = single.child(col().h_full().child(recently_used(s, feed, t, top)));
         }
@@ -331,42 +400,65 @@ fn header(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
                 },
             ),
         ),
+        Route::Feed => {
+            if let Some(topic) = active_topic_for_feed(s, feed) {
+                let topic_notifs = screens::notifications_for_topic(feed, topic);
+                if !topic_notifs.is_empty() {
+                    let any_enabled = topic_notifs.iter().any(|n| n.enabled);
+                    bar.child(notif_header_button(
+                        "topic/notif-btn",
+                        38.0,
+                        &glyphs::BELL,
+                        if any_enabled { t.link } else { t.text },
+                        s.space_notif_open,
+                        topic_notifs.len(),
+                        format!(
+                            "Custom notifications ({} configured)",
+                            topic_notifs.len()
+                        ),
+                        t,
+                    ))
+                } else {
+                    bar
+                }
+            } else {
+                bar
+            }
+        }
         Route::Profile(id) => {
             if let Some(actor) = feed.actor(id)
                 && actor.is_space()
             {
                 let level = s.space_notification_level(feed, id);
-                let glyph = if level == "off" {
+                let space_notifs = screens::notifications_for_space(feed, actor);
+                let any_custom_active = space_notifs.iter().any(|n| n.enabled);
+                let glyph = if level == "off" && !any_custom_active {
                     &glyphs::BELL_OFF
                 } else {
                     &glyphs::BELL
                 };
-                bar.child(
-                    row()
-                        .key("space/notif-btn")
-                        .size(38.0, 38.0)
-                        .radius(8.0)
-                        .center()
-                        .fill(if s.space_notif_open {
-                            t.raised
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover_fill(t.raised)
-                        .role("button")
-                        .label("Space notifications")
-                        .focusable(true)
-                        .on_press(|s: &mut State| {
-                            let next = !s.space_notif_open;
-                            s.close_popovers();
-                            s.space_notif_open = next;
-                        })
-                        .child(icon(glyph, 20.0).color(if level == "all" {
-                            t.link
-                        } else {
-                            t.text
-                        })),
-                )
+                let label = if space_notifs.is_empty() {
+                    "Space notifications".to_owned()
+                } else {
+                    format!(
+                        "Space notifications ({} custom)",
+                        space_notifs.len()
+                    )
+                };
+                bar.child(notif_header_button(
+                    "space/notif-btn",
+                    38.0,
+                    glyph,
+                    if level == "all" || any_custom_active {
+                        t.link
+                    } else {
+                        t.text
+                    },
+                    s.space_notif_open,
+                    space_notifs.len(),
+                    label,
+                    t,
+                ))
             } else {
                 bar
             }
@@ -429,6 +521,10 @@ fn column_close_button(key: &str, col_idx: usize, t: &Theme) -> El {
         .child(icon(&glyphs::CLOSE, 18.0).color(t.muted))
 }
 
+fn extra_column_scroll_key(id: u64) -> String {
+    format!("deck/extra/{id}/scroll")
+}
+
 fn extra_column(
     s: &State,
     feed: &FeedState,
@@ -483,6 +579,7 @@ fn extra_column(
             t,
         ));
 
+    let scroll_key = extra_column_scroll_key(col_item.id);
     let body = col()
         .key(format!("deck/extra/{}/panel", col_item.id))
         .w_full()
@@ -495,17 +592,24 @@ fn extra_column(
         .fill(t.canvas)
         .child(
             col()
+                .key(scroll_key.clone())
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .child(screens::column_screen(s, feed, &col_item.kind, t).pb(40.0)),
+                .child(
+                    screens::column_screen(s, feed, &col_item.kind, t)
+                        .key(format!("deck/extra/{}/content", col_item.id))
+                        .pb(40.0),
+                ),
         );
 
     col()
         .key(format!("deck/extra/{}", col_item.id))
         .w(col_w)
         .h_full()
+        .hit()
+        .wheel_scrolls(scroll_key)
         .child(header_bar)
         .child(body)
 }
@@ -525,11 +629,8 @@ fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32, container_w: f32
     if let Link::Offline(why) = &s.link {
         panel = panel.child(offline_banner(why, t));
     }
-    if s.space_notif_open
-        && let Route::Profile(id) = &s.route
-        && feed.actor(id).is_some_and(|a| a.is_space())
-    {
-        panel = panel.child(space_notif_drawer(s, feed, id, t));
+    if let Some(drawer) = active_notif_drawer(s, feed, t) {
+        panel = panel.child(drawer);
     }
     let scroll_y = s.feed_scroll_y.clone();
     let has_pending = !s.pending_new_posts.is_empty();
@@ -1071,11 +1172,120 @@ fn add_column_popover(
         .child(card)
 }
 
+fn active_topic_for_feed<'a>(s: &State, feed: &'a FeedState) -> Option<&'a feed_model::Topic> {
+    let topic_name = s.active_topic.as_ref()?;
+    feed.topics
+        .iter()
+        .find(|tp| tp.name.eq_ignore_ascii_case(topic_name) || tp.id == *topic_name)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn notif_header_button(
+    key: &'static str,
+    size: f32,
+    glyph: &'static Icon,
+    tint: Color,
+    open: bool,
+    custom_count: usize,
+    label: String,
+    t: &Theme,
+) -> El {
+    let mut btn = row()
+        .key(key)
+        .size(size, size)
+        .radius(8.0)
+        .center()
+        .fill(if open { t.raised } else { Color::TRANSPARENT })
+        .hover_fill(t.raised)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .on_press(|s: &mut State| {
+            let next = !s.space_notif_open;
+            s.close_popovers();
+            s.space_notif_open = next;
+        })
+        .child(icon(glyph, 20.0).color(tint));
+    if custom_count > 0 {
+        let badge_text = if custom_count > 9 {
+            "9+".to_owned()
+        } else {
+            custom_count.to_string()
+        };
+        let badge_w = if badge_text.len() > 1 { 20.0 } else { 15.0 };
+        let badge_x = (size - badge_w - 2.0).max(0.0);
+        btn = btn.child(
+            row()
+                .key(format!("{key}/badge"))
+                .w(badge_w)
+                .h(15.0)
+                .radius(7.5)
+                .center()
+                .fill(t.link)
+                .border(1.5, t.canvas)
+                .absolute(badge_x, 3.0)
+                .child(
+                    text(badge_text)
+                        .font(TextStyle::new(9.5, 700.0))
+                        .color(Color::WHITE),
+                ),
+        );
+    }
+    btn
+}
+
+fn active_notif_drawer(s: &State, feed: &FeedState, t: &Theme) -> Option<El> {
+    if !s.space_notif_open {
+        return None;
+    }
+    match &s.route {
+        Route::Profile(id) if feed.actor(id).is_some_and(|a| a.is_space()) => {
+            Some(space_notif_drawer(s, feed, id, t))
+        }
+        Route::Feed => {
+            let topic = active_topic_for_feed(s, feed)?;
+            let notifs = screens::notifications_for_topic(feed, topic);
+            if notifs.is_empty() {
+                None
+            } else {
+                Some(topic_notif_drawer(s, feed, &notifs, t))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn topic_notif_drawer(
+    s: &State,
+    feed: &FeedState,
+    notifs: &[&feed_model::ChannelNotificationSummary],
+    t: &Theme,
+) -> El {
+    col()
+        .key("topic-notif/list")
+        .w_full()
+        .max_h(360.0)
+        .scroll(ScrollSpec::default())
+        .px(16.0)
+        .py(12.0)
+        .fill(t.surface)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(screens::custom_notifications_section(
+            feed, notifs, s.now_ms, t, false,
+        ))
+}
+
 fn space_notif_drawer(s: &State, feed: &FeedState, space_id: &str, t: &Theme) -> El {
     let current = s.space_notification_level(feed, space_id);
+    let space_notifs = feed
+        .actor(space_id)
+        .map(|actor| screens::notifications_for_space(feed, actor))
+        .unwrap_or_default();
     let mut menu = col()
         .key("space-notif/list")
         .w_full()
+        .max_h(440.0)
+        .scroll(ScrollSpec::default())
         .px(16.0)
         .py(10.0)
         .gap(2.0)
@@ -1132,6 +1342,23 @@ fn space_notif_drawer(s: &State, feed: &FeedState, space_id: &str, t: &Theme) ->
                     el()
                 }),
         );
+    }
+    if !space_notifs.is_empty() {
+        menu = menu
+            .child(el().w_full().h(1.0).my(8.0).fill(t.line))
+            .child(
+                col()
+                    .w_full()
+                    .px(6.0)
+                    .pb(4.0)
+                    .child(screens::custom_notifications_section(
+                        feed,
+                        &space_notifs,
+                        s.now_ms,
+                        t,
+                        false,
+                    )),
+            );
     }
     menu
 }
@@ -1552,33 +1779,40 @@ fn sidebar(
 
     let mut footer = col().w_full().pt(8.0).gap(4.0);
     if let Some(update) = &s.available_update {
-        let dl_url = update.download_url.clone();
         let ver = update.version.clone();
-        let a11y_label = if ver.is_empty() {
-            "Download new Pronto update".to_owned()
-        } else {
-            format!("Download Pronto {ver} update")
+        let (row_label, a11y_label) = match &s.update_install {
+            crate::app_update::UpdateInstallState::Downloading => (
+                "Updating…",
+                "Downloading Pronto update".to_owned(),
+            ),
+            crate::app_update::UpdateInstallState::Installing => (
+                "Restarting…",
+                "Installing Pronto update and restarting".to_owned(),
+            ),
+            _ => (
+                "Update",
+                if ver.is_empty() {
+                    "Update and restart Pronto".to_owned()
+                } else {
+                    format!("Update and restart Pronto {ver}")
+                },
+            ),
         };
-        let lead = icon(&glyphs::DOWNLOAD, 20.0).color(t.link);
+        let lead = icon(&glyphs::UPDATE, 20.0).color(t.link);
         let update_btn = plain_nav_row(
             s,
             t,
             open,
             sidebar_w,
             "nav/update",
-            "Update",
+            row_label,
             false,
             lead,
         )
-            .label(a11y_label)
-            .on_press_tx(move |s: &mut State, tx| {
-                tx.open_url(&dl_url).ok();
-                if ver.is_empty() {
-                    s.show_notice("Downloading Pronto update…");
-                } else {
-                    s.show_notice(format!("Downloading Pronto {ver}…"));
-                }
-            });
+        .label(a11y_label)
+        .on_press(|s: &mut State| {
+            crate::app_update::install_update(s);
+        });
         footer = footer.child(update_btn);
     }
 
@@ -1627,13 +1861,14 @@ fn sidebar(
         nav = nav.fill(t.canvas);
         return nav;
     }
-    nav.on_hover_change(|s: &mut State, on: bool, _| {
-        s.sidebar_hovered = on;
-        if !on && !s.settings_open && !s.workspace_menu_open {
-            s.brand_hovered = false;
-            s.hovered_nav = None;
-        }
-    })
+    nav.wheel_scrolls("panel/scroll")
+        .on_hover_change(|s: &mut State, on: bool, _| {
+            s.sidebar_hovered = on;
+            if !on && !s.settings_open && !s.workspace_menu_open {
+                s.brand_hovered = false;
+                s.hovered_nav = None;
+            }
+        })
 }
 
 /// Studio logo + name in the sidebar's top header band, matching page title size and alignment
@@ -2317,21 +2552,55 @@ fn phone(
     let trailing = match &s.route {
         Route::Profile(id) if feed.actor(id).is_some_and(|a| a.is_space()) => {
             let level = s.space_notification_level(feed, id);
-            icon_button(
+            let space_notifs = feed
+                .actor(id)
+                .map(|actor| screens::notifications_for_space(feed, actor))
+                .unwrap_or_default();
+            let any_custom_active = space_notifs.iter().any(|n| n.enabled);
+            let glyph = if level == "off" && !any_custom_active {
+                &glyphs::BELL_OFF
+            } else {
+                &glyphs::BELL
+            };
+            let label = if space_notifs.is_empty() {
+                "Space notifications".to_owned()
+            } else {
+                format!("Space notifications ({} custom)", space_notifs.len())
+            };
+            notif_header_button(
                 "phone/space-notif",
-                if level == "off" {
-                    &glyphs::BELL_OFF
+                44.0,
+                glyph,
+                if level == "all" || any_custom_active {
+                    t.link
                 } else {
-                    &glyphs::BELL
+                    t.text
                 },
-                "Space notifications",
+                s.space_notif_open,
+                space_notifs.len(),
+                label,
                 t,
             )
-            .on_press(|s: &mut State| {
-                let next = !s.space_notif_open;
-                s.close_popovers();
-                s.space_notif_open = next;
-            })
+        }
+        Route::Feed
+            if active_topic_for_feed(s, feed)
+                .is_some_and(|tp| !screens::notifications_for_topic(feed, tp).is_empty()) =>
+        {
+            let topic = active_topic_for_feed(s, feed);
+            let notifs = topic
+                .map(|tp| screens::notifications_for_topic(feed, tp))
+                .unwrap_or_default();
+            let any_enabled = notifs.iter().any(|n| n.enabled);
+            notif_header_button(
+                "phone/topic-notif",
+                44.0,
+                &glyphs::BELL,
+                if any_enabled { t.link } else { t.text },
+                s.space_notif_open,
+                notifs.len(),
+                format!("Custom notifications ({} configured)", notifs.len()),
+                t,
+            )
         }
         Route::Spaces if feed.is_owner => {
             icon_button("phone/new-space", &glyphs::PLUS, "New space", t).on_press_tx(
@@ -2387,11 +2656,8 @@ fn phone(
     if let Link::Offline(why) = &s.link {
         body = body.child(offline_banner(why, t));
     }
-    if s.space_notif_open
-        && let Route::Profile(id) = &s.route
-        && feed.actor(id).is_some_and(|a| a.is_space())
-    {
-        body = body.child(space_notif_drawer(s, feed, id, t));
+    if let Some(drawer) = active_notif_drawer(s, feed, t) {
+        body = body.child(drawer);
     }
     let scroll_y = s.feed_scroll_y.clone();
     let has_pending = !s.pending_new_posts.is_empty();
@@ -2967,8 +3233,25 @@ fn phone_sidebar(
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .on_press(|_: &mut State| {});
     if let Some(update) = &s.available_update {
-        let dl_url = update.download_url.clone();
         let ver = update.version.clone();
+        let (row_label, a11y_label) = match &s.update_install {
+            crate::app_update::UpdateInstallState::Downloading => (
+                "Updating…",
+                "Downloading Pronto update".to_owned(),
+            ),
+            crate::app_update::UpdateInstallState::Installing => (
+                "Restarting…",
+                "Installing Pronto update and restarting".to_owned(),
+            ),
+            _ => (
+                "Update",
+                if ver.is_empty() {
+                    "Update and restart Pronto".to_owned()
+                } else {
+                    format!("Update and restart Pronto {ver}")
+                },
+            ),
+        };
         settings_footer = settings_footer.child(
             row()
                 .key("phone-nav/update")
@@ -2979,23 +3262,14 @@ fn phone_sidebar(
                 .center_y()
                 .fill(Color::TRANSPARENT)
                 .role("button")
-                .label(if ver.is_empty() {
-                    "Download Pronto update".to_owned()
-                } else {
-                    format!("Download Pronto {ver} update")
-                })
+                .label(a11y_label)
                 .focusable(sidebar_focus)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(|s: &mut State| {
                     s.sidebar_open = false;
-                    tx.open_url(&dl_url).ok();
-                    if ver.is_empty() {
-                        s.show_notice("Downloading Pronto update…");
-                    } else {
-                        s.show_notice(format!("Downloading Pronto {ver}…"));
-                    }
+                    crate::app_update::install_update(s);
                 })
-                .child(icon_slot(&glyphs::DOWNLOAD, 19.0, t.link))
-                .child(text("Update").font(row_font).color(t.muted).grow(1.0)),
+                .child(icon_slot(&glyphs::UPDATE, 19.0, t.link))
+                .child(text(row_label).font(row_font).color(t.muted).grow(1.0)),
         );
     }
     let settings_tint = if settings_active { t.text } else { t.muted };
@@ -3294,14 +3568,26 @@ fn toast(message: &str, t: &Theme, width: f32, top: f32) -> El {
 }
 
 /// Full-bleed native onboarding & pre-feed status screen (sign-in, connecting, code fallback, offline).
-fn status(s: &State, t: &Theme, height: f32, top: f32, bottom: f32, keyboard: f32) -> El {
-    // On the web, index.html's animated Pronto splash covers Link::Connecting until the feed or
-    // sign-in screen is ready, so keep the canvas blank underneath to avoid a duplicate static logo.
-    if cfg!(target_arch = "wasm32") && matches!(s.link, Link::Connecting) {
-        return col()
-            .w_full()
-            .h_full()
-            .fill(if t.dark { Color::BLACK } else { Color::WHITE });
+fn status(
+    s: &State,
+    t: &Theme,
+    height: f32,
+    top: f32,
+    bottom: f32,
+    keyboard: f32,
+    reduced_motion: bool,
+) -> El {
+    // Loading state: on the web, index.html's animated Pronto splash covers Link::Connecting until
+    // the feed or sign-in screen is ready, so keep the canvas blank underneath to avoid a duplicate
+    // logo. On desktop and iOS, render the exact same animated wavy Pronto mark directly.
+    if matches!(s.link, Link::Connecting | Link::Sample | Link::Live) {
+        if cfg!(target_arch = "wasm32") {
+            return col()
+                .w_full()
+                .h_full()
+                .fill(if t.dark { Color::BLACK } else { Color::WHITE });
+        }
+        return crate::loader::splash_screen(t, reduced_motion);
     }
 
     type Action = Option<(&'static str, fn(&mut State, &mut rune::Tx))>;
@@ -3877,6 +4163,9 @@ fn status(s: &State, t: &Theme, height: f32, top: f32, bottom: f32, keyboard: f3
 /// Global keyboard shortcuts (window-wide capture, plus mirrored in macOS native menus).
 pub fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
+        if crate::composer::dismiss_active_suggestions(s) {
+            return true;
+        }
         if s.modal.is_some() {
             let busy = s.composer.as_ref().is_some_and(|c| c.busy);
             if !busy {

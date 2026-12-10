@@ -31,6 +31,7 @@ pub mod desktop_notify;
 pub mod download;
 pub mod glyphs;
 pub mod link;
+mod loader;
 mod mac_channels;
 mod mac_tray;
 mod modals;
@@ -245,6 +246,8 @@ pub struct State {
     desktop_notify: desktop_notify::DesktopNotifyState,
     /// Newer Pronto desktop release discovered via `/download/appcast.xml`.
     pub available_update: Option<app_update::AvailableUpdate>,
+    /// In-place desktop update download & restart status.
+    pub update_install: app_update::UpdateInstallState,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) update_checked: bool,
     /// Input buffer for pasting a cross-device approval code on sign-in.
@@ -358,6 +361,7 @@ impl State {
             mac_tray_attempted: false,
             desktop_notify: desktop_notify::DesktopNotifyState::default(),
             available_update: None,
+            update_install: app_update::UpdateInstallState::Idle,
             update_checked: false,
             remote_auth_code: TextEdit::new(""),
             feed_scroll_y: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
@@ -409,6 +413,7 @@ impl State {
     }
 
     pub fn close_modal(&mut self) {
+        composer::cleanup_composer_attachments(self);
         self.modal = None;
         self.composer = None;
     }
@@ -806,7 +811,6 @@ impl State {
 
         let initial_text = incoming.initial_post_text();
         let mut comp = ComposerState::from_share(chosen.clone(), initial_text);
-        let mut uploads: Vec<(u64, String, String, Vec<u8>)> = Vec::new();
         for file in incoming.files {
             let local_id = self.next_local_id();
             let preview = if file.mime_type.starts_with("image/") {
@@ -814,24 +818,24 @@ impl State {
             } else {
                 None
             };
+            let (video_preview_url, temp_file) =
+                composer::make_video_preview(self, local_id, &file.mime_type, &file.bytes);
             comp.attachments.push(composer::PendingAttachment {
                 id: local_id,
-                name: file.name.clone(),
+                name: file.name,
                 mime: file.mime_type.clone(),
                 size: file.bytes.len(),
-                status: composer::UploadStatus::Uploading,
+                status: composer::UploadStatus::Staged,
                 preview,
-                source: Some((file.mime_type.clone(), file.bytes.clone())),
+                video_preview_url,
+                temp_file,
+                source: Some((file.mime_type, file.bytes)),
             });
-            uploads.push((local_id, file.name, file.mime_type, file.bytes));
         }
         self.composer = Some(comp);
         self.modal = Some(Modal::Composer);
         if self.workspace_tags.is_empty() && self.net.is_some() {
             link::load_tags(self);
-        }
-        for (local_id, name, mime, bytes) in uploads {
-            link::upload_attachment(self, local_id, chosen.clone(), name, mime, bytes);
         }
     }
 
@@ -844,26 +848,24 @@ impl State {
     }
 
     pub fn switch_composer_space(&mut self, space_id: String) {
-        let mut reuploads: Vec<(u64, String, String, Vec<u8>)> = Vec::new();
         if let Some(c) = &mut self.composer {
             let changed =
                 !matches!(&c.mode, ComposerMode::New { space_id: cur } if *cur == space_id);
-            c.mode = ComposerMode::New {
-                space_id: space_id.clone(),
-            };
+            c.mode = ComposerMode::New { space_id };
             c.space_picker_open = false;
             c.space_filter = rune::TextEdit::new("");
             if changed {
                 for att in &mut c.attachments {
-                    if let Some((mime, bytes)) = &att.source {
-                        att.status = composer::UploadStatus::Uploading;
-                        reuploads.push((att.id, att.name.clone(), mime.clone(), bytes.clone()));
+                    if att.source.is_some()
+                        && matches!(
+                            att.status,
+                            composer::UploadStatus::Ready(_) | composer::UploadStatus::Failed(_)
+                        )
+                    {
+                        att.status = composer::UploadStatus::Staged;
                     }
                 }
             }
-        }
-        for (local_id, name, mime, bytes) in reuploads {
-            link::upload_attachment(self, local_id, space_id.clone(), name, mime, bytes);
         }
     }
 
@@ -904,40 +906,88 @@ impl State {
             },
             None => Vec::new(),
         };
-        let artifact_ids = c.ready_artifact_ids();
-        if text.is_empty() && widgets.is_empty() && artifact_ids.is_empty() {
+        let has_attachments = c.has_attachable_items();
+        if text.is_empty() && widgets.is_empty() && !has_attachments {
             c.error = Some("Write something to post.".into());
             return;
         }
         c.error = None;
         let mode = c.mode.clone();
         if self.net.is_some() {
-            c.busy = true;
             match mode {
                 ComposerMode::New { space_id } => {
-                    link::create_post(
-                        self,
-                        text,
-                        Some(space_id),
-                        None,
-                        artifact_ids,
-                        widgets,
-                        false,
-                    );
+                    // Upload any staged (or retryable failed) attachments only now that the user
+                    // actually clicked Post.
+                    let mut to_upload: Vec<(u64, String, String, Vec<u8>)> = Vec::new();
+                    for att in &mut c.attachments {
+                        let needs_upload = matches!(
+                            att.status,
+                            composer::UploadStatus::Staged | composer::UploadStatus::Failed(_)
+                        ) && att.source.is_some();
+                        if needs_upload
+                            && let Some((mime, bytes)) = &att.source
+                        {
+                            att.status = composer::UploadStatus::Uploading;
+                            to_upload.push((
+                                att.id,
+                                att.name.clone(),
+                                mime.clone(),
+                                bytes.clone(),
+                            ));
+                        }
+                    }
+                    c.busy = true;
+                    if !to_upload.is_empty() {
+                        c.pending_submit = Some(composer::PendingPostSubmit {
+                            space_id: space_id.clone(),
+                            text,
+                            widgets,
+                        });
+                        for (local_id, name, mime, bytes) in to_upload {
+                            link::upload_attachment(
+                                self,
+                                local_id,
+                                space_id.clone(),
+                                name,
+                                mime,
+                                bytes,
+                            );
+                        }
+                    } else {
+                        let artifact_ids = c.ready_artifact_ids();
+                        link::create_post(
+                            self,
+                            text,
+                            Some(space_id),
+                            None,
+                            artifact_ids,
+                            widgets,
+                            false,
+                        );
+                    }
                 }
                 ComposerMode::Edit { post_id, revision } => {
+                    c.busy = true;
                     link::update_post(self, &post_id, revision, &text);
                 }
             }
         } else {
             // Sample mode: apply locally so the demo is genuinely interactive.
-            let sample_attachments: Vec<(String, String, usize, Option<Vec<u8>>)> = c
+            let sample_attachments: Vec<(
+                String,
+                String,
+                usize,
+                Option<Vec<u8>>,
+                Option<String>,
+            )> = c
                 .attachments
-                .iter()
-                .filter(|a| matches!(a.status, composer::UploadStatus::Ready(_)))
+                .iter_mut()
+                .filter(|a| a.is_attachable())
                 .map(|a| {
                     let bytes = a.source.as_ref().map(|(_, b)| b.clone());
-                    (a.name.clone(), a.mime.clone(), a.size, bytes)
+                    let vid_url = a.video_preview_url.take();
+                    a.temp_file = None;
+                    (a.name.clone(), a.mime.clone(), a.size, bytes, vid_url)
                 })
                 .collect();
             match mode {
@@ -947,22 +997,32 @@ impl State {
                         if let Some(feed) = &mut self.feed
                             && let Some(post) = feed.posts.first_mut()
                         {
-                            for (i, (name, mime, size, bytes)) in
+                            for (i, (name, mime, size, bytes, vid_url)) in
                                 sample_attachments.into_iter().enumerate()
                             {
                                 let is_img = mime.starts_with("image/");
+                                let is_vid = mime.starts_with("video/");
                                 let url = if is_img
                                     && let Some(bytes) = bytes
                                 {
                                     let encoded = encode_base64(&bytes);
                                     format!("data:{mime};base64,{encoded}")
+                                } else if is_vid {
+                                    vid_url.unwrap_or_default()
                                 } else {
                                     String::new()
                                 };
                                 post.artifacts.push(Artifact {
                                     id: format!("att_local_{}_{i}", self.sample_seq),
                                     name,
-                                    kind: if is_img { "image" } else { "file" }.into(),
+                                    kind: if is_img {
+                                        "image"
+                                    } else if is_vid {
+                                        "video"
+                                    } else {
+                                        "file"
+                                    }
+                                    .into(),
                                     url,
                                     mime_type: Some(mime),
                                     size: Some(size as u64),
@@ -976,6 +1036,7 @@ impl State {
                             }
                         }
                         photos::want(self);
+                        video::want(self);
                     }
                 }
                 ComposerMode::Edit { post_id, .. } => {
@@ -990,6 +1051,38 @@ impl State {
             }
             self.close_modal();
         }
+    }
+
+    /// Called when an attachment upload finishes during a deferred Post submit.
+    pub fn continue_composer_submit(&mut self) {
+        let Some(c) = &mut self.composer else {
+            return;
+        };
+        if c.pending_submit.is_none() || c.is_uploading() {
+            return;
+        }
+        if let Some(err) = c.attachments.iter().find_map(|a| match &a.status {
+            composer::UploadStatus::Failed(msg) => Some(msg.clone()),
+            _ => None,
+        }) {
+            c.pending_submit = None;
+            c.busy = false;
+            c.error = Some(err);
+            return;
+        }
+        let Some(pending) = c.pending_submit.take() else {
+            return;
+        };
+        let artifact_ids = c.ready_artifact_ids();
+        link::create_post(
+            self,
+            pending.text,
+            Some(pending.space_id),
+            None,
+            artifact_ids,
+            pending.widgets,
+            false,
+        );
     }
 
     pub fn open_inline_reply(&mut self, parent_id: &str) {
@@ -3647,25 +3740,44 @@ mod tests {
         assert!(rt.presented("att/video/vid-1").is_some());
         assert!(rt.presented("att/video/vid-2").is_some());
 
-        // Posts with images/videos show a download icon next to Reply; text-only posts do not.
-        assert!(rt.presented("post/media-test-post/download").is_some());
-        let text_only_id = rt
-            .state
-            .feed
-            .as_ref()
-            .unwrap()
-            .posts
-            .iter()
-            .find(|p| p.id != "media-test-post" && !p.attachments().any(|a| a.is_image() || a.is_video()))
-            .map(|p| p.id.clone());
-        if let Some(pid) = text_only_id {
-            assert!(rt.presented(&format!("post/{pid}/download")).is_none());
-        }
+        // Posts show a Share icon next to Reply (replacing the old direct download icon).
+        assert!(rt.presented("post/media-test-post/share").is_some());
+        assert!(rt.presented("post/media-test-post/download").is_none());
 
-        // Clicking the download icon stays on the feed (does not open the thread).
-        rt.click("post/media-test-post/download");
+        // Clicking the Share icon opens Modal::SharePost with Download, View in Zo, and Copy post link.
+        rt.click("post/media-test-post/share");
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.route, Route::Feed);
+        assert!(matches!(
+            &rt.state.modal,
+            Some(Modal::SharePost { post_id }) if post_id == "media-test-post"
+        ));
+        assert!(rt.presented("share-post/download").is_some());
+        assert!(rt.presented("share-post/view-in-zo").is_some());
+        assert!(rt.presented("share-post/copy-post-link").is_some());
+
+        // Clicking Copy post link copies the post link and closes the Share modal.
+        rt.click("share-post/copy-post-link");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.modal.is_none());
+        assert_eq!(rt.state.notice.as_deref(), Some("Post link copied."));
+
+        // Opening Share on a post containing an external link also exposes a Share link action.
+        rt.update(|s, _| {
+            if let Some(feed) = &mut s.feed
+                && let Some(p) = feed.posts.iter_mut().find(|p| p.id == "media-test-post")
+            {
+                p.text = "Check https://example.test/demo for details.".into();
+            }
+            s.modal = Some(Modal::SharePost {
+                post_id: "media-test-post".into(),
+            });
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("share-post/link/0").is_some());
+        assert!(rt.presented("share-post/link/0/open").is_some());
+        rt.update(|s, _| s.close_modal());
+        rt.frame(1.0 / 60.0);
 
         // Clicking an image opens Modal::Media gallery at that exact index (0..5 items) with a download button.
         rt.click("att/img-2");
@@ -3741,6 +3853,18 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.presented("nav/update").is_some());
         assert!(rt.presented("settings/update").is_some());
+        assert_eq!(
+            rt.state.update_install,
+            app_update::UpdateInstallState::Idle
+        );
+        rt.click("settings/update");
+        rt.frame(1.0 / 60.0);
+        // Clicking Update runs the in-place updater instead of opening a browser download;
+        // outside Pronto.app (cargo test binary) it reports that cleanly.
+        assert_ne!(
+            rt.state.update_install,
+            app_update::UpdateInstallState::Idle
+        );
 
         // Switching Appearance updates state directly.
         rt.click("settings/dark");
@@ -3812,7 +3936,7 @@ mod tests {
                 .enabled
         );
 
-        // Navigating to the bound Space shows the Custom notifications section too.
+        // Navigating to the bound Space shows the header bell icon + badge, not an inline section.
         let space_id = rt
             .state
             .feed
@@ -3823,11 +3947,18 @@ mod tests {
             .clone()
             .unwrap();
         rt.update(move |s, _| s.go(Route::Profile(space_id)));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.presented("space/notif-btn").is_some());
+        assert!(rt.presented("space/notif-btn/badge").is_some());
+        assert!(rt.presented("custom-notifications/section").is_none());
+        rt.click("space/notif-btn");
         rt.frame(1.0 / 60.0);
         assert!(rt.presented("custom-notifications/section").is_some());
         assert!(rt.presented("custom-notif/cnt_wed_picks").is_some());
 
-        // Navigating to a matching Topic/Tag also shows the Custom notifications section.
+        // Navigating to a matching Topic/Tag also shows the header bell icon + badge, opening on click.
         rt.update(|s, _| {
             if let Some(feed) = &mut s.feed {
                 feed.topics.push(feed_model::Topic {
@@ -3840,8 +3971,251 @@ mod tests {
             s.go(Route::Feed);
             s.active_topic = Some("Draft".into());
         });
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.presented("topic/notif-btn").is_some());
+        assert!(rt.presented("topic/notif-btn/badge").is_some());
+        assert!(rt.presented("custom-notifications/section").is_none());
+        rt.click("topic/notif-btn");
         rt.frame(1.0 / 60.0);
         assert!(rt.presented("custom-notifications/section").is_some());
         assert!(rt.presented("custom-notif/cnt_wed_picks").is_some());
+    }
+
+    #[test]
+    fn wheel_outside_feed_scrolls_nearest_column() {
+        let center = |r: [f32; 4]| (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
+        let do_wheel = |rt: &mut rune::Runtime<State>, x: f32, y: f32, dy: f32| {
+            rt.pointer_move(x, y);
+            rt.wheel(x, y, dy);
+            for _ in 0..8 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+
+        // 1. Single-feed desktop layout: scrolling in the left gutter, right gutter, over
+        //    Recently used, or over the column header all scroll the main feed.
+        let s = State::sample();
+        let mut rt = rune::Runtime::new(s, view, (1440.0, 860.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+
+        let (col_rect, _) = rt.presented("column").expect("primary column presented");
+        assert!(col_rect[0] > 140.0, "expected left gutter to left of column");
+        assert!(
+            col_rect[0] + col_rect[2] < 1300.0,
+            "expected space to right of column"
+        );
+
+        let y0 = rt.state.feed_scroll_y();
+        assert!(y0 <= 1.0);
+
+        // Left gutter (between 68pt rail and column)
+        do_wheel(&mut rt, col_rect[0] - 40.0, 420.0, -120.0);
+        let y_after_left = rt.state.feed_scroll_y();
+        assert!(
+            y_after_left > y0 + 20.0,
+            "left gutter wheel should scroll single feed (before={y0}, after={y_after_left})"
+        );
+
+        // Far right gutter (right of Recently used)
+        do_wheel(&mut rt, 1425.0, 420.0, -120.0);
+        let y_after_right = rt.state.feed_scroll_y();
+        assert!(
+            y_after_right > y_after_left + 20.0,
+            "right gutter wheel should scroll single feed (before={y_after_left}, after={y_after_right})"
+        );
+
+        // Over the Recently used card
+        let (recent_rect, _) = rt.presented("recent").expect("Recently used presented");
+        let (rx, ry) = center(recent_rect);
+        do_wheel(&mut rt, rx, ry, -120.0);
+        let y_after_recent = rt.state.feed_scroll_y();
+        assert!(
+            y_after_recent > y_after_right + 20.0,
+            "wheel over Recently used should scroll single feed (before={y_after_right}, after={y_after_recent})"
+        );
+
+        // Over the feed header
+        let (header_rect, _) = rt.presented("header").expect("header presented");
+        let (hx, hy) = center(header_rect);
+        do_wheel(&mut rt, hx, hy, -120.0);
+        let y_after_header = rt.state.feed_scroll_y();
+        assert!(
+            y_after_header > y_after_recent + 20.0,
+            "wheel over header should scroll single feed (before={y_after_recent}, after={y_after_header})"
+        );
+
+        // 2. Two-feed deck layout: left gutter scrolls Feed 1, right gutter scrolls Feed 2,
+        //    and each half of the gap scrolls its adjacent feed without cross-bleeding.
+        let mut s2 = State::sample();
+        s2.extra_columns.push(DeckColumn {
+            id: 99,
+            kind: FeedColumn::Latest,
+        });
+        let extra_id = s2.extra_columns[0].id;
+        let extra_content_key = format!("deck/extra/{extra_id}/content");
+        let extra_header_key = format!("deck/extra/{extra_id}/header");
+        let mut rt2 = rune::Runtime::new(s2, view, (1600.0, 860.0), rune::Env::new(false, 2.0));
+        rt2.frame(1.0 / 60.0);
+
+        let (pad_left, _) = rt2.presented("deck/pad-left").expect("pad-left presented");
+        let (pad_right, _) = rt2.presented("deck/pad-right").expect("pad-right presented");
+        let (gap_left, _) = rt2.presented("deck/gap/0/left").expect("gap-left presented");
+        let (gap_right, _) = rt2.presented("deck/gap/0/right").expect("gap-right presented");
+        let extra_y = |rt: &rune::Runtime<State>| {
+            rt.presented(&extra_content_key)
+                .expect("extra content presented")
+                .0[1]
+        };
+
+        let f1_0 = rt2.state.feed_scroll_y();
+        let f2_0 = extra_y(&rt2);
+
+        // Scroll in left gutter -> only Feed 1 moves.
+        do_wheel(&mut rt2, center(pad_left).0, 420.0, -140.0);
+        let f1_1 = rt2.state.feed_scroll_y();
+        let f2_1 = extra_y(&rt2);
+        assert!(
+            f1_1 > f1_0 + 20.0,
+            "left gutter in deck should scroll Feed 1 (before={f1_0}, after={f1_1})"
+        );
+        assert!(
+            (f2_1 - f2_0).abs() < 1.0,
+            "left gutter in deck must not scroll Feed 2 (before={f2_0}, after={f2_1})"
+        );
+
+        // Scroll UP past the top of Feed 2 (from right gutter) -> must NOT scroll Feed 1!
+        do_wheel(&mut rt2, center(pad_right).0, 420.0, 140.0);
+        let f1_after_f2_top = rt2.state.feed_scroll_y();
+        assert!(
+            (f1_after_f2_top - f1_1).abs() < 1.0,
+            "scrolling past top of Feed 2 must not bleed into Feed 1 (before={f1_1}, after={f1_after_f2_top})"
+        );
+
+        // Scroll DOWN in right gutter -> only Feed 2 moves.
+        do_wheel(&mut rt2, center(pad_right).0, 420.0, -140.0);
+        let f1_2 = rt2.state.feed_scroll_y();
+        let f2_2 = extra_y(&rt2);
+        assert!(
+            f2_2 < f2_1 - 20.0,
+            "right gutter in deck should scroll Feed 2 (before={f2_1}, after={f2_2})"
+        );
+        assert!(
+            (f1_2 - f1_1).abs() < 1.0,
+            "right gutter in deck must not scroll Feed 1 (before={f1_1}, after={f1_2})"
+        );
+
+        // Scroll in left half of center gap -> only Feed 1 moves.
+        do_wheel(&mut rt2, center(gap_left).0, 420.0, -120.0);
+        let f1_3 = rt2.state.feed_scroll_y();
+        let f2_3 = extra_y(&rt2);
+        assert!(
+            f1_3 > f1_2 + 20.0,
+            "left half of gap should scroll Feed 1 (before={f1_2}, after={f1_3})"
+        );
+        assert!(
+            (f2_3 - f2_2).abs() < 1.0,
+            "left half of gap must not scroll Feed 2 (before={f2_2}, after={f2_3})"
+        );
+
+        // Scroll in right half of center gap -> only Feed 2 moves.
+        do_wheel(&mut rt2, center(gap_right).0, 460.0, -120.0);
+        let f1_4 = rt2.state.feed_scroll_y();
+        let f2_4 = extra_y(&rt2);
+        assert!(
+            f2_4 < f2_3 - 20.0,
+            "right half of gap should scroll Feed 2 (before={f2_3}, after={f2_4})"
+        );
+        assert!(
+            (f1_4 - f1_3).abs() < 1.0,
+            "right half of gap must not scroll Feed 1 (before={f1_3}, after={f1_4})"
+        );
+
+        // Scroll over Feed 2's header -> only Feed 2 moves.
+        let (h2, _) = rt2
+            .presented(&extra_header_key)
+            .expect("Feed 2 header presented");
+        let (h2x, h2y) = center(h2);
+        do_wheel(&mut rt2, h2x, h2y, -120.0);
+        let f1_5 = rt2.state.feed_scroll_y();
+        let f2_5 = extra_y(&rt2);
+        assert!(
+            f2_5 < f2_4 - 20.0,
+            "wheel over Feed 2 header should scroll Feed 2 (before={f2_4}, after={f2_5})"
+        );
+        assert!(
+            (f1_5 - f1_4).abs() < 1.0,
+            "wheel over Feed 2 header must not scroll Feed 1 (before={f1_4}, after={f1_5})"
+        );
+    }
+
+    #[test]
+    fn connecting_splash_uses_animated_wavy_pronto_mark_matching_web() {
+        let mut state = State::sample();
+        state.feed = None;
+        state.link = Link::Connecting;
+        let mut rt = rune::Runtime::new(state, view, (900.0, 600.0), rune::Env::new(false, 2.0));
+        rt.set_system_reduced_motion(false);
+        rt.frame(1.0 / 60.0);
+
+        let (mark, _) = rt
+            .presented("status/loading-mark")
+            .expect("animated loading mark presented while connecting");
+        assert!(
+            (mark[2] - loader::MARK_SIZE).abs() < 0.5 && (mark[3] - loader::MARK_SIZE).abs() < 0.5,
+            "loading mark should be 80×80 matching web, got {}×{}",
+            mark[2],
+            mark[3]
+        );
+        assert!(
+            ((mark[0] + mark[2] * 0.5) - 450.0).abs() < 1.0
+                && ((mark[1] + mark[3] * 0.5) - 300.0).abs() < 1.0,
+            "loading mark should be centered in viewport, got rect {mark:?}"
+        );
+
+        let (w0_start, _) = rt
+            .presented("status/loading-wave-0-track")
+            .expect("upper wave track presented");
+        let (cap0_start, _) = rt
+            .presented("status/loading-cap-0l")
+            .expect("upper left wave cap presented");
+        assert!(rt.presented("status/loading-wave-1-track").is_some());
+        assert!(rt.presented("status/loading-cap-1r").is_some());
+
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (w0_later, _) = rt
+            .presented("status/loading-wave-0-track")
+            .expect("upper wave track still presented");
+        let (cap0_later, _) = rt
+            .presented("status/loading-cap-0l")
+            .expect("upper left wave cap still presented");
+        assert!(
+            (w0_later[0] - w0_start[0]).abs() > 1.0,
+            "wave track should slide horizontally across frames ({} -> {})",
+            w0_start[0],
+            w0_later[0]
+        );
+        assert!(
+            (cap0_later[1] - cap0_start[1]).abs() > 0.5,
+            "wave end cap should bob vertically in sync ({} -> {})",
+            cap0_start[1],
+            cap0_later[1]
+        );
+
+        // Under Reduce Motion, fall back to the static Pronto mark without animated waves.
+        let mut rm_state = State::sample();
+        rm_state.feed = None;
+        rm_state.link = Link::Connecting;
+        let mut rm_rt = rune::Runtime::new(rm_state, view, (900.0, 600.0), rune::Env::new(true, 2.0));
+        rm_rt.set_system_reduced_motion(true);
+        rm_rt.frame(1.0 / 60.0);
+        assert!(rm_rt.presented("status/loading-mark").is_some());
+        assert!(
+            rm_rt.presented("status/loading-wave-0-track").is_none(),
+            "reduced motion should render static mark without wave tracks"
+        );
     }
 }

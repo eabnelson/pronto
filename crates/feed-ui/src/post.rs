@@ -1667,7 +1667,14 @@ fn agent_reply_warning(
     out
 }
 
-/// Like, like-count (opens Likes dialog), and reply.
+/// Tray-with-up-arrow share icon (mirror of `glyphs::DOWNLOAD`, Hugeicons 1.8 stroke style).
+static SHARE_OUT: Icon = Icon {
+    name: "zf-share-out",
+    view: 24.0,
+    body: r##"<path d="M2.99969 17.0002C2.99969 17.9302 2.99969 18.3952 3.10192 18.7767C3.37932 19.8119 4.18796 20.6206 5.22324 20.898C5.60474 21.0002 6.06972 21.0002 6.99969 21.0002L16.9997 21.0002C17.9297 21.0002 18.3947 21.0002 18.7762 20.898C19.8114 20.6206 20.6201 19.8119 20.8975 18.7767C20.9997 18.3952 20.9997 17.9302 20.9997 17.0002" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" fill="none"/><path d="M16.4998 7.50016C16.4998 7.50016 13.1856 3.00016 11.9997 3.00016C10.8139 3.00016 7.49976 7.50016 7.49976 7.50016M11.9997 4.00016V15.5002" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" fill="none"/>"##,
+};
+
+/// Like, like-count (opens Likes dialog), reply, and share.
 fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
     let liked = s.is_liked(post);
     let likes = s.likes(post);
@@ -1747,43 +1754,24 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
     });
 
     let mut out = bar.child(reply_btn);
-    let media_downloads: Vec<crate::download::DownloadItem> = post
-        .attachments()
-        .filter(|a| (a.is_image() || a.is_video()) && !a.url.is_empty())
-        .map(|a| crate::download::DownloadItem {
-            url: a.url.clone(),
-            name: a.name.clone(),
-            is_video: a.is_video(),
-        })
-        .collect();
-    if !media_downloads.is_empty() {
-        let dl_key = format!("post/{}/download", post.id);
-        let dl_label = if media_downloads.len() == 1 {
-            let name = media_downloads[0].name.trim();
-            if name.is_empty() {
-                "Download original".to_owned()
-            } else {
-                format!("Download {name}")
-            }
-        } else {
-            format!("Download {} originals", media_downloads.len())
-        };
-        let anchor_key = dl_key.clone();
-        out = out.child(
-            row()
-                .key(dl_key)
-                .h(40.0)
-                .min_w(36.0)
-                .center_y()
-                .role("button")
-                .label(dl_label)
-                .focusable(true)
-                .on_press_tx(move |s: &mut State, tx| {
-                    crate::download::start(s, media_downloads.clone(), anchor_key.clone(), tx);
-                })
-                .child(icon(&glyphs::DOWNLOAD, 20.0).color(t.muted)),
-        );
-    }
+    let share_pid = post.id.clone();
+    out = out.child(
+        row()
+            .key(format!("post/{}/share", post.id))
+            .h(40.0)
+            .min_w(36.0)
+            .center_y()
+            .role("button")
+            .label("Share")
+            .focusable(true)
+            .on_press(move |s: &mut State| {
+                s.close_popovers();
+                s.modal = Some(Modal::SharePost {
+                    post_id: share_pid.clone(),
+                });
+            })
+            .child(icon(&SHARE_OUT, 20.0).color(t.muted)),
+    );
     out = out.child(el().grow(1.0));
     if let Some(ch_kind) = post.channel_kind() {
         let ch_name = match ch_kind {

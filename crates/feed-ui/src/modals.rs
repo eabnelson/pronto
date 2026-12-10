@@ -441,6 +441,9 @@ pub enum Modal {
         contact_name: String,
         contact_detail: String,
     },
+    SharePost {
+        post_id: String,
+    },
     NativeApp,
     Media {
         items: Vec<MediaItem>,
@@ -457,7 +460,13 @@ pub struct Viewport {
     pub keyboard: f32,
 }
 
-pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
+pub fn overlay(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    vp: Viewport,
+    composer_caret: Option<[f32; 4]>,
+) -> El {
     let Some(modal) = &s.modal else {
         return el();
     };
@@ -467,7 +476,7 @@ pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
                 return el();
             };
             let phone = vp.width < t.size.wide_from;
-            let p = composer::parts(s, feed, c, t, phone);
+            let p = composer::parts(s, feed, c, t, phone, vp, composer_caret);
             if phone {
                 composer_phone_sheet(p, vp, t)
             } else {
@@ -484,6 +493,7 @@ pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
                     p.body,
                     Some(footer),
                     p.space_popover,
+                    p.suggest_popover,
                     p.drop_overlay,
                     p.drop_hover,
                 )
@@ -681,6 +691,7 @@ pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
             contact_name,
             contact_detail,
         } => link_channel_contact_dialog(s, feed, contact_id, contact_name, contact_detail, t, vp),
+        Modal::SharePost { post_id } => share_post_dialog(s, feed, post_id, t, vp),
         Modal::NativeApp => native_app_dialog(t, vp),
         Modal::Media { items, index } => media_lightbox(s, items, *index, vp, t),
     }
@@ -688,6 +699,419 @@ pub fn overlay(s: &State, feed: &FeedState, t: &Theme, vp: Viewport) -> El {
 
 pub const MAC_DOWNLOAD_URL: &str = "https://pronto.ooo/download";
 pub const IOS_TESTFLIGHT_URL: &str = "https://testflight.apple.com/join/MqxUvxr3";
+
+fn share_post_dialog(
+    s: &State,
+    feed: &FeedState,
+    post_id: &str,
+    t: &Theme,
+    vp: Viewport,
+) -> El {
+    let post = s
+        .loaded_thread
+        .as_ref()
+        .and_then(|th| {
+            std::iter::once(&th.root)
+                .chain(&th.replies)
+                .find(|p| p.id == post_id)
+        })
+        .or_else(|| feed.post(post_id));
+
+    let Some(post) = post else {
+        let body = text("This post is no longer available.")
+            .font(t.ty.body)
+            .color(t.muted);
+        return dialog_shell("Share", 440.0, vp, t, body, None);
+    };
+
+    let mut body = col().key("share-post/body").w_full().gap(10.0);
+
+    // Compact post preview banner.
+    let mut img_count = 0usize;
+    let mut vid_count = 0usize;
+    let mut file_count = 0usize;
+    let mut downloads: Vec<crate::download::DownloadItem> = Vec::new();
+    for a in post.attachments() {
+        if a.is_image() {
+            img_count += 1;
+        } else if a.is_video() {
+            vid_count += 1;
+        } else {
+            file_count += 1;
+        }
+        if !a.url.is_empty() && crate::download::original_download_url(s, &a.url).is_some() {
+            downloads.push(crate::download::DownloadItem {
+                url: a.url.clone(),
+                name: a.name.clone(),
+                is_video: a.is_video(),
+            });
+        }
+    }
+
+    let snippet = {
+        let trimmed = post.text.trim();
+        if !trimmed.is_empty() {
+            trimmed.replace('\n', " ")
+        } else {
+            let mut parts = Vec::new();
+            if img_count == 1 {
+                parts.push("1 photo".to_owned());
+            } else if img_count > 1 {
+                parts.push(format!("{img_count} photos"));
+            }
+            if vid_count == 1 {
+                parts.push("1 video".to_owned());
+            } else if vid_count > 1 {
+                parts.push(format!("{vid_count} videos"));
+            }
+            if file_count == 1 {
+                parts.push("1 file".to_owned());
+            } else if file_count > 1 {
+                parts.push(format!("{file_count} files"));
+            }
+            if parts.is_empty() {
+                "Post".to_owned()
+            } else {
+                parts.join(" · ")
+            }
+        }
+    };
+    let author_line = if post.destination.is_space() {
+        format!("{} · {}", post.author.name, post.destination.name)
+    } else {
+        post.author.name.clone()
+    };
+    body = body.child(
+        row()
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .gap(10.0)
+            .center_y()
+            .radius(12.0)
+            .fill(Theme::mix(t.text, 0.03, t.surface))
+            .border(1.0, t.line)
+            .child(avatar(s, &post.author, 28.0, t))
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        text(author_line)
+                            .font(t.ty.tiny)
+                            .color(t.muted)
+                            .truncate(),
+                    )
+                    .child(
+                        text(snippet)
+                            .font(t.ty.small)
+                            .color(t.text)
+                            .truncate(),
+                    ),
+            ),
+    );
+
+    let action_card = |key: String,
+                       glyph: &'static rune::Icon,
+                       title: String,
+                       subtitle: String,
+                       trailing: &'static rune::Icon| {
+        row()
+            .key(key)
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .gap(12.0)
+            .center_y()
+            .radius(12.0)
+            .fill(t.raised)
+            .hover_fill(t.hover)
+            .border(1.0, t.line)
+            .role("button")
+            .label(title.clone())
+            .focusable(true)
+            .child(
+                row()
+                    .size(34.0, 34.0)
+                    .radius(9.0)
+                    .center()
+                    .fill(Theme::mix(t.text, 0.06, t.raised))
+                    .child(icon(glyph, 17.0).color(t.text)),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text(title).font(t.ty.small_strong).color(t.text).truncate())
+                    .child(text(subtitle).font(t.ty.tiny).color(t.muted).truncate()),
+            )
+            .child(icon(trailing, 16.0).color(t.muted))
+    };
+
+    // 1. Download original(s) when the post has downloadable attachments.
+    if !downloads.is_empty() {
+        let (dl_title, dl_sub) = if downloads.len() == 1 {
+            let item = &downloads[0];
+            let title = if item.is_video {
+                "Download video".to_owned()
+            } else if img_count == 1 && file_count == 0 {
+                "Download photo".to_owned()
+            } else {
+                "Download file".to_owned()
+            };
+            let sub = if item.name.trim().is_empty() {
+                "Save original quality".to_owned()
+            } else {
+                item.name.clone()
+            };
+            (title, sub)
+        } else {
+            let mut summary = Vec::new();
+            if img_count > 0 {
+                summary.push(if img_count == 1 {
+                    "1 photo".to_owned()
+                } else {
+                    format!("{img_count} photos")
+                });
+            }
+            if vid_count > 0 {
+                summary.push(if vid_count == 1 {
+                    "1 video".to_owned()
+                } else {
+                    format!("{vid_count} videos")
+                });
+            }
+            if file_count > 0 {
+                summary.push(if file_count == 1 {
+                    "1 file".to_owned()
+                } else {
+                    format!("{file_count} files")
+                });
+            }
+            (
+                format!("Download all ({})", downloads.len()),
+                summary.join(", "),
+            )
+        };
+        let dl_items = downloads.clone();
+        body = body.child(
+            action_card(
+                "share-post/download".to_owned(),
+                &glyphs::DOWNLOAD,
+                dl_title,
+                dl_sub,
+                &glyphs::ARROW,
+            )
+            .on_press_tx(move |s: &mut State, tx| {
+                s.close_modal();
+                crate::download::start(s, dl_items.clone(), "share-post/download".into(), tx);
+            }),
+        );
+    }
+
+    // 2. View in Zo: explicit Zo workspace resources or Zo-hosted attachments.
+    let mut zo_targets: Vec<(String, String, String, bool)> = Vec::new();
+    for res in post.resources() {
+        let Some(href) = res.href.as_deref().filter(|h| !h.trim().is_empty()) else {
+            continue;
+        };
+        if res.resource_type.as_deref() == Some("website") {
+            continue;
+        }
+        if !zo_targets.iter().any(|(_, _, u, _)| u == href) {
+            let label = if res.label.trim().is_empty() {
+                "View in Zo".to_owned()
+            } else {
+                format!("View {} in Zo", res.label.trim())
+            };
+            let sub = res
+                .resource_type
+                .as_deref()
+                .map(|rt| format!("Open {rt} in your Zo workspace"))
+                .unwrap_or_else(|| "Open in your Zo workspace".to_owned());
+            zo_targets.push((label, sub, href.to_owned(), false));
+        }
+    }
+    if zo_targets.is_empty()
+        && let Some(first_zo_att) = post
+            .attachments()
+            .find(|a| !a.url.is_empty() && crate::download::open_original_url(s, &a.url).is_some())
+    {
+        let sub = if first_zo_att.name.trim().is_empty() {
+            "Open original in your Zo workspace".to_owned()
+        } else {
+            format!("Open {} in Zo", first_zo_att.name.trim())
+        };
+        zo_targets.push((
+            "View in Zo".to_owned(),
+            sub,
+            first_zo_att.url.clone(),
+            true,
+        ));
+    }
+    for (idx, (title, sub, raw_url, via_open_original)) in zo_targets.into_iter().take(3).enumerate()
+    {
+        let key = if idx == 0 {
+            "share-post/view-in-zo".to_owned()
+        } else {
+            format!("share-post/view-in-zo/{idx}")
+        };
+        body = body.child(
+            action_card(key, &glyphs::EXTERNAL, title, sub, &glyphs::EXTERNAL).on_press_tx(
+                move |s: &mut State, tx| {
+                    s.close_modal();
+                    if via_open_original {
+                        crate::download::open_original(s, &raw_url, tx);
+                    } else if raw_url.starts_with('/') {
+                        crate::download::open_original(s, &raw_url, tx);
+                    } else {
+                        tx.open_url(&raw_url).ok();
+                    }
+                },
+            ),
+        );
+    }
+
+    // 3. External links present in the post (websites, X/GitHub/article URLs).
+    let mut external_links: Vec<(String, String)> = Vec::new();
+    for res in post.resources() {
+        if res.resource_type.as_deref() == Some("website")
+            && let Some(href) = res
+                .href
+                .as_deref()
+                .filter(|h| h.starts_with("https://") || h.starts_with("http://"))
+            && !external_links.iter().any(|(_, u)| u == href)
+        {
+            let label = if res.label.trim().is_empty() {
+                "Share link".to_owned()
+            } else {
+                format!("Share {}", res.label.trim())
+            };
+            external_links.push((label, href.to_owned()));
+        }
+    }
+    for a in post.attachments() {
+        if let Some(url) = a
+            .link_url
+            .as_deref()
+            .filter(|h| h.starts_with("https://") || h.starts_with("http://"))
+            && !external_links.iter().any(|(_, u)| u == url)
+        {
+            external_links.push(("Share link".to_owned(), url.to_owned()));
+        }
+    }
+    for url in crate::post::links_in_text(&post.text) {
+        if !external_links.iter().any(|(_, u)| u == &url) {
+            external_links.push(("Share link".to_owned(), url));
+        }
+    }
+    for (idx, (title, url)) in external_links.into_iter().take(3).enumerate() {
+        let display_url = url
+            .strip_prefix("https://")
+            .or_else(|| url.strip_prefix("http://"))
+            .unwrap_or(&url)
+            .trim_end_matches('/')
+            .to_owned();
+        let copy_url = url.clone();
+        let open_url = url.clone();
+        body = body.child(
+            row()
+                .key(format!("share-post/link/{idx}"))
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .radius(12.0)
+                .fill(t.raised)
+                .hover_fill(t.hover)
+                .border(1.0, t.line)
+                .role("button")
+                .label(format!("Copy {display_url}"))
+                .focusable(true)
+                .on_press_tx(move |s: &mut State, tx| {
+                    tx.copy(copy_url.clone());
+                    s.close_modal();
+                    s.show_notice("Link copied.");
+                })
+                .child(
+                    row()
+                        .size(34.0, 34.0)
+                        .radius(9.0)
+                        .center()
+                        .fill(Theme::mix(t.text, 0.06, t.raised))
+                        .child(icon(&glyphs::LINK, 17.0).color(t.link)),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(text(title).font(t.ty.small_strong).color(t.text).truncate())
+                        .child(
+                            text(display_url)
+                                .font(t.ty.tiny)
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("share-post/link/{idx}/open"))
+                        .size(30.0, 30.0)
+                        .radius(8.0)
+                        .center()
+                        .hover_fill(Theme::mix(t.text, 0.08, t.raised))
+                        .role("button")
+                        .label("Open link")
+                        .focusable(true)
+                        .on_press_tx(move |s: &mut State, tx| {
+                            s.close_modal();
+                            tx.open_url(&open_url).ok();
+                        })
+                        .child(icon(&glyphs::EXTERNAL, 15.0).color(t.muted)),
+                ),
+        );
+    }
+
+    // 4. Copy post link (always available).
+    let origin = s
+        .net
+        .as_ref()
+        .map(|n| n.server.origin.clone())
+        .unwrap_or_default();
+    let post_url = if origin.is_empty() {
+        format!("/p/{}", post.id)
+    } else {
+        format!("{origin}/p/{}", post.id)
+    };
+    let post_url_display = post_url
+        .strip_prefix("https://")
+        .or_else(|| post_url.strip_prefix("http://"))
+        .unwrap_or(&post_url)
+        .to_owned();
+    body = body.child(
+        action_card(
+            "share-post/copy-post-link".to_owned(),
+            &glyphs::COPY,
+            "Copy post link".to_owned(),
+            post_url_display,
+            &glyphs::COPY,
+        )
+        .on_press_tx(move |s: &mut State, tx| {
+            tx.copy(post_url.clone());
+            s.close_modal();
+            s.show_notice("Post link copied.");
+        }),
+    );
+
+    dialog_shell("Share", 440.0, vp, t, body, None)
+}
 
 fn native_app_dialog(t: &Theme, vp: Viewport) -> El {
     let mac_card = row()
@@ -2066,7 +2490,7 @@ fn composer_phone_sheet(p: composer::ComposerParts, vp: Viewport, t: &Theme) -> 
         card = card.child(drop_overlay);
     }
 
-    col()
+    let mut backdrop = col()
         .key("modal/backdrop")
         .w_full()
         .h_full()
@@ -2080,8 +2504,19 @@ fn composer_phone_sheet(p: composer::ComposerParts, vp: Viewport, t: &Theme) -> 
                 s.close_modal();
             }
         })
-        .child(el().grow(1.0))
-        .child(card)
+        .child(
+            col()
+                .key("modal/safe-area")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(el().grow(1.0))
+                .child(card),
+        );
+    if let Some(suggest) = p.suggest_popover {
+        backdrop = backdrop.child(suggest);
+    }
+    backdrop
 }
 
 fn dialog_shell(
@@ -2092,7 +2527,7 @@ fn dialog_shell(
     body: El,
     footer: Option<El>,
 ) -> El {
-    dialog_shell_with_overlays(title, max_w, vp, t, body, footer, None, None, false)
+    dialog_shell_with_overlays(title, max_w, vp, t, body, footer, None, None, None, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2104,6 +2539,7 @@ fn dialog_shell_with_overlays(
     body: El,
     footer: Option<El>,
     overlay: Option<El>,
+    floating_overlay: Option<El>,
     drop_overlay: Option<El>,
     drop_hover: bool,
 ) -> El {
@@ -2184,17 +2620,28 @@ fn dialog_shell_with_overlays(
     if let Some(drop_ov) = drop_overlay {
         card = card.child(drop_ov);
     }
-    col()
+    let mut backdrop = col()
         .key("modal/backdrop")
         .w_full()
         .h_full()
         .absolute(0.0, 0.0)
         .pt(pad_top)
         .pb(pad_bottom)
-        .center()
         .fill(t.scrim)
         .on_press(|s: &mut State| s.close_modal())
-        .child(card)
+        .child(
+            col()
+                .key("modal/safe-area")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .center()
+                .child(card),
+        );
+    if let Some(floating) = floating_overlay {
+        backdrop = backdrop.child(floating);
+    }
+    backdrop
 }
 
 fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewport) -> El {

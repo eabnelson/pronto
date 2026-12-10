@@ -1353,6 +1353,7 @@ pub fn upload_attachment(
         {
             att.status = crate::composer::UploadStatus::Ready(format!("att_local_{local_id}"));
         }
+        s.continue_composer_submit();
         return;
     };
     let Some(workspace) = net.workspace.clone() else {
@@ -1419,6 +1420,7 @@ pub fn upload_attachment(
                                         att.status =
                                             crate::composer::UploadStatus::Ready(artifact_id);
                                     }
+                                    s.continue_composer_submit();
                                 }
                                 Err(problem) => {
                                     set_attachment_error(s, local_id, problem.to_string());
@@ -1438,6 +1440,7 @@ fn set_attachment_error(s: &mut State, local_id: u64, message: String) {
     {
         att.status = crate::composer::UploadStatus::Failed(message);
     }
+    s.continue_composer_submit();
 }
 
 /// Auto-clears a toast after 3.5 seconds if no newer toast replaced it.
