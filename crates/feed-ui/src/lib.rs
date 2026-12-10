@@ -11,6 +11,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use feed_model::{
     AccessPerson, AccessRelationship, Actor, ActorAccess, ActorKind, ActorSpacePlace, Artifact,
@@ -247,6 +249,11 @@ pub struct State {
     pub(crate) update_checked: bool,
     /// Input buffer for pasting a cross-device approval code on sign-in.
     pub remote_auth_code: TextEdit,
+    /// Current vertical scroll offset of the active feed/space viewport (stored as `f32::to_bits`).
+    pub feed_scroll_y: Arc<AtomicU32>,
+    /// Newly arrived root posts held out of the stream while the reader is scrolled down,
+    /// surfaced via the floating "New post(s)" pill at the top of the feed.
+    pub pending_new_posts: Vec<Post>,
     sample_seq: u64,
 }
 
@@ -353,6 +360,8 @@ impl State {
             available_update: None,
             update_checked: false,
             remote_auth_code: TextEdit::new(""),
+            feed_scroll_y: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+            pending_new_posts: Vec::new(),
             sample_seq: 1,
         }
     }
@@ -404,7 +413,92 @@ impl State {
         self.composer = None;
     }
 
+    pub fn feed_scroll_y(&self) -> f32 {
+        f32::from_bits(self.feed_scroll_y.load(Ordering::Relaxed))
+    }
+
+    pub fn set_feed_scroll_y(&self, y: f32) {
+        self.feed_scroll_y.store(y.to_bits(), Ordering::Relaxed);
+    }
+
+    /// True if `post` belongs in the currently visible feed or Space list.
+    fn post_matches_current_view(&self, post: &Post) -> bool {
+        match &self.route {
+            Route::Feed => {
+                let Some(topic_name) = &self.active_topic else {
+                    return true;
+                };
+                let Some(feed) = &self.feed else {
+                    return false;
+                };
+                feed.topics
+                    .iter()
+                    .find(|tp| tp.name == *topic_name)
+                    .is_some_and(|tp| {
+                        let tags: Vec<String> = tp.tags.iter().map(|t| t.to_lowercase()).collect();
+                        post.workspace_tags.iter().any(|wt| {
+                            let tok = wt.token.as_deref().unwrap_or(&wt.name).to_lowercase();
+                            tags.contains(&tok) || tags.contains(&wt.name.to_lowercase())
+                        })
+                    })
+            }
+            Route::Profile(id) => {
+                self.profile_tab == ProfileTab::Posts && post.destination.id == *id
+            }
+            _ => false,
+        }
+    }
+
+    /// Newly arrived posts waiting to be revealed in the current feed or Space view.
+    pub fn pending_posts_for_current_view(&self) -> Vec<&Post> {
+        self.pending_new_posts
+            .iter()
+            .filter(|p| self.post_matches_current_view(p))
+            .collect()
+    }
+
+    /// Inserts a newly arrived root post immediately when the reader is near the top (or viewing
+    /// another screen), or holds it in `pending_new_posts` when the reader is scrolled down so
+    /// the floating "New post(s)" pill can reveal it without jumping their scroll position.
+    pub fn enqueue_or_insert_live_post(&mut self, post: Post) {
+        let should_buffer = self.feed_scroll_y() > 72.0 && self.post_matches_current_view(&post);
+        if should_buffer {
+            self.pending_new_posts.push(post);
+        } else if let Some(feed) = &mut self.feed {
+            feed.posts.insert(0, post);
+        }
+        photos::want(self);
+    }
+
+    /// Reveals all buffered new posts at the top of the feed and optionally glides back to top.
+    pub fn flush_pending_new_posts(
+        &mut self,
+        tx: Option<&mut Tx>,
+        scroll_key: Option<&str>,
+    ) -> bool {
+        if self.pending_new_posts.is_empty() {
+            return false;
+        }
+        let queued = std::mem::take(&mut self.pending_new_posts);
+        if let Some(feed) = &mut self.feed {
+            for post in queued {
+                feed.posts.insert(0, post);
+            }
+        }
+        if let Some(tx) = tx {
+            tx.animated();
+            tx.motion(rune::Spring::new(0.42, 0.04));
+            if let Some(key) = scroll_key {
+                tx.scroll_to(key, 0.0, 0.0);
+            }
+        }
+        photos::want(self);
+        true
+    }
+
     pub fn go(&mut self, route: Route) {
+        self.flush_pending_new_posts(None, None);
+        self.set_feed_scroll_y(0.0);
         self.sidebar_open = false;
         self.sidebar_drag = None;
         self.close_popovers();
@@ -446,6 +540,8 @@ impl State {
     }
 
     pub fn go_back(&mut self) {
+        self.flush_pending_new_posts(None, None);
+        self.set_feed_scroll_y(0.0);
         self.close_popovers();
         self.route = self.back.pop().unwrap_or_default();
     }

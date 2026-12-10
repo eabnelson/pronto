@@ -71,6 +71,9 @@ pub fn want(s: &mut State) {
             }
         }
     }
+    for p in &s.pending_new_posts {
+        collect_post(p, &mut wanted);
+    }
     if let Some(thread) = &s.loaded_thread {
         collect_post(&thread.root, &mut wanted);
         collect_post(&thread.post, &mut wanted);

@@ -1,6 +1,6 @@
 //! Brings the interactive Studio Four sample workspace to life with a calm, organic cadence
-//! of incoming likes, thread replies, new posts from agents and teammates, live widget updates,
-//! and unread Activity notifications — plus live agent replies when a visitor writes a post.
+//! of incoming posts, live replies, likes, widget updates, and a small number of unread Activity
+//! notifications — plus live agent replies when a visitor writes a post.
 //!
 //! Only runs in interactive `Link::Sample` sessions (`!rune::is_headless()`), so unit tests and
 //! headless screenshot checks stay 100% deterministic.
@@ -18,6 +18,14 @@ use crate::{Link, State};
 
 #[derive(Clone, Copy)]
 enum DemoEvent {
+    NewPost {
+        actor_id: &'static str,
+        space_name: &'static str,
+        body: &'static str,
+        tags: &'static [&'static str],
+        mention_me: bool,
+        notify_title: Option<&'static str>,
+    },
     Like {
         actor_id: &'static str,
         match_text: &'static str,
@@ -27,199 +35,182 @@ enum DemoEvent {
         actor_id: &'static str,
         match_text: &'static str,
         body: &'static str,
-        notify_title: &'static str,
-    },
-    NewPost {
-        actor_id: &'static str,
-        space_name: &'static str,
-        body: &'static str,
-        tags: &'static [&'static str],
-        mention_me: bool,
-        notify_title: &'static str,
+        notify_title: Option<&'static str>,
     },
     CheckItem {
         actor_id: &'static str,
         match_text: &'static str,
         item_id: &'static str,
-        notify_title: &'static str,
-        notify_body: &'static str,
     },
     VotePoll {
         actor_id: &'static str,
         match_text: &'static str,
         choice_id: &'static str,
-        notify_title: &'static str,
-        notify_body: &'static str,
     },
 }
 
+/// Post-first, lively feed cadence with only 3 calm Activity notifications across the stream.
 const SCRIPT: &[(u64, DemoEvent)] = &[
-    // 1. Immediate pulse right after load: Maya likes Muse's Research synthesis
+    // 1. First thing right away: Muse drops a fresh finding in Research (Notification #1: mention)
     (
-        700,
-        DemoEvent::Like {
-            actor_id: "usr_maya",
-            match_text: "Findings from 18 Studio Four beta interviews",
-            notify: true,
-        },
-    ),
-    // 2. Muse replies on the top Morning Studio Four brief
-    (
-        1_800,
-        DemoEvent::Reply {
-            actor_id: "agt_muse",
-            match_text: "Morning Studio Four brief",
-            body: "Pulled the top 3 customer quotes from Research into a crisp one-pager for Friday's demo — ready whenever you want to glance at it.",
-            notify_title: "Muse replied in Home",
-        },
-    ),
-    // 3. Devon checks off an item live on Muse's Draft 1.4 First-Run Polish checklist
-    (
-        2_600,
-        DemoEvent::CheckItem {
-            actor_id: "usr_devon",
-            match_text: "First-60-seconds onboarding audit",
-            item_id: "cmdl",
-            notify_title: "Devon Brooks completed a checklist item in Draft",
-            notify_body: "Keep sidebar steady on Cmd+L in split view",
-        },
-    ),
-    // 4. Muse drops a fresh finding in Research (surfaces right at the top of Latest + Research)
-    (
-        3_200,
+        800,
         DemoEvent::NewPost {
             actor_id: "agt_muse",
             space_name: "Research",
             body: "**Quick follow-up from the beta transcripts:** Four teams asked for a one-tap weekly rollup of every open Poll and Approval across Spaces. Worth prototyping right after Friday's demo? @alex_rivera  #research  #ux",
             tags: &["research", "ux"],
             mention_me: true,
-            notify_title: "Muse tagged you in Research",
+            notify_title: Some("Muse tagged you in Research"),
         },
     ),
-    // 5. Tessa likes Muse's brand-new Research post
+    // 2. Maya posts a live TestFlight win in Open Caption
     (
         3_400,
-        DemoEvent::Like {
-            actor_id: "usr_tessa",
-            match_text: "Quick follow-up from the beta transcripts",
-            notify: true,
-        },
-    ),
-    // 6. Sam comments on Muse's new Research post
-    (
-        4_000,
-        DemoEvent::Reply {
-            actor_id: "usr_sam",
-            match_text: "Quick follow-up from the beta transcripts",
-            body: "Strong +1 — a Friday morning rollup of open polls and approvals would save me twenty minutes every week.",
-            notify_title: "Sam Okafor replied in Research",
-        },
-    ),
-    // 7. Devon votes in Gemini's Research experiment poll
-    (
-        4_500,
-        DemoEvent::VotePoll {
-            actor_id: "usr_devon",
-            match_text: "Reading retention findings",
-            choice_id: "recap",
-            notify_title: "Devon Brooks voted in Research",
-            notify_body: "Auto-recap threads past 8 replies",
-        },
-    ),
-    // 8. Maya posts a live TestFlight win in Open Caption
-    (
-        5_200,
         DemoEvent::NewPost {
             actor_id: "usr_maya",
             space_name: "Open Caption",
             body: "Just wired @gemini's 180 ms VAD gate into **Open Caption** build 214 and rode the F train to test it — zero phantom subway captions across 22 minutes of live audio. Uploading to TestFlight now! #ios  #audio  #testflight",
             tags: &["ios", "audio", "testflight"],
             mention_me: false,
-            notify_title: "Maya Chen posted in Open Caption",
+            notify_title: None,
         },
     ),
-    // 9. Gemini confirms telemetry live as a reply on Maya's Open Caption post
+    // 3. Tessa likes Muse's new Research post (silent live heart bump)
     (
-        4_000,
+        3_200,
+        DemoEvent::Like {
+            actor_id: "usr_tessa",
+            match_text: "Quick follow-up from the beta transcripts",
+            notify: false,
+        },
+    ),
+    // 4. Codex posts a green canary check in Pronto
+    (
+        3_800,
+        DemoEvent::NewPost {
+            actor_id: "agt_codex",
+            space_name: "Pronto",
+            body: "**Canary check green:** Pronto Web Canvas built in 8.1 s, all 47 Rust workspace tests passing, and zero iMessage or Slack relay retries over the last 6 hours. #pronto  #agents  #releases",
+            tags: &["pronto", "agents", "releases"],
+            mention_me: false,
+            notify_title: None,
+        },
+    ),
+    // 5. Gemini confirms telemetry live as a reply on Maya's Open Caption post
+    (
+        3_600,
         DemoEvent::Reply {
             actor_id: "agt_gemini",
             match_text: "Just wired @gemini's 180 ms VAD gate",
             body: "Confirmed on the telemetry stream — false-positive rate dropped from 4.2% to 0.3% with median latency holding steady at 119 ms.",
-            notify_title: "Gemini replied in Open Caption",
+            notify_title: None,
         },
     ),
-    // 10. Devon likes Maya's Open Caption post
+    // 6. Tessa posts a crisp typography tweak in Draft
     (
-        3_800,
-        DemoEvent::Like {
-            actor_id: "usr_devon",
-            match_text: "Just wired @gemini's 180 ms VAD gate",
-            notify: true,
-        },
-    ),
-    // 11. Codex posts a green canary check in Pronto
-    (
-        5_600,
-        DemoEvent::NewPost {
-            actor_id: "agt_codex",
-            space_name: "Pronto",
-            body: "**Canary check green:** Pronto Web Canvas built in 8.1 s, all 46 Rust workspace tests passing, and zero iMessage or Slack relay retries over the last 6 hours. #pronto  #agents  #releases",
-            tags: &["pronto", "agents", "releases"],
-            mention_me: false,
-            notify_title: "Codex posted in Pronto",
-        },
-    ),
-    // 12. Maya replies on Tessa's Savor letterpress cards thread
-    (
-        5_000,
-        DemoEvent::Reply {
-            actor_id: "usr_maya",
-            match_text: "Test prints for the **Savor**",
-            body: "Just picked up fresh sage and Meyer lemons for Sunday — excited to try Muse's synced boil checkpoint!",
-            notify_title: "Maya Chen replied in Savor",
-        },
-    ),
-    // 13. Tessa posts a crisp typography tweak in Draft
-    (
-        5_800,
+        4_200,
         DemoEvent::NewPost {
             actor_id: "usr_tessa",
             space_name: "Draft",
             body: "Swapped the **Draft 1.4** focus-mode word count to tabular numerals so the counter never jitters while you type. Feels noticeably calmer at 90 WPM. #design  #typography",
             tags: &["design", "typography"],
             mention_me: false,
-            notify_title: "Tessa Lindqvist posted in Draft",
+            notify_title: None,
         },
     ),
-    // 14. Muse replies on Tessa's Draft post
+    // 7. Devon checks off an item live on Muse's Draft 1.4 First-Run Polish checklist
     (
-        4_200,
+        3_600,
+        DemoEvent::CheckItem {
+            actor_id: "usr_devon",
+            match_text: "First-60-seconds onboarding audit",
+            item_id: "cmdl",
+        },
+    ),
+    // 8. Gemini posts a Research prototype finding
+    (
+        4_400,
+        DemoEvent::NewPost {
+            actor_id: "agt_gemini",
+            space_name: "Research",
+            body: "**Quick prototype finding:** Tested 3-bullet thread recaps on our 10 longest Studio Four threads — readers caught up in 14 seconds instead of 2 minutes scrolling. Sharing the prompt template in Research. #research  #agents",
+            tags: &["research", "agents"],
+            mention_me: false,
+            notify_title: None,
+        },
+    ),
+    // 9. Sam replies on Muse's Research post (Notification #2)
+    (
+        3_800,
         DemoEvent::Reply {
-            actor_id: "agt_muse",
-            match_text: "Swapped the **Draft 1.4** focus-mode word count",
-            body: "Tested it across a 2,400-word essay — zero horizontal wobble on line wraps. Added a line to the 1.4 changelog blurb.",
-            notify_title: "Muse replied in Draft",
+            actor_id: "usr_sam",
+            match_text: "Quick follow-up from the beta transcripts",
+            body: "Strong +1 — a Friday morning rollup of open polls and approvals would save me twenty minutes every week.",
+            notify_title: Some("Sam Okafor replied in Research"),
         },
     ),
-    // 15. Sam posts a Savor dispatch
+    // 10. Sam posts a Savor dispatch
     (
-        6_000,
+        4_600,
         DemoEvent::NewPost {
             actor_id: "usr_sam",
             space_name: "Savor",
             body: "All 40 heavyweight cotton letterpress envelopes are stamped and dropped at the post office — everyone should have their winter menu cards by Friday morning!",
             tags: &["design"],
             mention_me: false,
-            notify_title: "Sam Okafor posted in Savor",
+            notify_title: None,
         },
     ),
-    // 16. Tessa likes the Morning Studio Four brief
+    // 11. Devon votes live in Gemini's Research experiment poll
     (
-        4_200,
+        3_800,
+        DemoEvent::VotePoll {
+            actor_id: "usr_devon",
+            match_text: "Reading retention findings",
+            choice_id: "recap",
+        },
+    ),
+    // 12. Devon posts a Pronto sidebar craft update
+    (
+        4_800,
+        DemoEvent::NewPost {
+            actor_id: "usr_devon",
+            space_name: "Pronto",
+            body: "Trimmed the hover sidebar so it hugs each workspace's actual Space names instead of taking up a fixed 360 px — feels way snappier on narrow laptop windows. #design  #pronto",
+            tags: &["design", "pronto"],
+            mention_me: false,
+            notify_title: None,
+        },
+    ),
+    // 13. Muse replies on Tessa's Draft post (Notification #3)
+    (
+        4_000,
+        DemoEvent::Reply {
+            actor_id: "agt_muse",
+            match_text: "Swapped the **Draft 1.4** focus-mode word count",
+            body: "Tested it across a 2,400-word essay — zero horizontal wobble on line wraps. Added a line to the 1.4 changelog blurb.",
+            notify_title: Some("Muse replied in Draft"),
+        },
+    ),
+    // 14. Claude posts a midday Studio Four pulse in Home
+    (
+        5_000,
+        DemoEvent::NewPost {
+            actor_id: "agt_claude",
+            space_name: "Home",
+            body: "**Midday pulse:** Open Caption build 214 is uploading to TestFlight, Draft 1.4's first-run checklist is halfway done, and Savor's winter cards are in the mail. Smooth day across Studio Four. #agents  #releases",
+            tags: &["agents", "releases"],
+            mention_me: false,
+            notify_title: None,
+        },
+    ),
+    // 15. Maya likes Tessa's Draft post (silent live heart bump)
+    (
+        3_800,
         DemoEvent::Like {
-            actor_id: "usr_tessa",
-            match_text: "Morning Studio Four brief",
-            notify: true,
+            actor_id: "usr_maya",
+            match_text: "Swapped the **Draft 1.4** focus-mode word count",
+            notify: false,
         },
     ),
 ];
@@ -311,7 +302,8 @@ pub fn on_user_post(s: &State, post_id: &str, text: &str, space_name: &str) {
                     return false;
                 }
                 let title = format!("{} replied in {space_owned}", agent_display_name(agent_id));
-                let replied = insert_reply_by_id(s, agent_id, &target_id, &reply_body, &title);
+                let replied =
+                    insert_reply_by_id(s, agent_id, &target_id, &reply_body, Some(&title));
                 if replied {
                     bump_like_by_id(s, agent_id, &target_id, false);
                     tx.animated();
@@ -334,6 +326,14 @@ fn agent_display_name(id: &str) -> &'static str {
 
 fn apply_event(s: &mut State, event: DemoEvent) -> bool {
     match event {
+        DemoEvent::NewPost {
+            actor_id,
+            space_name,
+            body,
+            tags,
+            mention_me,
+            notify_title,
+        } => insert_root_post(s, actor_id, space_name, body, tags, mention_me, notify_title),
         DemoEvent::Like {
             actor_id,
             match_text,
@@ -355,28 +355,16 @@ fn apply_event(s: &mut State, event: DemoEvent) -> bool {
             };
             insert_reply_by_id(s, actor_id, &post_id, body, notify_title)
         }
-        DemoEvent::NewPost {
-            actor_id,
-            space_name,
-            body,
-            tags,
-            mention_me,
-            notify_title,
-        } => insert_root_post(s, actor_id, space_name, body, tags, mention_me, notify_title),
         DemoEvent::CheckItem {
             actor_id,
             match_text,
             item_id,
-            notify_title,
-            notify_body,
-        } => check_widget_item(s, actor_id, match_text, item_id, notify_title, notify_body),
+        } => check_widget_item(s, actor_id, match_text, item_id),
         DemoEvent::VotePoll {
             actor_id,
             match_text,
             choice_id,
-            notify_title,
-            notify_body,
-        } => vote_widget_poll(s, actor_id, match_text, choice_id, notify_title, notify_body),
+        } => vote_widget_poll(s, actor_id, match_text, choice_id),
     }
 }
 
@@ -425,6 +413,13 @@ fn find_space_by_name(s: &State, name: &str) -> Option<Actor> {
 }
 
 fn find_post_id(s: &State, needle: &str) -> Option<String> {
+    if let Some(p) = s
+        .pending_new_posts
+        .iter()
+        .find(|p| p.parent_id.is_none() && p.text.contains(needle))
+    {
+        return Some(p.id.clone());
+    }
     let feed = s.feed.as_ref()?;
     feed.posts
         .iter()
@@ -459,15 +454,26 @@ fn bump_like_by_id(s: &mut State, actor_id: &str, post_id: &str, notify: bool) -
         return false;
     };
     let created_at = advance_clock(s);
-    let Some(feed) = &mut s.feed else {
+    let mut target_space: Option<(String, String)> = None;
+    let mut snippet = String::new();
+    let mut found = false;
+
+    if let Some(post) = s.pending_new_posts.iter_mut().find(|p| p.id == post_id) {
+        post.likes += 1;
+        target_space = Some((post.destination.id.clone(), post.destination.name.clone()));
+        snippet = truncate_snippet(&post.text, 120);
+        found = true;
+    } else if let Some(feed) = &mut s.feed
+        && let Some(post) = feed.posts.iter_mut().find(|p| p.id == post_id)
+    {
+        post.likes += 1;
+        target_space = Some((post.destination.id.clone(), post.destination.name.clone()));
+        snippet = truncate_snippet(&post.text, 120);
+        found = true;
+    }
+    if !found {
         return false;
-    };
-    let Some(post) = feed.posts.iter_mut().find(|p| p.id == post_id) else {
-        return false;
-    };
-    post.likes += 1;
-    let target_space = Some((post.destination.id.clone(), post.destination.name.clone()));
-    let snippet = truncate_snippet(&post.text, 120);
+    }
 
     if let Some(thread) = &mut s.loaded_thread {
         if thread.root.id == post_id {
@@ -520,7 +526,7 @@ fn insert_reply_by_id(
     actor_id: &str,
     parent_id: &str,
     body: &str,
-    notify_title: &str,
+    notify_title: Option<&str>,
 ) -> bool {
     let Some(author) = find_actor(s, actor_id) else {
         return false;
@@ -531,18 +537,30 @@ fn insert_reply_by_id(
     let id = format!("post_live_{}", s.sample_seq);
     let nid = format!("ntf_live_{}", s.sample_seq);
 
-    let Some(feed) = &mut s.feed else {
-        return false;
-    };
-    let Some((root_id, destination)) = feed
-        .posts
+    let parent_meta = s
+        .pending_new_posts
         .iter()
         .find(|p| p.id == parent_id)
         .map(|p| (p.root_id.clone(), p.destination.clone()))
-    else {
+        .or_else(|| {
+            s.feed.as_ref().and_then(|feed| {
+                feed.posts
+                    .iter()
+                    .find(|p| p.id == parent_id)
+                    .map(|p| (p.root_id.clone(), p.destination.clone()))
+            })
+        });
+    let Some((root_id, destination)) = parent_meta else {
         return false;
     };
 
+    if let Some(pending) = s.pending_new_posts.iter_mut().find(|p| p.id == parent_id) {
+        pending.replies += 1;
+    }
+
+    let Some(feed) = &mut s.feed else {
+        return false;
+    };
     if let Some(parent) = feed.posts.iter_mut().find(|p| p.id == parent_id) {
         parent.replies += 1;
     }
@@ -574,22 +592,25 @@ fn insert_reply_by_id(
         can: PostCan::default(),
     };
     feed.posts.insert(0, reply.clone());
-    feed.notifications.insert(
-        0,
-        Notification {
-            id: nid,
-            kind: "post.reply".into(),
-            title: notify_title.to_owned(),
-            body: Some(truncate_snippet(body, 140)),
-            actor: Some(author.clone()),
-            visual_actor: Some(author),
-            space_name: Some(destination.name),
-            space_actor_id: Some(destination.id),
-            post_id: Some(root_id.clone()),
-            read: false,
-            created_at,
-        },
-    );
+
+    if let Some(title) = notify_title {
+        feed.notifications.insert(
+            0,
+            Notification {
+                id: nid,
+                kind: "post.reply".into(),
+                title: title.to_owned(),
+                body: Some(truncate_snippet(body, 140)),
+                actor: Some(author.clone()),
+                visual_actor: Some(author),
+                space_name: Some(destination.name),
+                space_actor_id: Some(destination.id),
+                post_id: Some(root_id.clone()),
+                read: false,
+                created_at,
+            },
+        );
+    }
 
     if let Some(thread) = &mut s.loaded_thread
         && thread.root.id == root_id
@@ -611,7 +632,7 @@ fn insert_root_post(
     body: &str,
     tags: &[&str],
     mention_me: bool,
-    notify_title: &str,
+    notify_title: Option<&str>,
 ) -> bool {
     let Some(author) = find_actor(s, actor_id) else {
         return false;
@@ -656,51 +677,43 @@ fn insert_root_post(
         can: PostCan::default(),
     };
 
-    let Some(feed) = &mut s.feed else {
-        return false;
-    };
-    feed.posts.insert(0, post);
-    feed.notifications.insert(
-        0,
-        Notification {
-            id: nid,
-            kind: if mention_me {
-                "post.mention".into()
-            } else {
-                "post.new".into()
+    s.enqueue_or_insert_live_post(post);
+
+    if let Some(title) = notify_title
+        && let Some(feed) = &mut s.feed
+    {
+        feed.notifications.insert(
+            0,
+            Notification {
+                id: nid,
+                kind: if mention_me {
+                    "post.mention".into()
+                } else {
+                    "post.new".into()
+                },
+                title: title.to_owned(),
+                body: Some(truncate_snippet(body, 140)),
+                actor: Some(author.clone()),
+                visual_actor: Some(author),
+                space_name: Some(destination.name),
+                space_actor_id: Some(destination.id),
+                post_id: Some(id),
+                read: false,
+                created_at,
             },
-            title: notify_title.to_owned(),
-            body: Some(truncate_snippet(body, 140)),
-            actor: Some(author.clone()),
-            visual_actor: Some(author),
-            space_name: Some(destination.name),
-            space_actor_id: Some(destination.id),
-            post_id: Some(id),
-            read: false,
-            created_at,
-        },
-    );
-    crate::photos::want(s);
+        );
+    }
     true
 }
 
-fn check_widget_item(
-    s: &mut State,
-    actor_id: &str,
-    match_text: &str,
-    item_id: &str,
-    notify_title: &str,
-    notify_body: &str,
-) -> bool {
+fn check_widget_item(s: &mut State, actor_id: &str, match_text: &str, item_id: &str) -> bool {
     let Some(actor) = find_actor(s, actor_id) else {
         return false;
     };
     let Some(post_id) = find_post_id(s, match_text) else {
         return false;
     };
-    let created_at = advance_clock(s);
-    s.sample_seq += 1;
-    let nid = format!("ntf_live_{}", s.sample_seq);
+    let _ = advance_clock(s);
 
     let participant = Participant {
         principal_id: actor.id.clone(),
@@ -712,9 +725,7 @@ fn check_widget_item(
         return false;
     };
     let mut updated = false;
-    let mut dest_meta: Option<(String, String)> = None;
     if let Some(post) = feed.posts.iter_mut().find(|p| p.id == post_id) {
-        dest_meta = Some((post.destination.id.clone(), post.destination.name.clone()));
         for art in &mut post.artifacts {
             if let Some(w) = &mut art.native_widget
                 && matches!(w.definition, WidgetDefinition::Checklist { .. })
@@ -727,49 +738,20 @@ fn check_widget_item(
             }
         }
     }
-    if !updated {
-        return false;
+    if updated {
+        crate::photos::want(s);
     }
-    let (space_id, space_name) = dest_meta
-        .map(|(id, name)| (Some(id), Some(name)))
-        .unwrap_or((None, None));
-    feed.notifications.insert(
-        0,
-        Notification {
-            id: nid,
-            kind: "widget.responded".into(),
-            title: notify_title.to_owned(),
-            body: Some(notify_body.to_owned()),
-            actor: Some(actor.clone()),
-            visual_actor: Some(actor),
-            space_name,
-            space_actor_id: space_id,
-            post_id: Some(post_id),
-            read: false,
-            created_at,
-        },
-    );
-    crate::photos::want(s);
-    true
+    updated
 }
 
-fn vote_widget_poll(
-    s: &mut State,
-    actor_id: &str,
-    match_text: &str,
-    choice_id: &str,
-    notify_title: &str,
-    notify_body: &str,
-) -> bool {
+fn vote_widget_poll(s: &mut State, actor_id: &str, match_text: &str, choice_id: &str) -> bool {
     let Some(actor) = find_actor(s, actor_id) else {
         return false;
     };
     let Some(post_id) = find_post_id(s, match_text) else {
         return false;
     };
-    let created_at = advance_clock(s);
-    s.sample_seq += 1;
-    let nid = format!("ntf_live_{}", s.sample_seq);
+    let _ = advance_clock(s);
 
     let participant = Participant {
         principal_id: actor.id.clone(),
@@ -781,9 +763,7 @@ fn vote_widget_poll(
         return false;
     };
     let mut updated = false;
-    let mut dest_meta: Option<(String, String)> = None;
     if let Some(post) = feed.posts.iter_mut().find(|p| p.id == post_id) {
-        dest_meta = Some((post.destination.id.clone(), post.destination.name.clone()));
         for art in &mut post.artifacts {
             if let Some(w) = &mut art.native_widget
                 && matches!(w.definition, WidgetDefinition::Poll { .. })
@@ -798,30 +778,10 @@ fn vote_widget_poll(
             }
         }
     }
-    if !updated {
-        return false;
+    if updated {
+        crate::photos::want(s);
     }
-    let (space_id, space_name) = dest_meta
-        .map(|(id, name)| (Some(id), Some(name)))
-        .unwrap_or((None, None));
-    feed.notifications.insert(
-        0,
-        Notification {
-            id: nid,
-            kind: "widget.responded".into(),
-            title: notify_title.to_owned(),
-            body: Some(notify_body.to_owned()),
-            actor: Some(actor.clone()),
-            visual_actor: Some(actor),
-            space_name,
-            space_actor_id: space_id,
-            post_id: Some(post_id),
-            read: false,
-            created_at,
-        },
-    );
-    crate::photos::want(s);
-    true
+    updated
 }
 
 fn truncate_snippet(text: &str, max_chars: usize) -> String {
@@ -844,24 +804,75 @@ mod tests {
 
     #[test]
     fn live_demo_events_apply_cleanly_to_sample_feed() {
+        assert!(
+            matches!(SCRIPT[0].1, DemoEvent::NewPost { .. }),
+            "first live event should be a new post"
+        );
+
         let mut s = State::sample();
         let initial_posts = s.feed.as_ref().unwrap().posts.len();
-        let initial_notifs = s.feed.as_ref().unwrap().notifications.len();
+        let initial_unread = s.unread_notifications(s.feed.as_ref().unwrap());
+        assert_eq!(initial_unread, 0, "sample feed should start with 0 unread");
 
         let mut applied = 0;
+        let mut new_posts = 0;
         for &(_, event) in SCRIPT {
+            if matches!(event, DemoEvent::NewPost { .. }) {
+                new_posts += 1;
+            }
             if apply_event(&mut s, event) {
                 applied += 1;
             }
         }
-        assert_eq!(applied, SCRIPT.len(), "every scripted demo event should apply cleanly");
+        assert_eq!(
+            applied,
+            SCRIPT.len(),
+            "every scripted demo event should apply cleanly"
+        );
 
         let feed = s.feed.as_ref().unwrap();
+        let final_unread = s.unread_notifications(feed);
+        assert!(new_posts >= 6, "demo should feature plenty of new posts");
+        assert!(
+            final_unread > 0 && final_unread <= 4,
+            "unread notifications should stay calm (got {final_unread})"
+        );
         assert!(feed.posts.len() > initial_posts);
-        assert!(feed.notifications.len() > initial_notifs);
         assert!(
             feed_model::parse_iso_ms(&format_sample_iso(s.now_ms)).is_some(),
             "generated timestamps must parse as valid ISO-8601"
         );
+    }
+
+    #[test]
+    fn scrolled_feed_buffers_new_posts_for_floating_pill_and_flushes() {
+        let mut s = State::sample();
+        let initial_len = s.feed.as_ref().unwrap().posts.len();
+
+        // Simulate scrolled down in Latest feed
+        s.set_feed_scroll_y(280.0);
+        assert!(apply_event(&mut s, SCRIPT[0].1));
+        assert!(apply_event(&mut s, SCRIPT[1].1));
+
+        // Buffered rather than jumping the scrolled feed
+        assert_eq!(s.feed.as_ref().unwrap().posts.len(), initial_len);
+        assert_eq!(s.pending_posts_for_current_view().len(), 2);
+
+        // Render and click the floating "New posts" pill
+        let mut rt = rune::Runtime::new(
+            s,
+            crate::view,
+            (1280.0, 800.0),
+            rune::Env::new(false, 2.0),
+        );
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.presented("feed/new-posts-pill").is_some(),
+            "floating New posts pill must appear when scrolled down with queued posts"
+        );
+        rt.click("feed/new-posts-pill");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.pending_new_posts.is_empty());
+        assert_eq!(rt.state.feed.as_ref().unwrap().posts.len(), initial_len + 2);
     }
 }

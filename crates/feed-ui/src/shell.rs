@@ -131,7 +131,7 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
                     .w(col_w)
                     .h_full()
                     .child(header(s, feed, t, top))
-                    .child(panel(s, feed, t, keyboard)),
+                    .child(panel(s, feed, t, keyboard, col_w)),
             );
         for (i, col_item) in s.extra_columns.iter().enumerate() {
             track = track.child(extra_column(
@@ -160,7 +160,7 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
                 .w(column)
                 .h_full()
                 .child(header(s, feed, t, top))
-                .child(panel(s, feed, t, keyboard)),
+                .child(panel(s, feed, t, keyboard, column)),
         );
         if recent {
             single = single.child(col().h_full().child(recently_used(s, feed, t, top)));
@@ -511,7 +511,7 @@ fn extra_column(
 }
 
 /// The bordered, rounded panel the screens scroll in.
-fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32) -> El {
+fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32, container_w: f32) -> El {
     let mut panel = col()
         .key(format!("panel/{:?}", s.route))
         .w_full()
@@ -531,13 +531,125 @@ fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32) -> El {
     {
         panel = panel.child(space_notif_drawer(s, feed, id, t));
     }
-    panel.child(
+    let scroll_y = s.feed_scroll_y.clone();
+    let has_pending = !s.pending_new_posts.is_empty();
+    let flush_handle = s.handle.clone();
+    panel = panel.child(
         col()
+            .key("panel/scroll")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
+            .on_scroll_offset(move |pos| {
+                scroll_y.store(pos.offset[1].to_bits(), std::sync::atomic::Ordering::Relaxed);
+                if has_pending
+                    && pos.offset[1] <= 18.0
+                    && let Some(h) = &flush_handle
+                {
+                    h.update_if(|s, tx| s.flush_pending_new_posts(Some(tx), None));
+                }
+            })
             .child(screens::screen(s, feed, t, false).pb(40.0)),
+    );
+    if let Some(pill) = new_posts_pill(s, container_w, "panel/scroll", t) {
+        panel = panel.child(pill);
+    }
+    panel
+}
+
+/// Floating rounded "New post(s) <avatars>" bar shown at the top of the feed when new posts
+/// arrive while the reader is scrolled down.
+fn new_posts_pill(
+    s: &State,
+    container_w: f32,
+    scroll_key: &'static str,
+    t: &Theme,
+) -> Option<El> {
+    let pending = s.pending_posts_for_current_view();
+    let count = pending.len();
+    if count == 0 {
+        return None;
+    }
+    // Collect up to 3 distinct authors (newest first) for the overlapping avatar stack.
+    let mut authors: Vec<&feed_model::Actor> = Vec::new();
+    for p in pending.iter().rev() {
+        if !authors.iter().any(|a| a.id == p.author.id) {
+            authors.push(&p.author);
+            if authors.len() == 3 {
+                break;
+            }
+        }
+    }
+    let label = if count == 1 { "New post" } else { "New posts" };
+    let avatar_count = authors.len() as f32;
+    let avatars_w = if avatar_count > 0.0 {
+        24.0 + (avatar_count - 1.0) * 16.0
+    } else {
+        0.0
+    };
+    let text_w = if count == 1 { 64.0 } else { 71.0 };
+    let pill_w =
+        (28.0 + 12.0 + 7.0 + text_w + 8.0 + avatars_w).min((container_w - 24.0).max(150.0));
+    let x = ((container_w - pill_w) / 2.0).max(12.0);
+
+    let mut avatar_stack = row().center_y();
+    for (idx, author) in authors.iter().enumerate() {
+        let mut ring = row()
+            .size(24.0, 24.0)
+            .radius(12.0)
+            .center()
+            .fill(t.text)
+            .child(avatar(s, author, 20.0, t));
+        if idx > 0 {
+            ring = ring.ml(-8.0);
+        }
+        avatar_stack = avatar_stack.child(ring);
+    }
+
+    Some(
+        row()
+            .key("feed/new-posts-pill")
+            .w(pill_w)
+            .h(38.0)
+            .px(14.0)
+            .gap(7.0)
+            .center()
+            .absolute(x, 14.0)
+            .radius(19.0)
+            .fill(t.text)
+            .hover_fill(Theme::mix(t.canvas, 0.10, t.text))
+            .shadow(
+                8.0,
+                24.0,
+                Color::BLACK.alpha(if t.dark { 0.45 } else { 0.20 }),
+            )
+            .transition(
+                rune::Transition::offset(0.0, -14.0)
+                    .combined(rune::Transition::scale(0.92))
+                    .combined(rune::Transition::opacity()),
+            )
+            .transition_motion(
+                Spring::new(0.36, 0.12),
+                Curve::tween(0.16, Easing::EASE_IN),
+            )
+            .role("button")
+            .label(format!("Show {count} {}", label.to_lowercase()))
+            .focusable(true)
+            .on_press_tx(move |s: &mut State, tx| {
+                s.flush_pending_new_posts(Some(tx), Some(scroll_key));
+            })
+            .child(
+                text("↑")
+                    .font(TextStyle::new(14.0, 700.0))
+                    .color(t.canvas),
+            )
+            .child(
+                text(label)
+                    .font(TextStyle::new(13.5, 600.0))
+                    .color(t.canvas),
+            )
+            .child(avatar_stack),
     )
 }
 
@@ -2281,15 +2393,38 @@ fn phone(
     {
         body = body.child(space_notif_drawer(s, feed, id, t));
     }
+    let scroll_y = s.feed_scroll_y.clone();
+    let has_pending = !s.pending_new_posts.is_empty();
+    let flush_handle = s.handle.clone();
     body = body.child(
         col()
             .key(format!("page/{:?}", s.route))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(screens::screen(s, feed, t, true).pb(scroll_pad_bottom)),
+            .child(
+                col()
+                    .key("page/scroll")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    .on_scroll_offset(move |pos| {
+                        scroll_y
+                            .store(pos.offset[1].to_bits(), std::sync::atomic::Ordering::Relaxed);
+                        if has_pending
+                            && pos.offset[1] <= 18.0
+                            && let Some(h) = &flush_handle
+                        {
+                            h.update_if(|s, tx| s.flush_pending_new_posts(Some(tx), None));
+                        }
+                    })
+                    .child(screens::screen(s, feed, t, true).pb(scroll_pad_bottom)),
+            ),
     );
+    if let Some(pill) = new_posts_pill(s, width, "page/scroll", t) {
+        body = body.child(pill);
+    }
 
     let drawer_w = (width - 88.0).clamp(250.0, 296.0);
     let overlay_w = width;
