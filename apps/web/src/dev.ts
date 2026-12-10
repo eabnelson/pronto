@@ -10,7 +10,7 @@ import app from "./server-app";
 const PORT = Number(process.env.PORT ?? 3000);
 const PUBLIC_DIR = path.join(process.cwd(), "public");
 
-const IMMUTABLE_RE = /^\/(?:app\/(?:app\.js|app_bg\.wasm|snippets\/.+|Inter-[A-Za-z]+\.ttf)|Inter-[A-Za-z]+\.ttf)$/u;
+const IMMUTABLE_RE = /^\/(?:app\/Inter-[A-Za-z]+\.ttf|Inter-[A-Za-z]+\.ttf)$/u;
 const ROOT_FONT_RE = /^\/(Inter-(?:Regular|Medium|SemiBold)\.ttf)$/u;
 
 function staticFileResponse(pathname: string, searchParams: URLSearchParams): Response | null {
@@ -33,8 +33,8 @@ function staticFileResponse(pathname: string, searchParams: URLSearchParams): Re
   if (file.type) headers.set("content-type", file.type);
   if (IMMUTABLE_RE.test(pathname)) {
     headers.set("cache-control", "public, max-age=31536000, immutable");
-  } else if (rel === "/app/index.html") {
-    headers.set("cache-control", "public, max-age=0, must-revalidate");
+  } else if (rel.startsWith("/app/")) {
+    headers.set("cache-control", "no-cache");
   }
   return new Response(file, { headers });
 }

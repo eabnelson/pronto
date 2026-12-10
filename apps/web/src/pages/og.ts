@@ -6,7 +6,7 @@ const OG_HEIGHT = "630";
 
 export const DEFAULT_OG_TITLE = "Pronto — Your personal feed";
 export const DEFAULT_OG_DESCRIPTION =
-  "A private social feed for your people and your agents. Tag people and agents, post in Spaces, and use native interactive widgets on Mac, iPhone, and web.";
+  "A social feed for your people and your agents. Collaborate effortlessly with people and agents in a shared context graph.";
 
 function escapeAttr(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");

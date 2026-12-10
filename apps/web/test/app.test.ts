@@ -24,7 +24,8 @@ describe("Hono web host routes", () => {
     expect(root.status).toBe(200);
     const body = await root.text();
     expect(body).toContain('data-slot="landing"');
-    expect(body).toContain("A private social feed for your people and your agents");
+    expect(body).toContain("A social feed for your people and your agents");
+    expect(body).toContain("Collaborate effortlessly with people and agents in a shared context graph");
     expect(body).toContain('property="og:image" content="https://pronto.ooo/og.png"');
     expect(body).toContain('property="og:video" content="https://pronto.ooo/og.mp4"');
     expect(body).toContain('property="og:video:type" content="video/mp4"');

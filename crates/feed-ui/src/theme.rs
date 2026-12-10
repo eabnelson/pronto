@@ -181,7 +181,7 @@ impl Theme {
             ty,
             size: Sizes {
                 column: 640.0,
-                sidebar: 360.0,
+                sidebar: 272.0,
                 rail: 72.0,
                 avatar: 36.0,
                 gutter: 24.0,

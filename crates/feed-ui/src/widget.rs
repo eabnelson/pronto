@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use feed_model::{
     Actor, ActorKind, Participant, Widget, WidgetDefinition, calendar_badge, format_event_time,
 };
-use rune::{Color, El, ScrollSpec, TextStyle, col, edit_access, el, icon, row, text, text_input};
+use rune::{
+    Color, El, ScrollSpec, Spring, TextStyle, col, edit_access, el, icon, row, text, text_input,
+};
 
 use crate::avatar::avatar;
 use crate::{State, Theme, glyphs};
@@ -291,10 +293,12 @@ fn option_pill(
         .focusable(can_interact);
     if paint_bar {
         pill = pill.child(
-            el().w_frac(share.clamp(0.04, 1.0))
+            el().key("bar")
+                .w_frac(share.clamp(0.04, 1.0))
                 .h_full()
                 .absolute(0.0, 0.0)
-                .fill(bar_fill),
+                .fill(bar_fill)
+                .frame_motion(Spring::new(0.38, 0.04)),
         );
     }
     let _ = (can_interact, strike);

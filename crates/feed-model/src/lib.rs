@@ -1216,24 +1216,33 @@ mod tests {
     #[test]
     fn reads_the_sample_feed_a_server_sent() {
         let feed = FeedState::from_json(SAMPLE).unwrap();
-        assert_eq!(feed.studio_name, "Studio Four · Product Studio");
+        assert_eq!(feed.studio_name, "Studio Four");
         assert_eq!(feed.me.name, "Alex Rivera");
         let spaces: Vec<&str> = feed.spaces().iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             spaces,
-            ["Home", "Draft", "Onedo", "Open Caption", "Pronto", "Savor"]
+            [
+                "Home",
+                "Draft",
+                "Onedo",
+                "Open Caption",
+                "Pronto",
+                "Research",
+                "Savor"
+            ]
         );
         let agents: Vec<&str> = feed.agents.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(agents.len(), 4);
         let threads = feed.threads(None);
-        assert_eq!(threads.len(), 8, "replies are left out of the feed");
+        assert_eq!(threads.len(), 14, "replies are left out of the feed");
         let draft_post = threads
             .iter()
-            .find(|p| p.text.contains("Draft 1.4"))
+            .find(|p| p.text.contains("tab bar detail"))
             .unwrap();
         assert_eq!(draft_post.replies, 2);
         assert_eq!(feed.replies(&draft_post.id).len(), 2);
-        assert_eq!(feed.topics.len(), 4);
+        assert_eq!(feed.topics.len(), 5);
+        assert_eq!(feed.channel_notifications.len(), 4);
     }
 
     #[test]
@@ -1243,7 +1252,12 @@ mod tests {
             .posts
             .iter()
             .flat_map(|p| p.widgets())
-            .find(|w| matches!(w.definition, WidgetDefinition::Poll { .. }))
+            .find(|w| {
+                matches!(
+                    &w.definition,
+                    WidgetDefinition::Poll { title, .. } if title == "Draft 1.4 tab bar priority"
+                )
+            })
             .unwrap();
         let WidgetDefinition::Poll { title, choices, .. } = &poll.definition else {
             panic!("a poll")

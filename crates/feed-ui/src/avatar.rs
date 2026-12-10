@@ -28,6 +28,7 @@ pub fn badge(value: Option<&str>) -> Badge<'_> {
         || value.starts_with("/api/studio/")
         || value.starts_with("/artifacts/")
         || value.starts_with("/agent-icons/")
+        || value.starts_with("/demo-avatars/")
     {
         return Badge::Picture(value);
     }

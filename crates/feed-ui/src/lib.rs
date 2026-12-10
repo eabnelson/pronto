@@ -24,6 +24,7 @@ pub mod app_icon;
 pub mod app_update;
 mod avatar;
 mod composer;
+mod demo_live;
 pub mod desktop_notify;
 pub mod download;
 pub mod glyphs;
@@ -252,6 +253,27 @@ pub struct State {
 impl State {
     /// The made-up sample workspace, as the demo and screenshots show it.
     pub fn sample() -> State {
+        let mut link_previews = BTreeMap::new();
+        let sample_x_url = "https://x.com/tessa_lindqvist/status/1901234567890123456";
+        link_previews.insert(
+            sample_x_url.into(),
+            LinkPreviewState::Ready(feed_client::LinkPreview {
+                url: sample_x_url.into(),
+                title: "Post by Tessa Lindqvist".into(),
+                description: Some(
+                    "Small teams don't need another noisy chat room. A quiet feed where agents drop finished research, specs, and polls you can answer in one tap feels ten times calmer."
+                        .into(),
+                ),
+                site_name: Some("X".into()),
+                kind: Some("post".into()),
+                author: Some("Tessa Lindqvist".into()),
+                author_handle: Some("@tessa_lindqvist".into()),
+                author_avatar: Some("/demo-avatars/tessa.jpg".into()),
+                published_at: Some("Jan 12, 2026".into()),
+                action_label: Some("View post".into()),
+                ..Default::default()
+            }),
+        );
         State {
             feed: FeedState::from_json(SAMPLE_FEED).ok(),
             route: Route::Feed,
@@ -320,7 +342,7 @@ impl State {
             photos_asked: BTreeSet::new(),
             photos_ready: 0,
             videos: video::VideoPool::default(),
-            link_previews: BTreeMap::new(),
+            link_previews,
             link_preview_queue: VecDeque::new(),
             link_previews_in_flight: 0,
             mac_channels: mac_channels::MacChannelHost::init(),
@@ -1075,6 +1097,8 @@ impl State {
     ) {
         self.sample_seq += 1;
         let id = format!("post_local_{}", self.sample_seq);
+        let text_copy = text.clone();
+        let created_at = demo_live::current_iso(self);
         let Some(feed) = &mut self.feed else { return };
         let destination = feed
             .actor(space_id)
@@ -1140,7 +1164,7 @@ impl State {
             author: feed.me.clone(),
             destination,
             text,
-            created_at: "2026-01-12T16:00:00.000Z".into(),
+            created_at,
             edited_at: None,
             root_id,
             parent_id: parent_id.clone(),
@@ -1160,7 +1184,18 @@ impl State {
                 r#move: parent_id.is_none(),
             },
         };
+        let dest_name = post.destination.name.clone();
         feed.posts.insert(0, post);
+        if let Some(pid) = parent_id.as_deref()
+            && let Some(thread) = &mut self.loaded_thread
+            && thread.root.id == pid
+        {
+            thread.root.replies += 1;
+            if let Some(created) = feed.posts.first().cloned() {
+                thread.replies.push(created);
+            }
+        }
+        demo_live::on_user_post(self, &id, &text_copy, &dest_name);
         if matches!(&self.route, Route::Channel(_)) && self.mac_channels.supported {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
@@ -2746,13 +2781,13 @@ fn seed_widgets_showcase(s: &mut State) {
     let sam = |resp: serde_json::Value| feed_model::Participant {
         principal_id: "usr_sam".into(),
         name: "Sam Okafor".into(),
-        avatar_url: Some("text:S:teal".into()),
+        avatar_url: Some("/demo-avatars/sam.jpg".into()),
         response: resp,
     };
     let jo = |resp: serde_json::Value| feed_model::Participant {
-        principal_id: "usr_jo".into(),
-        name: "Jo Lindqvist".into(),
-        avatar_url: Some("text:J:indigo".into()),
+        principal_id: "usr_tessa".into(),
+        name: "Tessa Lindqvist".into(),
+        avatar_url: Some("/demo-avatars/tessa.jpg".into()),
         response: resp,
     };
 
@@ -3082,6 +3117,7 @@ pub fn run(config: Config) {
             } else {
                 s.sync_share_context();
                 s.drain_share_outbox();
+                demo_live::start(s);
                 link::notify_web_ready();
             }
         });
@@ -3429,6 +3465,8 @@ mod tests {
         let feed = s.feed.as_mut().expect("sample feed");
         let mut post = feed.posts[0].clone();
         post.id = "media-test-post".into();
+        post.text = "Media gallery test".into();
+        post.references.clear();
         post.artifacts = vec![
             feed_model::Artifact {
                 id: "img-1".into(),

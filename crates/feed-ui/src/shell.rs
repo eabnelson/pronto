@@ -113,9 +113,10 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
     let multi = !s.extra_columns.is_empty();
     let main = if multi {
         let available = (width - rail).max(320.0);
-        let col_w = 560.0_f32.min(available - 48.0).max(320.0);
         let gap = 18.0;
         let count = 1 + s.extra_columns.len();
+        let per_col = (available - 48.0 - (count.saturating_sub(1) as f32) * gap) / (count as f32);
+        let col_w = per_col.clamp(420.0, 560.0).min(available - 48.0).max(320.0);
         let content_w = count as f32 * col_w + (count.saturating_sub(1)) as f32 * gap;
         let side_pad = ((available - content_w) / 2.0).max(24.0);
         let mut track = row()
@@ -168,10 +169,11 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
     };
     let sidebar_open =
         s.sidebar_hovered || s.sidebar_open || s.settings_open || s.workspace_menu_open;
+    let sidebar_w = sidebar_open_width(s, feed, t, width);
     let fade = el()
         .key("sidebar-fade")
         .w(if sidebar_open {
-            t.size.sidebar + 72.0
+            sidebar_w + 44.0
         } else {
             t.size.rail
         })
@@ -181,11 +183,10 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
             std::f32::consts::FRAC_PI_2,
             [
                 (0.00, t.canvas),
-                (0.72, t.canvas),
-                (0.79, t.canvas.alpha(0.95)),
-                (0.85, t.canvas.alpha(0.80)),
-                (0.91, t.canvas.alpha(0.50)),
-                (0.96, t.canvas.alpha(0.18)),
+                (0.76, t.canvas),
+                (0.83, t.canvas.alpha(0.92)),
+                (0.90, t.canvas.alpha(0.60)),
+                (0.96, t.canvas.alpha(0.20)),
                 (1.00, t.canvas.alpha(0.0)),
             ],
         )
@@ -196,7 +197,7 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
         .h_full()
         .child(main)
         .child(fade)
-        .child(sidebar(s, feed, t, top, sidebar_open, false).absolute(0.0, 0.0))
+        .child(sidebar(s, feed, t, top, sidebar_open, sidebar_w, false).absolute(0.0, 0.0))
 }
 
 fn header(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
@@ -1134,8 +1135,69 @@ fn recent_spaces<'a>(s: &State, feed: &'a FeedState) -> Vec<&'a feed_model::Acto
     spaces
 }
 
+/// Computes a snug open width for the hover sidebar based on the labels actually shown,
+/// clamped so it never swallows more of the window than needed.
+fn sidebar_open_width(s: &State, feed: &FeedState, t: &Theme, viewport_w: f32) -> f32 {
+    const ICON_W: f32 = 38.0;
+    const GAP_W: f32 = 6.0;
+    const CHROME_W: f32 = 17.0 + ICON_W + GAP_W + 15.0;
+
+    let multi_ws = s
+        .net
+        .as_ref()
+        .and_then(|n| n.session.as_ref())
+        .is_some_and(|sess| sess.workspaces.iter().filter(|w| w.ready).count() > 1);
+    let studio_name = if feed.studio_name.is_empty() {
+        "Pronto"
+    } else {
+        feed.studio_name.as_str()
+    };
+    let brand_w = (estimate_tab_label_width(studio_name, t.ty.title.size, true) - 14.0)
+        + if multi_ws { 22.0 } else { 0.0 };
+
+    let mut widest_label = brand_w;
+    for label in [
+        "Feed",
+        "New post",
+        "Search",
+        "Activity",
+        "Profile",
+        "Spaces",
+        "Contacts",
+        "Settings",
+    ] {
+        widest_label = widest_label.max(estimate_tab_label_width(label, 15.0, true));
+    }
+    for actor in recent_spaces(s, feed)
+        .into_iter()
+        .chain(feed.agents.iter())
+        .chain(feed.apps().into_iter())
+    {
+        widest_label = widest_label.max(estimate_tab_label_width(&actor.name, 15.0, true));
+    }
+    for ch in &feed.channels {
+        let label = if ch.trigger_tag.trim().is_empty() {
+            ch.name.as_str()
+        } else {
+            ch.trigger_tag.as_str()
+        };
+        widest_label = widest_label.max(estimate_tab_label_width(label, 15.0, true));
+    }
+
+    let max_w = t.size.sidebar.min((viewport_w * 0.36).max(196.0));
+    (CHROME_W + widest_label + 6.0).ceil().clamp(196.0, max_w)
+}
+
 /// The sidebar: the rail, or open over the page with labels and the lists under them.
-fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer: bool) -> El {
+fn sidebar(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    top: f32,
+    open: bool,
+    sidebar_w: f32,
+    drawer: bool,
+) -> El {
     let unread = s.unread_notifications(feed);
     let is = |r: Route| s.route == r;
     let me = feed.me.id.clone();
@@ -1150,6 +1212,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 s,
                 t,
                 open,
+                sidebar_w,
                 "nav/feed",
                 &glyphs::HOME,
                 "Feed",
@@ -1162,18 +1225,28 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
             }),
         )
         .child(
-            nav_row(s, t, open, "nav/new", &glyphs::PLUS, "New post", false, 0).on_press_tx(
-                |s: &mut State, tx| {
-                    s.open_new_composer(None);
-                    tx.focus_when_shown("composer/input", false);
-                },
-            ),
+            nav_row(
+                s,
+                t,
+                open,
+                sidebar_w,
+                "nav/new",
+                &glyphs::PLUS,
+                "New post",
+                false,
+                0,
+            )
+            .on_press_tx(|s: &mut State, tx| {
+                s.open_new_composer(None);
+                tx.focus_when_shown("composer/input", false);
+            }),
         )
         .child(
             nav_row(
                 s,
                 t,
                 open,
+                sidebar_w,
                 "nav/search",
                 &glyphs::SEARCH,
                 "Search",
@@ -1190,6 +1263,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 s,
                 t,
                 open,
+                sidebar_w,
                 "nav/activity",
                 &glyphs::BELL,
                 "Activity",
@@ -1203,6 +1277,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 s,
                 t,
                 open,
+                sidebar_w,
                 "nav/profile",
                 &glyphs::PROFILE,
                 "Profile",
@@ -1216,6 +1291,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 s,
                 t,
                 open,
+                sidebar_w,
                 "nav/spaces",
                 &glyphs::SQUARE,
                 "Spaces",
@@ -1229,6 +1305,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 s,
                 t,
                 open,
+                sidebar_w,
                 "nav/contacts",
                 &glyphs::AT,
                 "Contacts",
@@ -1297,7 +1374,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                     );
                 }
                 list = list.child(
-                    bridged_pill(s, t, open, &key, &a.name, on, lead, 0)
+                    bridged_pill(s, t, open, sidebar_w, &key, &a.name, on, lead, 0)
                         .on_press(move |s: &mut State| s.go(Route::Profile(id.clone()))),
                 );
             }
@@ -1353,7 +1430,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                         ch.trigger_tag.as_str()
                     };
                     list = list.child(
-                        bridged_pill(s, t, open, &key, label, on, lead, 0)
+                        bridged_pill(s, t, open, sidebar_w, &key, label, on, lead, 0)
                             .on_press(move |s: &mut State| s.go(Route::Channel(cid.clone()))),
                     );
                 }
@@ -1371,7 +1448,16 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
             format!("Download Pronto {ver} update")
         };
         let lead = icon(&glyphs::DOWNLOAD, 20.0).color(t.link);
-        let update_btn = plain_nav_row(s, t, open, "nav/update", "Update", false, lead)
+        let update_btn = plain_nav_row(
+            s,
+            t,
+            open,
+            sidebar_w,
+            "nav/update",
+            "Update",
+            false,
+            lead,
+        )
             .label(a11y_label)
             .on_press_tx(move |s: &mut State, tx| {
                 tx.open_url(&dl_url).ok();
@@ -1395,6 +1481,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
         s,
         t,
         open,
+        sidebar_w,
         "nav/settings",
         "Settings",
         settings_active,
@@ -1405,7 +1492,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
 
     let mut nav = col()
         .key("sidebar")
-        .w(if open { t.size.sidebar } else { t.size.rail })
+        .w(if open { sidebar_w } else { t.size.rail })
         .h_full()
         .pt(top)
         .pb(16.0)
@@ -1419,7 +1506,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
                 .w_full()
                 .h(t.size.header)
                 .center_y()
-                .child(brand_item(s, feed, t, open)),
+                .child(brand_item(s, feed, t, open, sidebar_w)),
         )
         .child(list)
         .child(footer);
@@ -1440,7 +1527,7 @@ fn sidebar(s: &State, feed: &FeedState, t: &Theme, top: f32, open: bool, drawer:
 /// Studio logo + name in the sidebar's top header band, matching page title size and alignment
 /// ("Latest"). Shows the full name statically whenever it fits; only fades and hover-scrolls if
 /// a very long workspace name exceeds the sidebar width.
-fn brand_item(s: &State, feed: &FeedState, t: &Theme, open: bool) -> El {
+fn brand_item(s: &State, feed: &FeedState, t: &Theme, open: bool, sidebar_w: f32) -> El {
     const ICON_W: f32 = 38.0;
     const GAP_W: f32 = 6.0;
     const ITEM_H: f32 = 38.0;
@@ -1456,7 +1543,7 @@ fn brand_item(s: &State, feed: &FeedState, t: &Theme, open: bool) -> El {
     };
 
     let hovered = s.brand_hovered;
-    let max_label_w = (t.size.sidebar - 32.0 - ICON_W - GAP_W).max(48.0);
+    let max_label_w = (sidebar_w - 32.0 - ICON_W - GAP_W).max(48.0);
     let chevron_w = if multi_ws { 22.0 } else { 0.0 };
     let est_text_w = estimate_tab_label_width(name, t.ty.title.size, true) - 28.0;
     let max_inner_w = (max_label_w - 14.0 - chevron_w).max(24.0);
@@ -1863,6 +1950,7 @@ fn bridged_pill(
     s: &State,
     t: &Theme,
     open: bool,
+    sidebar_w: f32,
     key: &str,
     label: &str,
     on: bool,
@@ -1874,7 +1962,7 @@ fn bridged_pill(
     const PILL_H: f32 = 36.0;
     let hovered = s.hovered_nav.as_deref() == Some(key);
     let lit = on || hovered;
-    let max_label_w = (t.size.sidebar - 32.0 - ICON_W - GAP_W).max(56.0);
+    let max_label_w = (sidebar_w - 32.0 - ICON_W - GAP_W).max(56.0);
     let label_w = estimate_tab_label_width(label, 15.0, on).clamp(52.0, max_label_w);
     let total_w = if open {
         ICON_W + GAP_W + label_w
@@ -1945,6 +2033,7 @@ fn nav_row(
     s: &State,
     t: &Theme,
     open: bool,
+    sidebar_w: f32,
     key: &str,
     glyph: &'static Icon,
     label: &str,
@@ -1952,14 +2041,16 @@ fn nav_row(
     badge: usize,
 ) -> El {
     let leading = icon(if on { solid(glyph) } else { glyph }, 20.0).color(t.text);
-    bridged_pill(s, t, open, key, label, on, leading, badge)
+    bridged_pill(s, t, open, sidebar_w, key, label, on, leading, badge)
 }
 
 /// Transparent footer navigation row aligned with the sidebar rail, with no pill background.
+#[allow(clippy::too_many_arguments)]
 fn plain_nav_row(
     s: &State,
     t: &Theme,
     open: bool,
+    sidebar_w: f32,
     key: &str,
     label: &str,
     on: bool,
@@ -1969,7 +2060,7 @@ fn plain_nav_row(
     const GAP_W: f32 = 6.0;
     const PILL_H: f32 = 36.0;
     let hovered = s.hovered_nav.as_deref() == Some(key);
-    let max_label_w = (t.size.sidebar - 32.0 - ICON_W - GAP_W).max(56.0);
+    let max_label_w = (sidebar_w - 32.0 - ICON_W - GAP_W).max(56.0);
     let label_w = estimate_tab_label_width(label, 15.0, on).clamp(52.0, max_label_w);
     let total_w = if open {
         ICON_W + GAP_W + label_w
@@ -2027,6 +2118,7 @@ fn plain_nav_row(
 /// The web's `.navBadge`: a red pill with a white count, ringed in the page colour.
 pub fn count_badge(n: usize, t: &Theme) -> El {
     row()
+        .key("badge")
         .h(20.0)
         .min_w(20.0)
         .px(5.0)
@@ -2034,6 +2126,11 @@ pub fn count_badge(n: usize, t: &Theme) -> El {
         .center()
         .fill(t.badge)
         .border(1.5, t.canvas)
+        .transition(rune::Transition::scale(0.55).combined(rune::Transition::opacity()))
+        .transition_motion(
+            Spring::new(0.32, 0.22),
+            Curve::tween(0.14, Easing::EASE_IN),
+        )
         .child(
             text(if n > 99 {
                 "99+".to_owned()

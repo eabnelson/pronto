@@ -4,7 +4,10 @@
 //! mark read), Spaces (searchable), Contacts (searchable), and Search (local + server).
 
 use feed_model::{Actor, ActorKind, FeedState, Post, SpaceResource, relative_time};
-use rune::{Color, El, Icon, col, el, icon, row, text, text_input};
+use rune::{
+    Color, Curve, Easing, El, GrowthSpec, Icon, Spring, Transition, col, el, icon, row, text,
+    text_input,
+};
 
 use crate::app_icon::AppIconStyle;
 use crate::avatar::{avatar, verified};
@@ -240,13 +243,25 @@ fn posts_in_space(
     empty: &str,
     space_id: Option<&str>,
 ) -> El {
-    let mut out = col().w_full();
+    let mut out = col().w_full().growth(GrowthSpec {
+        spring: Spring::new(0.44, 0.04),
+        ..GrowthSpec::default()
+    });
     if list.is_empty() {
         return out.child(empty_note(empty, t));
     }
+    let enter_transition = Transition::offset(0.0, -14.0).combined(Transition::opacity());
     for post in list {
         let in_space = space_id.is_some_and(|id| id == post.destination.id);
-        out = out
+        let row_el = col()
+            .key(format!("feed-row/{}", post.id))
+            .w_full()
+            .arrives_whole()
+            .transition(enter_transition.clone())
+            .transition_motion(
+                Spring::new(0.44, 0.04),
+                Curve::tween(0.18, Easing::EASE_IN),
+            )
             .child(post_card(
                 s,
                 post,
@@ -258,6 +273,7 @@ fn posts_in_space(
                 in_space,
             ))
             .child(rule(t));
+        out = out.child(row_el);
     }
     out
 }
@@ -782,6 +798,11 @@ fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
     }
 
     let len = replies.len();
+    let reply_enter = Transition::offset(0.0, 10.0).combined(Transition::opacity());
+    let mut replies_stack = col().w_full().growth(GrowthSpec {
+        spring: Spring::new(0.40, 0.04),
+        ..GrowthSpec::default()
+    });
     for (idx, reply) in replies.iter().enumerate() {
         let replying_here = root.destination.can_post
             && s.reply
@@ -802,18 +823,27 @@ fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
             incoming: true,
             continues: idx + 1 < len || replying_here,
         };
-        list = list.child(post_card(
-            s,
-            reply,
-            t,
-            Place::Reply,
-            phone,
-            rail,
-            replying_to,
-            false,
-        ));
+        let mut reply_row = col()
+            .key(format!("reply-row/{}", reply.id))
+            .w_full()
+            .arrives_whole()
+            .transition(reply_enter.clone())
+            .transition_motion(
+                Spring::new(0.40, 0.04),
+                Curve::tween(0.16, Easing::EASE_IN),
+            )
+            .child(post_card(
+                s,
+                reply,
+                t,
+                Place::Reply,
+                phone,
+                rail,
+                replying_to,
+                false,
+            ));
         if replying_here {
-            list = list.child(composer::inline_reply_editor(
+            reply_row = reply_row.child(composer::inline_reply_editor(
                 s,
                 feed,
                 reply,
@@ -823,10 +853,11 @@ fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
             ));
         }
         if idx + 1 == len {
-            list = list.child(rule(t));
+            reply_row = reply_row.child(rule(t));
         }
+        replies_stack = replies_stack.child(reply_row);
     }
-    list
+    list.child(replies_stack)
 }
 
 // ---------------------------------------------------------------------------
@@ -834,7 +865,11 @@ fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
 // ---------------------------------------------------------------------------
 
 fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
-    let mut list = col().w_full();
+    let mut list = col().w_full().growth(GrowthSpec {
+        spring: Spring::new(0.40, 0.04),
+        ..GrowthSpec::default()
+    });
+    let enter_transition = Transition::offset(0.0, -10.0).combined(Transition::opacity());
     let items: Vec<&feed_model::Notification> = feed
         .notifications
         .iter()
@@ -901,6 +936,12 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         let mut item = row()
             .key(format!("activity/{}", n.id))
             .w_full()
+            .arrives_whole()
+            .transition(enter_transition.clone())
+            .transition_motion(
+                Spring::new(0.40, 0.04),
+                Curve::tween(0.16, Easing::EASE_IN),
+            )
             .px(gutter(t, phone))
             .py(16.0)
             .gap(14.0)
@@ -1678,54 +1719,17 @@ fn custom_notifications_section(
             None => route_label,
         };
 
-        let mut top = row().w_full().gap(8.0).center_y().wrap().child(
+        let mut header_row = row().w_full().gap(10.0).center_y().child(
             text(notif.title.clone())
                 .font(t.ty.name)
-                .color(if notif.enabled { t.text } else { t.muted }),
+                .color(if notif.enabled { t.text } else { t.muted })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
         );
-
-        // Time / schedule pill
-        top = top.child(
-            row()
-                .px(8.0)
-                .py(3.0)
-                .radius(99.0)
-                .fill(t.raised)
-                .child(
-                    text(notif.schedule_label.clone())
-                        .font(t.ty.tiny)
-                        .color(t.text),
-                ),
-        );
-
-        // Tag pill (navigates to channel or Space)
-        top = top.child(
-            row()
-                .key(format!("custom-notif/{}/tag", notif.id))
-                .px(8.0)
-                .py(3.0)
-                .radius(99.0)
-                .fill(Theme::mix(t.link, 0.14, t.canvas))
-                .hover_fill(Theme::mix(t.link, 0.22, t.canvas))
-                .role("button")
-                .label(format!("Open {tag_display}"))
-                .focusable(true)
-                .on_press(move |s: &mut State| {
-                    if let Some(sid) = &sp_id
-                        && matches!(&s.route, Route::Channel(_))
-                    {
-                        s.go(Route::Profile(sid.clone()));
-                    } else {
-                        s.go(Route::Channel(ch_id.clone()));
-                    }
-                })
-                .child(text(tag_display).font(t.ty.tiny).color(t.link)),
-        );
-
-        top = top.child(el().grow(1.0));
 
         if feed.is_owner {
-            top = top.child(
+            header_row = header_row.child(
                 row()
                     .key(format!("custom-notif/{}/toggle", notif.id))
                     .h(26.0)
@@ -1753,7 +1757,7 @@ fn custom_notifications_section(
                     ),
             );
         } else {
-            top = top.child(
+            header_row = header_row.child(
                 row()
                     .px(8.0)
                     .py(3.0)
@@ -1771,6 +1775,46 @@ fn custom_notifications_section(
             );
         }
 
+        let badges_row = row()
+            .w_full()
+            .gap(6.0)
+            .center_y()
+            .wrap()
+            .child(
+                row()
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(99.0)
+                    .fill(t.raised)
+                    .child(
+                        text(notif.schedule_label.clone())
+                            .font(t.ty.tiny)
+                            .color(t.text),
+                    ),
+            )
+            .child(
+                row()
+                    .key(format!("custom-notif/{}/tag", notif.id))
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(99.0)
+                    .fill(Theme::mix(t.link, 0.14, t.canvas))
+                    .hover_fill(Theme::mix(t.link, 0.22, t.canvas))
+                    .role("button")
+                    .label(format!("Open {tag_display}"))
+                    .focusable(true)
+                    .on_press(move |s: &mut State| {
+                        if let Some(sid) = &sp_id
+                            && matches!(&s.route, Route::Channel(_))
+                        {
+                            s.go(Route::Profile(sid.clone()));
+                        } else {
+                            s.go(Route::Channel(ch_id.clone()));
+                        }
+                    })
+                    .child(text(tag_display).font(t.ty.tiny).color(t.link)),
+            );
+
         let mut card = col()
             .key(format!("custom-notif/{}", notif.id))
             .w_full()
@@ -1780,7 +1824,8 @@ fn custom_notifications_section(
             .continuous_corners()
             .fill(t.surface)
             .border(1.0, t.line)
-            .child(top);
+            .child(header_row)
+            .child(badges_row);
 
         if !notif.description.is_empty() {
             card = card.child(

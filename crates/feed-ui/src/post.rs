@@ -459,8 +459,23 @@ pub fn post_preview(src: &str) -> Option<String> {
     } else {
         src.to_owned()
     };
-    let out: String = joined.chars().take(MAX_CHARS).collect();
-    let trimmed = out.trim_end();
+    let mut out: String = joined.chars().take(MAX_CHARS).collect();
+    if joined.chars().count() > MAX_CHARS
+        && let Some(cut) = out.rfind(|c: char| c.is_whitespace())
+        && cut > out.len() / 2
+    {
+        out.truncate(cut);
+    }
+    let mut trimmed = out.trim_end().to_owned();
+    // Avoid leaving dangling unclosed inline markdown markers like "**R…" when truncating.
+    for marker in ["**", "__", "`"] {
+        if trimmed.matches(marker).count() % 2 == 1 {
+            if let Some(pos) = trimmed.rfind(marker) {
+                trimmed.truncate(pos);
+                trimmed = trimmed.trim_end().to_owned();
+            }
+        }
+    }
     Some(format!("{trimmed}…"))
 }
 
@@ -557,10 +572,17 @@ fn link_tags_resolved(
     let mut out = String::with_capacity(src.len() + 32);
     let mut chars = src.char_indices().peekable();
     let mut prev: Option<char> = None;
+    let mut prev_was_pill = false;
+    let mut gap_since_pill = String::new();
     let mut in_code = false;
     while let Some((i, c)) = chars.next() {
         if c == '`' {
             in_code = !in_code;
+            if !gap_since_pill.is_empty() {
+                out.push_str(&gap_since_pill);
+                gap_since_pill.clear();
+            }
+            prev_was_pill = false;
             out.push(c);
             prev = Some(c);
             continue;
@@ -572,6 +594,17 @@ fn link_tags_resolved(
                 .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-'))
                 .unwrap_or(rest.len());
             if len > 0 && !rest.starts_with(|ch: char| ch.is_ascii_digit() && c == '#') {
+                if prev_was_pill {
+                    // Add clear visual separation between adjacent pill backgrounds so they never overlap.
+                    if gap_since_pill.contains('·') {
+                        out.push_str("\u{2002}·\u{2002}");
+                    } else if gap_since_pill.chars().all(|ch| ch == ' ') {
+                        out.push_str("\u{2002}");
+                    } else {
+                        out.push_str(&gap_since_pill);
+                    }
+                    gap_since_pill.clear();
+                }
                 let word = &rest[..len];
                 let lower = word.to_lowercase();
                 if c == '@' {
@@ -598,11 +631,24 @@ fn link_tags_resolved(
                     chars.next();
                 }
                 prev = word.chars().last();
+                prev_was_pill = true;
                 continue;
             }
         }
-        out.push(c);
+        if prev_was_pill && (c == ' ' || c == '·') {
+            gap_since_pill.push(c);
+        } else {
+            if !gap_since_pill.is_empty() {
+                out.push_str(&gap_since_pill);
+                gap_since_pill.clear();
+            }
+            prev_was_pill = false;
+            out.push(c);
+        }
         prev = Some(c);
+    }
+    if !gap_since_pill.is_empty() {
+        out.push_str(&gap_since_pill);
     }
     out
 }

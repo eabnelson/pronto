@@ -63,6 +63,13 @@ pub fn want(s: &mut State) {
                 collect_actor(a, &mut wanted);
             }
         }
+        for c in &feed.channel_contacts {
+            if let crate::avatar::Badge::Picture(url) =
+                crate::avatar::badge(c.avatar_url.as_deref())
+            {
+                wanted.push(url.to_owned());
+            }
+        }
     }
     if let Some(thread) = &s.loaded_thread {
         collect_post(&thread.root, &mut wanted);
@@ -102,7 +109,7 @@ pub fn want(s: &mut State) {
     crate::video::want(s);
 }
 
-fn bundled_agent_icon(url: &str) -> Option<&'static [u8]> {
+fn bundled_asset(url: &str) -> Option<&'static [u8]> {
     match url {
         "/agent-icons/gemini.png" => Some(include_bytes!(
             "../../../apps/web/public/agent-icons/gemini.png"
@@ -116,6 +123,27 @@ fn bundled_agent_icon(url: &str) -> Option<&'static [u8]> {
         "/agent-icons/muse.png" => Some(include_bytes!(
             "../../../apps/web/public/agent-icons/muse.png"
         )),
+        "/demo-avatars/alex.jpg" => Some(include_bytes!(
+            "../../../apps/web/public/demo-avatars/alex.jpg"
+        )),
+        "/demo-avatars/maya.jpg" => Some(include_bytes!(
+            "../../../apps/web/public/demo-avatars/maya.jpg"
+        )),
+        "/demo-avatars/devon.jpg" => Some(include_bytes!(
+            "../../../apps/web/public/demo-avatars/devon.jpg"
+        )),
+        "/demo-avatars/tessa.jpg" => Some(include_bytes!(
+            "../../../apps/web/public/demo-avatars/tessa.jpg"
+        )),
+        "/demo-avatars/sam.jpg" => Some(include_bytes!(
+            "../../../apps/web/public/demo-avatars/sam.jpg"
+        )),
+        "/demo-media/savor-cards.jpg" => Some(include_bytes!(
+            "../../../apps/web/public/demo-media/savor-cards.jpg"
+        )),
+        "/demo-media/studio-desk.jpg" => Some(include_bytes!(
+            "../../../apps/web/public/demo-media/studio-desk.jpg"
+        )),
         _ => None,
     }
 }
@@ -123,7 +151,7 @@ fn bundled_agent_icon(url: &str) -> Option<&'static [u8]> {
 fn request(s: &mut State, url: String) {
     let Some(cache) = &s.images else { return };
     s.photos_asked.insert(url.clone());
-    if let Some(bytes) = bundled_agent_icon(&url) {
+    if let Some(bytes) = bundled_asset(&url) {
         let image = cache.load(bytes.to_vec());
         s.photos.insert(url, image);
         return;
