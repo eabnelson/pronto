@@ -1,5 +1,8 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
+import app from "../src/server-app";
+import { CookieJar } from "../src/server/cookies";
+import { publish } from "../src/server/live";
 import {
   bearer,
   copyCodeResponse,
@@ -12,7 +15,7 @@ import {
   redeemNativeCode,
 } from "../src/server/native-sign-in";
 import { seal } from "../src/server/seal";
-import type { Session } from "../src/server/session";
+import { writeSession, type Session } from "../src/server/session";
 
 const day = 86_400_000;
 const session: Session = {
@@ -41,6 +44,53 @@ const codeFrom = (url: string) => {
 };
 
 describe("signing in the Mac and iPhone apps", () => {
+  test("native and web streams share one watch and only hear the selected workspace", async () => {
+    const url = "/api/live/events?workspace=wsp_sample";
+    const account = {
+      ...session,
+      workspaces: [...session.workspaces, { id: "wsp_other", name: "Other", host: "other.example.test" }],
+    };
+    const authorization = `Bearer ${await nativeToken(account)}`;
+    const jar = new CookieJar(new Request("https://app.example.test"));
+    await writeSession(jar, account);
+    const cookie = jar
+      .headers()
+      .map((header) => header.split(";")[0])
+      .join("; ");
+    const pending = Promise.withResolvers<Response>();
+    const watch = spyOn(globalThis, "fetch").mockReturnValue(pending.promise);
+    const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
+    try {
+      expect((await app.request(url)).status).toBe(401);
+      expect((await app.request("/api/live/events?workspace=unknown", { headers: { authorization } })).status).toBe(
+        404,
+      );
+      for (const headers of [{ authorization }, { cookie }]) {
+        const response = await app.request(url, { headers });
+        expect(response.status).toBe(200);
+        const reader = response.body!.getReader();
+        readers.push(reader);
+        await reader.read(); // Opening comment.
+      }
+      expect(watch).toHaveBeenCalledTimes(1);
+      expect(watch.mock.calls[0]?.[0]).toBe("https://feed.example.test/changes");
+      const signal = watch.mock.calls[0]?.[1]?.signal;
+      publish("wsp_other");
+      publish("wsp_sample");
+      for (const reader of readers) {
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"type":"feed"}\n\n');
+        const remaining = reader.read();
+        await reader.cancel();
+        expect((await remaining).done).toBe(true);
+      }
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      pending.resolve(Response.json({ mark: "1" }));
+      await Promise.all(readers.map((reader) => reader.cancel()));
+      watch.mockRestore();
+    }
+  });
+
   test("takes only a loopback port, a state and an S256 challenge", () => {
     const params = (o: Record<string, string>) => new URLSearchParams(o);
     expect(parseNativeRequest(params({ port: "53682", state: request.state, challenge }))).toEqual(request);

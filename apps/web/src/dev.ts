@@ -41,6 +41,8 @@ function staticFileResponse(pathname: string, searchParams: URLSearchParams): Re
 
 const server = Bun.serve({
   port: PORT,
+  // Live streams send a keepalive every 25 seconds.
+  idleTimeout: 60,
   fetch(request) {
     const url = new URL(request.url);
     if (request.method === "GET" || request.method === "HEAD") {

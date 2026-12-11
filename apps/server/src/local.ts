@@ -245,8 +245,8 @@ export async function createLocalServer(
     tags?: TagSource;
     tagsTtlMs?: number;
   } = {},
+  db: Db = localDb(),
 ): Promise<{ server: Server; db: Db; files: LocalFiles }> {
-  const db = localDb();
   await migrate(db);
   const groups = localGroups();
   const files = options.files ?? localFiles();

@@ -1,6 +1,6 @@
-import { ActionInputError, invalidInputError, type ActionError } from "@zo-feed/contracts";
+import { ActionInputError, invalidInputError, type ActionError, type FeedPostDelta } from "@zo-feed/contracts/feed";
 import { ZodError } from "zod";
-import type { Caller, Server } from "./core";
+import type { Caller, FeedState, Server } from "./core";
 
 /** What every action answers, the same shape the screens read from `/api/studio/actions`. */
 export type ActionEnvelope =
@@ -22,7 +22,7 @@ async function digestOf(value: unknown): Promise<string> {
 export async function answer(
   server: Server,
   caller: Caller,
-  request: { actionId?: unknown; input?: unknown; knownDigest?: unknown },
+  request: { actionId?: unknown; input?: unknown; knownDigest?: unknown; knownPosts?: unknown },
   resourceId: string,
   /** Told about a failure nobody planned for, so the host can log it. The caller only ever sees a plain sentence. */
   report: (actionId: string, error: unknown) => void = (actionId, error) =>
@@ -40,6 +40,18 @@ export async function answer(
     if (!READ.test(actionId)) return { ok: true, value: { resourceId: made ?? resourceId, status: "completed", data } };
     const digest = await digestOf(data);
     if (request.knownDigest === digest) return { ok: true, unchanged: true, digest };
+    // Build the reader's authorized page first. Versions never grant access,
+    // and include changes to likes, widget answers and the reader's permissions.
+    if (/^(studio|cloud)\.state\.read$/.test(actionId) && Array.isArray(request.knownPosts)) {
+      const page = data as FeedState;
+      const held = new Set(request.knownPosts.slice(0, 50));
+      const postVersions = await Promise.all(page.posts.map(digestOf));
+      const delta: FeedPostDelta = {
+        postVersions,
+        posts: page.posts.map((post, i) => (held.has(postVersions[i]) ? null : post)),
+      };
+      return { ok: true, value: { resourceId, status: "completed", data: { ...page, ...delta } }, digest };
+    }
     return { ok: true, value: { resourceId, status: "completed", data }, digest };
   } catch (error) {
     if (error instanceof ActionInputError)

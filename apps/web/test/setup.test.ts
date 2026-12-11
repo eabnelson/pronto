@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "../src/server/server-template.generated";
+import { websiteHost, type ZoWebsite } from "../src/server/zo";
 import {
   advanceSetup,
   resetWorkspace,
@@ -54,7 +55,7 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
     policies: [{ id: "policy_zo_functions_use", workspace_id: null, display_name: "Use functions" }] as Row[],
     folders: [] as { id: string; name: string; visibility: string; search?: string }[],
     files: [] as { id: string; name: string; parent: string; content: string; revision: number }[],
-    sites: [] as (Row & { slug: string; generated_hostname: string; custom_hostname: null; revision: number })[],
+    sites: [] as (Row & ZoWebsite & { revision: number })[],
     routes: [] as { id: string; website_id: string; path: string; revision: number; state: string; target: any }[],
     grants: [] as Grant[],
     made: [] as string[],
@@ -471,6 +472,23 @@ describe("the archive", () => {
       });
       const other = await server.default(new Request("https://feed.example.test/health?workspace=wsp_other"), {});
       expect(((await other.json()) as { serves: boolean }).serves).toBe(false);
+
+      // A second request arriving during startup must not take over the
+      // first run's database calls. Both wait for the same migration.
+      const migrations: string[] = [];
+      const poll = (runId: string) =>
+        server.default(new Request("https://feed.example.test/agent/poll", { method: "POST" }), {
+          runId,
+          zo: {
+            async request(_method: string, _path: string, { action }: { action: string }) {
+              if (action === "zo.database.migrate") migrations.push(runId);
+              return { result: { results: [{ rows: [{ data: "[]" }] }] } };
+            },
+          },
+        });
+      const responses = await Promise.all([poll("first"), poll("second")]);
+      expect(responses.map((response) => response.status)).toEqual([401, 401]);
+      expect([...new Set(migrations)]).toEqual(["first"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -578,10 +596,15 @@ describe("setting up a workspace", () => {
   test("setting up again changes nothing", async () => {
     const zo = fakeZo();
     await run(zo.deps());
+    const site = zo.state.sites[0]!;
+    site.custom_hostname = { hostname: "feed.example.test", state: "pending_ssl" };
+    expect(websiteHost(site)).toBe(site.generated_hostname);
+    site.custom_hostname.state = "active";
+    expect(websiteHost(site)).toBe("feed.example.test");
     const before = JSON.stringify([zo.state.grants, zo.state.routes, zo.state.policies.length]);
     zo.state.made.length = 0;
     const { progress, seen } = await run(zo.deps());
-    expect(progress.state).toBe("ready");
+    expect(progress).toMatchObject({ state: "ready", host: site.generated_hostname });
     expect(seen).toHaveLength(2);
     // The contract is offered again and refused as already there; nothing else is asked for.
     expect(zo.state.made).toEqual(["zo.function.publish_contract"]);

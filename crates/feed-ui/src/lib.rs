@@ -226,7 +226,8 @@ pub struct State {
     /// Pictures by address, once they arrive.
     pub photos: BTreeMap<String, Image>,
     photos_asked: BTreeSet<String>,
-    photos_ready: usize,
+    decoding_photos: Vec<Image>,
+    composer_photos_ready: usize,
     /// Inline video playback handles keyed by attachment URL.
     pub videos: video::VideoPool,
     /// Cached Open Graph previews for links found in Posts.
@@ -350,7 +351,8 @@ impl State {
             images: None,
             photos: BTreeMap::new(),
             photos_asked: BTreeSet::new(),
-            photos_ready: 0,
+            decoding_photos: Vec::new(),
+            composer_photos_ready: 0,
             videos: video::VideoPool::default(),
             link_previews,
             link_preview_queue: VecDeque::new(),
@@ -533,7 +535,6 @@ impl State {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
         }
-        self.queue_link_previews();
     }
 
     pub fn open_thread(&mut self, post_id: &str) {
@@ -625,58 +626,20 @@ impl State {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
         }
-        self.queue_link_previews();
         format!("deck/extra/{id}")
     }
 
-    /// Queues Open Graph preview fetches for any bare URLs in loaded Posts, prioritizing
-    /// the active view and open deck columns first.
-    pub fn queue_link_previews(&mut self) {
+    /// Mounted cards share a four-request queue across columns.
+    pub fn queue_link_previews(&mut self, urls: &[String]) {
         if self.net.is_none() {
             return;
         }
-        let mut urls: Vec<String> = Vec::new();
-        let mut collect_post = |post: &Post| {
-            let ref_hrefs: BTreeSet<&str> =
-                post.resources().filter_map(|r| r.href.as_deref()).collect();
-            for url in post::links_in_text(&post.text) {
-                if !ref_hrefs.contains(url.as_str())
-                    && !self.link_previews.contains_key(&url)
-                    && !urls.contains(&url)
-                {
-                    urls.push(url);
-                }
-            }
-        };
-
-        if let Some(thread) = &self.loaded_thread {
-            collect_post(&thread.root);
-            for r in &thread.replies {
-                collect_post(r);
-            }
-        }
-        if let Some(feed) = &self.feed {
-            // Prioritize posts in the currently viewed Space or open extra columns first.
-            if let Route::Profile(id) = &self.route {
-                for p in feed.threads(Some(id)) {
-                    collect_post(p);
-                }
-            }
-            for col in &self.extra_columns {
-                if let FeedColumn::Profile(id) = &col.kind {
-                    for p in feed.threads(Some(id)) {
-                        collect_post(p);
-                    }
-                }
-            }
-            for p in &feed.posts {
-                collect_post(p);
-            }
-        }
         for url in urls {
-            self.link_previews
-                .insert(url.clone(), LinkPreviewState::Loading);
-            self.link_preview_queue.push_back(url);
+            if !self.link_previews.contains_key(url) {
+                self.link_previews
+                    .insert(url.clone(), LinkPreviewState::Loading);
+                self.link_preview_queue.push_back(url.clone());
+            }
         }
         link::pump_link_previews(self);
     }
@@ -1036,7 +999,6 @@ impl State {
                             }
                         }
                         photos::want(self);
-                        video::want(self);
                     }
                 }
                 ComposerMode::Edit { post_id, .. } => {
@@ -1229,7 +1191,7 @@ impl State {
     }
 
     fn poll_outbox(&mut self) -> bool {
-        if self.share_dir.is_none() || self.feed.is_none() {
+        if self.share_dir.is_none() || self.feed.is_none() || self.link == Link::Connecting {
             return false;
         }
         let now = link::now_ms();
@@ -1350,6 +1312,7 @@ impl State {
         }
         let post = Post {
             id: id.clone(),
+            client_id: None,
             author: feed.me.clone(),
             destination,
             text,
@@ -1365,6 +1328,7 @@ impl State {
             references: Vec::new(),
             tags: Vec::new(),
             workspace_tags: Vec::new(),
+            work_state: None,
             agent_replies: Vec::new(),
             via: None,
             can: PostCan {
@@ -1389,7 +1353,6 @@ impl State {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
         }
-        self.queue_link_previews();
     }
 
     // -----------------------------------------------------------------------
@@ -3202,7 +3165,6 @@ fn spec() -> AppSpec<State> {
             s.videos.waker = Some(waker.clone());
             s.images = Some(ImageCache::new(waker));
             photos::want(s);
-            video::want(s);
             mac_tray::sync(s);
             desktop_notify::sync(s);
         }),
@@ -3315,31 +3277,60 @@ pub fn run(config: Config) {
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = *chunk.get(1).unwrap_or(&0);
-        let b2 = *chunk.get(2).unwrap_or(&0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    STANDARD.encode(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_feed_mounts_the_visible_rows_and_can_reveal_a_distant_post() {
+        let mut s = State::sample();
+        s.images = Some(ImageCache::new(std::sync::Arc::new(|| {})));
+        let feed = s.feed.as_mut().unwrap();
+        let template = feed.threads(None)[0].clone();
+        feed.posts = (0..150).map(|i| {
+            let mut p = template.clone();
+            p.id = format!("row-{i}");
+            p.root_id = p.id.clone();
+            p.parent_id = None;
+            p.artifacts = vec![serde_json::from_value(serde_json::json!({
+                "id": format!("photo-{i}"), "url": format!("/sample/{i}.jpg"), "mimeType": "image/jpeg"
+            })).unwrap()];
+            p.text = format!("Example {i}");
+            p
+        }).collect();
+        let mut rt = rune::Runtime::new(s, view, (1280.0, 720.0), rune::Env::new(false, 2.0));
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.presented("post/row-0").is_some());
+        assert!(rt.presented("post/row-125").is_none());
+        assert!(rt.state.photos_asked.contains("/sample/0.jpg"));
+        assert!(!rt.state.photos_asked.contains("/sample/125.jpg"));
+        rt.update(|_, tx| tx.scroll_into_view_in("panel/scroll", "feed-row/row-125"));
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.presented("post/row-125").is_some());
+        assert!(rt.state.photos_asked.contains("/sample/125.jpg"));
+        assert!(rt.presented("post/row-0").is_none());
+        let before = rt.presented("post/row-125").unwrap().0[1];
+        rt.update(|s, _| {
+            let feed = s.feed.as_mut().unwrap();
+            let mut newer = feed.posts[0].clone();
+            newer.id = "newer".into();
+            newer.root_id = newer.id.clone();
+            feed.posts.insert(0, newer);
+        });
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let after = rt.presented("post/row-125").unwrap().0[1];
+        assert!((after - before).abs() < 2.0, "Post moved from {before} to {after}");
+    }
 
     #[test]
     fn multi_column_deck_opens_dedups_and_closes_back_to_one() {

@@ -46,10 +46,11 @@ jobs:
           bun run --cwd packages/channels typecheck
           bun run --cwd packages/local-agent typecheck
 
-      - name: Test web, server, and local agent
+      - name: Test web, server, channels, and local agent
         run: |
           bun test --cwd apps/web
           bun test --cwd apps/server
+          bun test --cwd packages/channels
           bun test --cwd packages/local-agent
 
       - name: Build web app

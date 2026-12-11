@@ -2,8 +2,32 @@
 
 use crate::{Reply, Request, Server};
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::{sync::LazyLock, time::Duration};
+
+// Reuse connections across worker threads. Authentication belongs to each
+// request, never to the shared agent.
+#[cfg(not(target_arch = "wasm32"))]
+static API: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .user_agent(concat!("zo-feed/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+});
+
+#[cfg(not(target_arch = "wasm32"))]
+static PICTURES: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(20)))
+        .max_redirects(3)
+        .build()
+        .into()
+});
+
 /// Sends `request` to `server` and calls `done` with the reply (any status) or why there was
-/// none. Natively `done` runs on a pooled worker thread; in the browser, on the main thread
+/// none. Natively `done` runs on a worker thread; in the browser, on the main thread
 /// once `fetch` settles. Either way it should only hand the reply to the app (`AppHandle::update`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn send(
@@ -25,18 +49,10 @@ pub fn send(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn blocking(url: &str, request: &Request, token: Option<&str>) -> Result<Reply, String> {
-    use std::time::Duration;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        // A refusal is an answer too: its body says why.
-        .http_status_as_error(false)
-        .user_agent(concat!("zo-feed/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
     let auth = token.map(|t| format!("Bearer {t}"));
     let response = match (request.method, &request.body) {
         ("POST", body) => {
-            let mut call = agent
+            let mut call = API
                 .post(url)
                 .header("content-type", "application/json")
                 .header("x-studio-four-content", "1");
@@ -46,7 +62,7 @@ fn blocking(url: &str, request: &Request, token: Option<&str>) -> Result<Reply, 
             call.send(body.as_deref().unwrap_or("{}"))
         }
         _ => {
-            let mut call = agent.get(url);
+            let mut call = API.get(url);
             if let Some(auth) = &auth {
                 call = call.header("authorization", auth);
             }
@@ -142,20 +158,16 @@ pub fn put_bytes(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn blocking_put(url: &str, bytes: &[u8], token: Option<&str>) -> Result<Option<String>, String> {
-    use std::time::Duration;
     const SINGLE_MAX: usize = 3 * 1024 * 1024;
     const CHUNK: usize = 256 * 1024;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(60)))
-        .http_status_as_error(false)
-        .user_agent(concat!("zo-feed/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
     let auth = token.map(|t| format!("Bearer {t}"));
     let mut renewed = None;
     let send_one = |slice: &[u8], range: Option<String>| -> Result<Option<String>, String> {
-        let mut req = agent
+        let mut req = API
             .put(url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
             .header("content-type", "application/octet-stream");
         if let Some(a) = &auth {
             req = req.header("authorization", a);
@@ -300,12 +312,7 @@ pub fn fetch_bytes_with_server(
     };
     let work = move || {
         let result = (|| {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(std::time::Duration::from_secs(20)))
-                .max_redirects(3)
-                .build()
-                .into();
-            let mut req = agent.get(&resolved);
+            let mut req = PICTURES.get(&resolved);
             if let Some(auth) = &auth {
                 req = req.header("authorization", auth);
             }

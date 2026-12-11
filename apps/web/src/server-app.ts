@@ -44,7 +44,8 @@ import {
   PRONTO_MAC_FEED_PATH,
 } from "./shared/pronto-mac-release";
 
-const STREAM_MS = 10 * 60_000;
+// Finish cleanly before the web host's 120-second request limit.
+const STREAM_MS = 105_000;
 const KEEPALIVE_MS = 25_000;
 
 const html = (body: string, status = 200, cacheControl = "private, no-store") =>
@@ -396,11 +397,14 @@ app.get("/api/setup", async (c) => {
 
 app.get("/api/live/events", async (c) => {
   const jar = new CookieJar(c.req.raw);
-  const session = LOCAL ? null : await freshSession(jar);
+  const { session, token } = LOCAL ? { session: null, token: null } : await requestSession(c.req.raw, jar);
   if (!LOCAL && !session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
-  const workspaces = LOCAL
-    ? LOCAL_SESSION.workspaces.map((workspace) => workspace.id)
-    : session!.workspaces.filter((workspace) => workspace.host).map((workspace) => workspace.id);
+  // Keep the unfiltered stream for older clients. New clients watch only the workspace on screen.
+  const selected = c.req.query("workspace");
+  const workspaces = (session ? session.workspaces.filter((w) => w.host) : LOCAL_SESSION.workspaces).filter(
+    (w) => selected === undefined || w.id === selected,
+  );
+  if (!workspaces.length) return jar.apply(new Response("Workspace unavailable.", { status: 404 }));
   const encoder = new TextEncoder();
   let close = () => {};
   const stream = new ReadableStream<Uint8Array>({
@@ -414,18 +418,19 @@ app.get("/api/live/events", async (c) => {
           close();
         }
       };
-      const stops = workspaces.map((id) => subscribe(id, (hint) => send(`data: ${JSON.stringify(hint)}\n\n`)));
-      if (session)
-        for (const workspace of session.workspaces)
-          if (workspace.host) stops.push(watch(workspace.id, workspace.host, session.idToken));
+      const stops = workspaces.map(({ id }) => subscribe(id, (hint) => send(`data: ${JSON.stringify(hint)}\n\n`)));
+      for (const workspace of workspaces)
+        if (session && "host" in workspace && workspace.host)
+          stops.push(watch(workspace.id, workspace.host, session.idToken));
       const keepalive = setInterval(() => send(": here\n\n"), KEEPALIVE_MS);
       const life = session
-        ? Math.max(60_000, Math.min(STREAM_MS, session.tokensExpireAt - Date.now() - 30_000))
+        ? Math.max(1_000, Math.min(STREAM_MS, session.tokensExpireAt - Date.now() - 30_000))
         : STREAM_MS;
       const end = setTimeout(() => close(), life);
       close = () => {
         if (!open) return;
         open = false;
+        c.req.raw.signal.removeEventListener("abort", close);
         clearInterval(keepalive);
         clearTimeout(end);
         for (const stop of stops) stop();
@@ -435,7 +440,8 @@ app.get("/api/live/events", async (c) => {
           // Already closed.
         }
       };
-      c.req.raw.signal.addEventListener("abort", close);
+      if (c.req.raw.signal.aborted) return close();
+      c.req.raw.signal.addEventListener("abort", close, { once: true });
       send("retry: 3000\n: connected\n\n");
     },
     cancel() {
@@ -448,6 +454,7 @@ app.get("/api/live/events", async (c) => {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-store, no-transform",
         "x-accel-buffering": "no",
+        ...(token ? { [NATIVE_TOKEN_HEADER]: token } : {}),
       },
     }),
   );
@@ -464,6 +471,7 @@ app.post("/api/studio/actions", async (c) => {
     actionId?: unknown;
     input?: unknown;
     knownDigest?: unknown;
+    knownPosts?: unknown;
     as?: unknown;
   } | null;
   if (!body || typeof body.studioId !== "string" || typeof body.actionId !== "string")

@@ -5,7 +5,7 @@ import {
   type NativeWidgetPerson,
   type NativeWidgetSnapshot,
   type PostBody,
-} from "@zo-feed/contracts";
+} from "@zo-feed/contracts/feed";
 
 /**
  * A widget is a poll, a list, an event, an approval, a "find a time" poll or a

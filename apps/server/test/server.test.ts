@@ -1,13 +1,11 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import type { CloudPost } from "@zo-feed/contracts";
 import { answer, handleMcpRequest, type Caller, type FeedState, type Server } from "../src/index";
-import { outcomeFrom } from "../src/agents";
+import { outcomeFrom, zoAgents } from "../src/agents";
 import { summaryOf, type AnswerRow, type WidgetRow } from "../src/widgets";
 import { nativeWidgetDefinitionSchema } from "@zo-feed/contracts";
 import {
-  createLocalServer,
   localAgents,
-  localDb,
   localDirectory,
   localFiles,
   localGroups,
@@ -16,6 +14,7 @@ import {
   SAMPLE_WORKSPACE,
   type LocalFiles,
 } from "../src/local";
+import { testDb, testWorkspace as createLocalServer } from "./workspace";
 import { createServer } from "../src/core";
 import { migrate } from "../src/db";
 import { MIGRATION_TABLE, MIGRATIONS } from "../src/schema";
@@ -713,6 +712,36 @@ describe("Topics and tags", () => {
 });
 
 describe("the envelope", () => {
+  test("a changed page reuses unchanged posts and keeps retry ids private", async () => {
+    const { server: local } = await createLocalServer({ everywhere: EVERYONE });
+    const read = async (knownPosts: string[], who = alex) => {
+      const result = await answer(
+        local,
+        who,
+        { actionId: "studio.state.read", input: { mode: "latest" }, knownPosts },
+        "w",
+      );
+      if (!result.ok || "unchanged" in result) throw new Error("Expected the ordered page");
+      return result.value.data as import("@zo-feed/contracts").FeedPostDelta;
+    };
+    const input = { clientId: crypto.randomUUID(), text: "A first post" };
+    const first = (await local.handle(alex, "cloud.post.create", input)) as { id: string };
+    expect(await local.handle(alex, "cloud.post.create", input)).toEqual(first);
+    const initial = await read([]);
+    expect(initial.posts.map((p) => p?.clientId)).toEqual([input.clientId]);
+    expect((await read([], sam)).posts[0]?.clientId).toBeUndefined();
+    const next = (await local.handle(sam, "cloud.post.create", { text: "A second post" })) as { id: string };
+    const appended = await read(initial.postVersions);
+    expect(appended.posts.map((p) => p?.id ?? null)).toEqual([next.id, null]);
+    await local.handle(sam, "cloud.post.react", { postId: first.id, kind: "like", active: true });
+    const liked = await read(appended.postVersions);
+    expect(liked.posts.map((p) => p?.likes ?? null)).toEqual([null, 1]);
+    await local.handle(sam, "cloud.post.delete", { postId: next.id });
+    const removed = await read(liked.postVersions);
+    expect(removed.posts).toEqual([null]);
+    expect(removed.postVersions).toEqual([liked.postVersions[1]!]);
+  });
+
   test("a read answers unchanged when nothing changed", async () => {
     const first = await answer(server, alex, { actionId: "studio.state.read", input: { mode: "latest" } }, "w");
     expect(first.ok).toBe(true);
@@ -1038,6 +1067,41 @@ describe("agents", () => {
     expect(outcomeFrom(history, ["t1"])).toEqual({ state: "failed", turnId: "t2", reason: "model_error" });
     expect(outcomeFrom(history, ["t1", "t2"])).toEqual({ state: "running" });
     expect(outcomeFrom([], [])).toEqual({ state: "running" });
+  });
+
+  test("a Zo reply belongs to the input message, even across history pages", async () => {
+    const input = (turn_id: string, messageId: string) => ({
+      kind: "input",
+      turn_id,
+      updates: [{ _meta: { zo: { messageId } } }],
+    });
+    const runner = zoAgents({
+      async request(_method, _path, body) {
+        const { cursor } = (body as { options: { query: { cursor?: string } } }).options.query;
+        if (cursor === "older") return { result: { items: [input("first", "msg_first")], next_cursor: null } };
+        return {
+          result: {
+            items: [
+              { kind: "turn_ended", turn_id: "second", outcome: "failed" },
+              input("second", "msg_second"),
+              { kind: "turn_ended", turn_id: "first", outcome: "completed" },
+              {
+                kind: "response",
+                turn_id: "first",
+                updates: [{ sessionUpdate: "agent_message_chunk", content: { text: "First reply" } }],
+              },
+            ],
+            next_cursor: "older",
+          },
+        };
+      },
+    });
+    expect(await runner.outcome("session", [], "msg_first")).toEqual({
+      state: "completed",
+      turnId: "first",
+      text: "First reply",
+    });
+    expect(await runner.outcome("session", ["first"], "msg_waiting")).toEqual({ state: "running" });
   });
 });
 
@@ -1430,7 +1494,6 @@ describe("the change count", () => {
     await s.handle(sam, "cloud.state.read", { mode: "latest" });
     const before = await s.changeMark();
     await s.handle(alex, "cloud.state.read", { mode: "latest" });
-    await s.handle(alex, "cloud.notification.list", {}).catch(() => null);
     expect(await s.changeMark()).toBe(before);
     await s.handle(scout, "cloud.post.create", { clientId: crypto.randomUUID(), text: "Found it." });
     const after = await s.changeMark();
@@ -1900,17 +1963,21 @@ describe("moving an earlier install into the workspace's own database and folder
       text: "The plan",
       artifactIds: [artifactId],
     });
-    // An earlier install recorded no folder for its files.
-    await old.db.run([{ sql: `update file set store_folder_id = null` }]);
+    // A protected install predates the event log and recorded no file folder.
+    await old.db.run([{ sql: `delete from mcp_event` }, { sql: `update file set store_folder_id = null` }]);
     const [oldStoreId] = (await old.db.run([
       { sql: `select to_json(store_file_id)::text as data from file where id = $1`, params: [artifactId] },
     ])) as [string];
 
-    const fresh = localDb();
+    const fresh = await testDb();
     await migrate(fresh);
     expect(await copyFeed(old.db, fresh, "db_old")).toBe(true);
     expect(await copyFeed(old.db, fresh, "db_old")).toBe(false);
     expect(await untouchedSinceCopy(old.db, fresh, "db_old")).toBe(true);
+    // A newer install can have data outside the legacy copy, even with the same change count.
+    await old.db.run([{ sql: `insert into mcp_event (id, name) values ('evt_test', 'test')` }]);
+    expect(await untouchedSinceCopy(old.db, fresh, "db_old")).toBe(false);
+    await old.db.run([{ sql: `delete from mcp_event` }]);
     const moved = createServer({
       db: fresh,
       directory: localDirectory(SAMPLE_WORKSPACE, { grp_every_editors: EVERYONE.editors }),
@@ -1964,7 +2031,7 @@ describe("moving an earlier install into the workspace's own database and folder
   });
 
   test("an earlier database on an older schema is brought up to date, then copied", async () => {
-    const old = localDb();
+    const old = await testDb();
     // As an install from before photo previews would have it.
     await old.migrate([{ sql: MIGRATION_TABLE }]);
     for (const migration of MIGRATIONS.slice(0, 11))
@@ -1980,7 +2047,7 @@ describe("moving an earlier install into the workspace's own database and folder
         sql: `insert into topic (id, name, tags, created_by, tag_names) values ('top_1', 'Launch', '{tag_launch}', 'usr_alex', '{launch}')`,
       },
     ]);
-    const fresh = localDb();
+    const fresh = await testDb();
     await migrate(fresh);
     expect(await copyFeed(old, fresh, "db_old")).toBe(true);
     const [names] = (await fresh.run([
@@ -2027,13 +2094,20 @@ describe("local and external MCP agents", () => {
 
     // Tagging the local agent queues a pull turn without needing cloud Zo agents.
     const made = await sayOn(s, alex, `@${created.agent.handle} summarize the roadmap`);
-    const polled = await s.pollExternalAgent(created.agent.id, { machineName: "Alex MacBook", model: "gemini-2.5-pro" });
-    expect(polled?.turns).toHaveLength(1);
-    const turn = polled!.turns[0]!;
+    const next = await sayOn(s, alex, `@${created.agent.handle} also list dates`, { parentId: made.id });
+    const peek = await s.pollExternalAgent(created.agent.id, { claim: false });
+    expect(peek?.turns.map((turn) => turn.postId)).toEqual([made.id]);
+    const polls = await Promise.all([
+      s.pollExternalAgent(created.agent.id, { machineName: "Alex MacBook", model: "gemini-2.5-pro" }),
+      s.pollExternalAgent(created.agent.id),
+    ]);
+    const claimed = polls.flatMap((poll) => poll!.turns);
+    expect(claimed).toHaveLength(1);
+    const turn = claimed[0]!;
     expect(turn.postId).toBe(made.id);
     expect(turn.prompt).toContain("summarize the roadmap");
 
-    // A second immediate poll sees no duplicate because the turn is leased.
+    // The next message in this thread waits until the first answer is posted.
     const polledAgain = await s.pollExternalAgent(created.agent.id);
     expect(polledAgain?.turns).toHaveLength(0);
 
@@ -2045,6 +2119,7 @@ describe("local and external MCP agents", () => {
     });
     expect(done.ok).toBe(true);
     expect(done.postId).toBeTruthy();
+    expect((await s.pollExternalAgent(created.agent.id))?.turns.map((t) => t.postId)).toEqual([next.id]);
 
     const after = await readOn(s, alex);
     const reply = after.posts.find((p) => p.id === done.postId);
@@ -2323,6 +2398,23 @@ describe("local and external MCP agents", () => {
     // FeedState exposes channelNotifications to the owner.
     const state = (await s.handle(alex, "cloud.state.read", { mode: "latest", limit: 10 })) as FeedState;
     expect(state.channelNotifications?.some((n) => n.id === "cnt_wed_reminder")).toBe(true);
+    const member = await readOn(s, sam);
+    expect(member.channelNotifications?.[0]?.id).toBe(saved.id);
+    expect(member.channelContacts).toBeUndefined();
+    expect(member.channelChats).toBeUndefined();
+
+    const guest = { handle: "+12025550114", displayName: "Jamie" };
+    const incoming = await s.ingestChannelMessage(createdChannel.channel.id, {
+      externalChatId: "any;+;chat_league_01",
+      externalMessageId: "guest-message",
+      text: "@cloud recap the picks",
+      sender: guest,
+      participants: [guest],
+      isGroup: true,
+    });
+    expect(incoming.guestMode).toBe(true);
+    expect(await s.activeGuestBoundSpace(createdAgent.agent.id, league.id)).toBe(league.id);
+    expect(await s.activeGuestBoundSpace(createdAgent.agent.id, "another_space")).toBeNull();
 
     // Trusted Zo Function / Schedule automation caller can send cloud.channel.notify and stamp lastSentAt.
     const autoCaller = {

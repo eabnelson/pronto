@@ -25,7 +25,7 @@ import {
   type PostBody,
   type SpaceNotificationLevel,
   type ZoResource,
-} from "@zo-feed/contracts";
+} from "@zo-feed/contracts/feed";
 import type { AgentRunner } from "./agents";
 import {
   buildChannelPrompt,
@@ -266,6 +266,7 @@ type ReferencedRow = {
 };
 type PostRow = {
   id: string;
+  client_key?: string | null;
   space_id: string;
   author_id: string;
   author_kind: string;
@@ -405,6 +406,7 @@ const toTopic = (vocabulary: Vocabulary, row: TopicRow): Topic => ({
 
 /** One row as JSON, with the reader's like and the counts the card shows. `$viewer` is the reader's id. */
 const postJson = (row: string, viewer: string) => `json_build_object(
+  'client_key', case when ${row}.author_id = ${viewer} then ${row}.client_key end,
   'id', ${row}.id, 'space_id', ${row}.space_id, 'author_id', ${row}.author_id, 'author_kind', ${row}.author_kind,
   'parent_id', ${row}.parent_id, 'root_id', ${row}.root_id, 'text', ${row}.text, 'body', ${row}.body,
   'refs', ${row}.refs, 'tags', ${row}.tags, 'revision', ${row}.revision, 'via', ${row}.via,
@@ -647,13 +649,13 @@ export function createServer(deps: {
   };
 
   async function context(given: Caller): Promise<Context> {
-    const dir = await directory.load();
+    const [dir, initialSpaces, tags] = await Promise.all([directory.load(), readSpaces(), readTags()]);
     // A person's default agent acts with that person's own Zo permissions, so in the feed it acts as them.
     const behind = given.kind === "agent" ? dir.people.find((p) => p.defaultAgentId === given.id) : undefined;
     const caller: Caller = behind
       ? { kind: "person", id: behind.id, via: { kind: "zo", label: `${behind.name}'s Zo agent` } }
       : given;
-    let [spaces, everyGroups, external] = await readSpaces();
+    let [spaces, everyGroups, external] = initialSpaces;
     const externalAgents = external.agents;
     const isAutomation = caller.via?.kind === "zo_automation";
     const person = caller.kind === "person" ? dir.people.find((p) => p.id === caller.id) : undefined;
@@ -676,18 +678,31 @@ export function createServer(deps: {
     const boundSpaceId = typeof caller.boundSpaceId === "string" && caller.boundSpaceId ? caller.boundSpaceId : null;
     const isOwner = boundSpaceId ? false : person?.owner === true;
     const owners = new Set(dir.people.filter((p) => p.owner).map((p) => p.id));
-    const [everyEditors, everyViewers] = await Promise.all([
-      everyGroups.editor ? directory.groupMembers(everyGroups.editor) : new Set<string>(),
-      everyGroups.viewer ? directory.groupMembers(everyGroups.viewer) : new Set<string>(),
-    ]);
-    const extEveryEditors = new Set(everyEditors);
-    const extEveryViewers = new Set(everyViewers);
+    const accessBySpace = new Map<string, ExternalAgentAccessRow[]>();
     for (const row of external.access) {
-      if (row.space_id !== "*") continue;
-      if (row.role === "editor") extEveryEditors.add(row.agent_id);
-      else if (row.role === "viewer") extEveryViewers.add(row.agent_id);
+      const grants = accessBySpace.get(row.space_id);
+      if (grants) grants.push(row);
+      else accessBySpace.set(row.space_id, [row]);
     }
-    const everywhere = { editors: extEveryEditors, viewers: extEveryViewers };
+    async function membership(id: string, editor?: string | null, viewer?: string | null) {
+      const [editors, viewers] = await Promise.all([
+        editor ? directory.groupMembers(editor) : undefined,
+        viewer ? directory.groupMembers(viewer) : undefined,
+      ]);
+      // Directory sets are cached. Never add external agents to a shared set.
+      const held = { editors: new Set(editors), viewers: new Set(viewers) };
+      for (const row of accessBySpace.get(id) ?? []) {
+        if (row.role === "editor") held.editors.add(row.agent_id);
+        else if (row.role === "viewer") held.viewers.add(row.agent_id);
+      }
+      return held;
+    }
+    const spaceMembers = (space: SpaceRow) => membership(space.id, space.editors_group_id, space.viewers_group_id);
+    const candidates = boundSpaceId ? spaces.filter((s) => s.id === boundSpaceId) : spaces;
+    const [everywhere, memberships] = await Promise.all([
+      membership("*", everyGroups.editor, everyGroups.viewer),
+      Promise.all(candidates.map(spaceMembers)),
+    ]);
     /**
      * What someone is in a Space. Every Space has Editors and Viewers: its
      * two lists, whoever made it, the workspace's owners, and whoever was made
@@ -703,26 +718,14 @@ export function createServer(deps: {
     const manages = (space: SpaceRow) => isOwner || (!space.home && space.created_by === caller.id);
     const roles = new Map<string, Role>();
     const members: Context["members"] = new Map();
-    await Promise.all(
-      spaces.map(async (space) => {
-        if (boundSpaceId && space.id !== boundSpaceId) return;
-        const [editorsRaw, viewersRaw] = await Promise.all([
-          space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
-          space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
-        ]);
-        const editors = new Set(editorsRaw);
-        const viewers = new Set(viewersRaw);
-        for (const row of external.access) {
-          if (row.space_id !== space.id) continue;
-          if (row.role === "editor") editors.add(row.agent_id);
-          else if (row.role === "viewer") viewers.add(row.agent_id);
-        }
-        const role = boundSpaceId === space.id ? "editor" : roleIn(space, { editors, viewers }, caller.id);
-        if (!role) return;
-        roles.set(space.id, role);
-        members.set(space.id, { editors, viewers });
-      }),
-    );
+    for (const [index, space] of candidates.entries()) {
+      const held = memberships[index]!;
+      const role = boundSpaceId === space.id ? "editor" : roleIn(space, held, caller.id);
+      if (!role) continue;
+      roles.set(space.id, role);
+      members.set(space.id, held);
+    }
+    const actorsForAudience = [...dir.people, ...dir.agents, ...externalAgents];
     const actors = new Map<string, CloudActor>();
     const byHandle = new Map<string, CloudActor>();
     const unseen = new Map<string, CloudActor>();
@@ -806,31 +809,23 @@ export function createServer(deps: {
     const standing = async (spaceId: string, actorId: string) => {
       const space = spaces.find((row) => row.id === spaceId);
       if (!space) return null;
-      const [editorsRaw, viewersRaw] = await Promise.all([
-        space.editors_group_id ? directory.groupMembers(space.editors_group_id) : new Set<string>(),
-        space.viewers_group_id ? directory.groupMembers(space.viewers_group_id) : new Set<string>(),
-      ]);
-      const editors = new Set(editorsRaw);
-      const viewers = new Set(viewersRaw);
-      for (const row of external.access) {
-        if (row.space_id !== space.id) continue;
-        if (row.role === "editor") editors.add(row.agent_id);
-        else if (row.role === "viewer") viewers.add(row.agent_id);
-      }
-      return roleIn(space, { editors, viewers }, actorId);
+      return roleIn(space, await spaceMembers(space), actorId);
     };
     /** Everyone a Space has, people and agents, counted once each by what they are there. */
     function audienceOf(space: SpaceRow) {
       const held = members.get(space.id)!;
-      const all = [...dir.people, ...dir.agents, ...externalAgents].map((one) => roleIn(space, held, one.id));
-      return {
-        viewers: all.filter((role) => role === "viewer").length,
-        editors: all.filter((role) => role === "editor").length,
-      };
+      let editors = 0;
+      let viewers = 0;
+      for (const actor of actorsForAudience) {
+        const role = roleIn(space, held, actor.id);
+        if (role === "editor") editors++;
+        if (role === "viewer") viewers++;
+      }
+      return { editors, viewers };
     }
     const writable = spaces.filter((s) => roles.get(s.id) === "editor" && !s.archived).map((s) => s.id);
     return {
-      tags: (await readTags()).vocabulary,
+      tags: tags.vocabulary,
       caller,
       dir,
       externalAgents,
@@ -1014,6 +1009,7 @@ export function createServer(deps: {
     agentReplies.sort((a, b) => a.name.localeCompare(b.name));
     return {
       id: row.id,
+      ...(row.client_key ? { clientId: row.client_key } : {}),
       author,
       destination,
       text: row.text,
@@ -1234,11 +1230,11 @@ export function createServer(deps: {
    * told. Only what happened in a Space they can still see is listed, under
    * the names things have now.
    */
-  async function activity(ctx: Context): Promise<Pick<FeedState, "notifications" | "notificationSettings">> {
-    if (ctx.caller.kind !== "person") return { notifications: [] };
-    const [found] = (await db.run([
-      {
-        sql: `select json_build_object(
+  type Activity = { rows: NotificationRow[]; levels: Record<string, SpaceNotificationLevel>; off: string[] };
+
+  function activityQuery(ctx: Context): Statement {
+    return {
+      sql: `select json_build_object(
                 'rows', (select coalesce(json_agg(row_to_json(latest) order by latest.created_at desc, latest.id desc), '[]')
                   from (select n.id, n.kind, n.actor_id, coalesce(p.space_id, n.space_id) as space_id, n.post_id,
                                n.read_at is not null as read, n.created_at, p.text, p.refs,
@@ -1255,9 +1251,12 @@ export function createServer(deps: {
                            where person_id = $1),
                 'off', (select coalesce(json_agg(kind), '[]') from notification_off where person_id = $1)
               )::text as data`,
-        params: [ctx.caller.id, ctx.visible],
-      },
-    ])) as [{ rows: NotificationRow[]; levels: Record<string, SpaceNotificationLevel>; off: string[] }];
+      params: [ctx.caller.id, ctx.visible],
+    };
+  }
+
+  function activity(ctx: Context, found?: Activity): Pick<FeedState, "notifications" | "notificationSettings"> {
+    if (!found) return { notifications: [] };
     const notifications = found.rows.flatMap((row): CloudNotification[] => {
       const space = ctx.actors.get(row.space_id);
       if (!space || !isFeedNotification(row.kind)) return [];
@@ -1372,10 +1371,8 @@ export function createServer(deps: {
       ? input.postFilter
       : "none";
     const before = decodeCursor(input.before);
-    const told = activity(ctx);
-    const [data] = (await db.run([
-      {
-        sql: `with page as (
+    const page: Statement = {
+      sql: `with page as (
             select p.* from post p
             where p.space_id = any($1::text[])
               and ($2::text is null or p.space_id = $2)
@@ -1408,23 +1405,29 @@ export function createServer(deps: {
             'topics', (select coalesce(json_agg(json_build_object('id', id, 'name', name, 'tags', tags,
                          'tag_names', tag_names) order by lower(name)), '[]') from topic)
           )::text as data`,
-        params: [
-          ctx.visible,
-          scope?.kind === "space" ? scope.id : null,
-          scope && scope.kind !== "space" ? scope.id : null,
-          input.topic ?? null,
-          filter,
-          ctx.caller.id,
-          before?.[0] ?? null,
-          before?.[1] ?? null,
-          input.limit + 1,
-        ],
-      },
-    ])) as [{ posts: PostRow[]; parents: PostRow[]; topics: TopicRow[] }];
+      params: [
+        ctx.visible,
+        scope?.kind === "space" ? scope.id : null,
+        scope && scope.kind !== "space" ? scope.id : null,
+        input.topic ?? null,
+        filter,
+        ctx.caller.id,
+        before?.[0] ?? null,
+        before?.[1] ?? null,
+        input.limit + 1,
+      ],
+    };
+    // One transaction for the feed and the reader's notifications. Channel
+    // metadata is optional, so a failed channel read cannot block the feed.
+    const [[data, told], channelSnapshot] = await Promise.all([
+      db.run(ctx.caller.kind === "person" ? [page, activityQuery(ctx)] : [page]) as Promise<
+        [{ posts: PostRow[]; parents: PostRow[]; topics: TopicRow[] }, Activity?]
+      >,
+      scope ? null : readChannelSnapshot(ctx).catch(() => null),
+    ]);
     const more = data.posts.length > input.limit;
     const rows = more ? data.posts.slice(0, input.limit) : data.posts;
     const last = rows.at(-1);
-    const channelSnapshot = !scope ? await readChannelSnapshot(ctx).catch(() => null) : null;
     const visibleSpaceIds = new Set(ctx.visible);
     const visibleNotifications = channelSnapshot
       ? ctx.isOwner
@@ -1433,7 +1436,7 @@ export function createServer(deps: {
       : [];
     return {
       ...baseState(ctx),
-      ...(await told),
+      ...activity(ctx, told),
       posts: rows.map((row) => toPost(ctx, row)),
       postParents: data.parents.map((row) => toPost(ctx, row)),
       deletedPostRoots: [],
@@ -2207,12 +2210,15 @@ export function createServer(deps: {
     turnsCheckedAt = Date.now();
     const [running, pullRunning] = (await db.run([
       {
-        sql: `select coalesce(json_agg(json_build_object('id', t.id, 'session_id', t.session_id,
-                'age', extract(epoch from now() - t.created_at),
-                'settled', (select coalesce(json_agg(s.turn_id), '[]') from agent_turn s
-                            where s.session_id = t.session_id and s.turn_id is not null)
-              ) order by t.created_at, t.id), '[]')::text as data
-              from agent_turn t where t.status = 'running' and t.delivery = 'zo'`,
+        sql: `select coalesce(json_agg(row_to_json(pending)), '[]')::text as data from (
+                select distinct on (t.session_id) t.id, t.session_id, t.message_id,
+                  t.channel_id, t.channel_chat_id, t.reply_to_external_id,
+                  extract(epoch from now() - t.created_at) as age,
+                  (select coalesce(json_agg(s.turn_id), '[]') from agent_turn s
+                   where s.session_id = t.session_id and s.turn_id is not null) as settled
+                from agent_turn t where t.status = 'running' and t.delivery = 'zo'
+                order by t.session_id, t.created_at, t.id
+              ) pending`,
       },
       {
         sql: `select coalesce(json_agg(json_build_object('id', t.id, 'agent_id', t.agent_id,
@@ -2222,7 +2228,16 @@ export function createServer(deps: {
               where t.status = 'running' and t.delivery = 'pull'`,
       },
     ])) as [
-      { id: string; session_id: string; age: number; settled: string[] }[],
+      {
+        id: string;
+        session_id: string;
+        message_id: string | null;
+        age: number;
+        settled: string[];
+        channel_id: string | null;
+        channel_chat_id: string | null;
+        reply_to_external_id: string | null;
+      }[],
       { id: string; agent_id: string; runtime: ExternalAgentRuntime | null; age: number }[],
     ];
     turnsPending = running.length > 0 || pullRunning.length > 0;
@@ -2235,13 +2250,9 @@ export function createServer(deps: {
       if (turn.age > deadline) await failTurn(turn.id, null, "timed_out");
     }
     if (!runner || !running.length) return;
-    // A session answers its messages in order, so only its oldest unanswered turn can be ready.
-    const oldest = running.filter(
-      (turn, index) => running.findIndex((t) => t.session_id === turn.session_id) === index,
-    );
     await Promise.all(
-      oldest.map(async (turn) => {
-        const outcome = await runner.outcome(turn.session_id, turn.settled);
+      running.map(async (turn) => {
+        const outcome = await runner.outcome(turn.session_id, turn.settled, turn.message_id);
         if (outcome.state === "running") {
           if (turn.age > TURN_DEADLINE_SECONDS) await failTurn(turn.id, null, "timed_out");
           return;
@@ -2251,30 +2262,7 @@ export function createServer(deps: {
           return;
         }
         const rawText = outcome.text.slice(0, 20_000);
-        const [turnMeta] = (await db.run([
-          {
-            sql: `select json_build_object(
-                    'channel_id', channel_id,
-                    'channel_chat_id', channel_chat_id,
-                    'reply_to_external_id', reply_to_external_id,
-                    'post_id', post_id,
-                    'agent_id', agent_id
-                  )::text as data
-                  from agent_turn where id = $1`,
-            params: [turn.id],
-          },
-        ])) as [
-          {
-            channel_id: string | null;
-            channel_chat_id: string | null;
-            reply_to_external_id: string | null;
-            post_id: string;
-            agent_id: string;
-          } | null,
-        ];
-        const parsedReply = turnMeta?.channel_id
-          ? extractChannelRecap(rawText)
-          : { replyText: rawText, recap: null };
+        const parsedReply = turn.channel_id ? extractChannelRecap(rawText) : { replyText: rawText, recap: null };
         const text = parsedReply.replyText;
         const reply = text && !NO_REPLY.test(text) ? postId() : null;
         // Whoever reads first collects the answer, so its tags are settled against everyone, not that reader's view.
@@ -2327,14 +2315,14 @@ export function createServer(deps: {
               "post.reply": [made.parent_author, made.root_author],
             },
           );
-          if (turnMeta?.channel_id && turnMeta.channel_chat_id) {
+          if (turn.channel_id && turn.channel_chat_id) {
             await finalizeChannelTurnDelivery({
               turnId: turn.id,
-              channelId: turnMeta.channel_id,
-              chatId: turnMeta.channel_chat_id,
+              channelId: turn.channel_id,
+              chatId: turn.channel_chat_id,
               spaceId: made.space_id,
               agentId: made.agent_id,
-              replyToExternalId: turnMeta.reply_to_external_id,
+              replyToExternalId: turn.reply_to_external_id,
               replyText: text,
               recap: parsedReply.recap,
               attachments: [],
@@ -2941,7 +2929,7 @@ export function createServer(deps: {
       {
         sql: `with target as (select root_id from post where id = $1 and space_id = any($2::text[])),
               conversation as (
-                select p.* from post p where p.root_id in (select root_id from target)
+                select p.* from post p where ${single ? "p.id = $1 and p.space_id = any($2::text[])" : "p.root_id in (select root_id from target)"}
                 order by p.created_at, p.id limit 500
               )
               select coalesce(json_agg(${postJson("conversation", "$3")} order by conversation.created_at, conversation.id), '[]')::text as data
@@ -4174,7 +4162,9 @@ export function createServer(deps: {
     const model =
       typeof report.model === "string" && report.model.trim() ? report.model.trim().slice(0, 120) : null;
     const cwd = typeof report.cwd === "string" && report.cwd.trim() ? report.cwd.trim().slice(0, 500) : null;
-    const [agent] = (await deps.db.run([
+    // Zo executes both statements in one transaction. The heartbeat locks
+    // this agent until its claim commits, so concurrent runners take turns.
+    const [agent, turns] = (await deps.db.run([
       {
         sql: `update external_agent
               set last_seen_at = now(),
@@ -4190,18 +4180,23 @@ export function createServer(deps: {
               )::text as data`,
         params: [agentId, machine, model, cwd],
       },
-    ])) as [ExternalAgentRow | null];
-    if (!agent) return null;
-    forgetSpaces();
-    if (agent.paused) return { agent, turns: [] };
-
-    const shouldClaim = report.claim !== false;
-    const [rows] = (await deps.db.run([
       {
-        sql: `select coalesce(json_agg(row_data order by created_at, id), '[]')::text as data
+        sql: `with oldest as (
+                select distinct on (root_id) id, claimed_at from agent_turn
+                where agent_id = $1 and status = 'running' and delivery = 'pull'
+                order by root_id, created_at, id
+              ), available as (
+                select o.id, o.claimed_at, a.machine_name from oldest o join external_agent a on a.id = $1
+                where not a.paused and (o.claimed_at is null or o.claimed_at < now() - ($2 || ' seconds')::interval)
+              ), claimed as (
+                update agent_turn t set claimed_at = now(), claimed_by = coalesce($4, a.machine_name, $1)
+                from available a where $3::boolean and t.id = a.id and t.status = 'running'
+                  and t.claimed_at is not distinct from a.claimed_at
+                returning t.id
+              )
+              select coalesce(json_agg(row_data order by created_at, id), '[]')::text as data
               from (
-                select distinct on (t.root_id)
-                  t.id, t.created_at,
+                select t.id, t.created_at,
                   json_build_object(
                     'turnId', t.id,
                     'postId', t.post_id,
@@ -4228,23 +4223,13 @@ export function createServer(deps: {
                 join space s on s.id = p.space_id
                 left join channel ch on ch.id = t.channel_id
                 left join channel_chat cc on cc.id = t.channel_chat_id
-                where t.agent_id = $1 and t.status = 'running' and t.delivery = 'pull'
-                  and (t.claimed_at is null or t.claimed_at < now() - ($2 || ' seconds')::interval)
-                order by t.root_id, t.created_at, t.id
+                where t.id in (select id from claimed union all select id from available where not $3::boolean)
               ) picked`,
-        params: [agentId, String(EXTERNAL_TURN_LEASE_SECONDS)],
+        params: [agentId, String(EXTERNAL_TURN_LEASE_SECONDS), report.claim !== false, machine],
       },
-    ])) as [PullTurn[]];
-    const turns = rows ?? [];
-    if (shouldClaim && turns.length) {
-      await deps.db.run([
-        {
-          sql: `update agent_turn set claimed_at = now(), claimed_by = $2
-                where id = any($1::text[]) and agent_id = $3 and status = 'running'`,
-          params: [turns.map((turn) => turn.turnId), machine ?? agent.machine_name ?? agentId, agentId],
-        },
-      ]);
-    }
+    ])) as [ExternalAgentRow | null, PullTurn[]];
+    if (!agent) return null;
+    forgetSpaces();
     return { agent, turns };
   }
 
@@ -4391,14 +4376,16 @@ export function createServer(deps: {
                   'has_guests', has_guests, 'participants', participants,
                   'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
                   'created_at', created_at, 'updated_at', updated_at
-                ) order by coalesce(last_message_at, created_at) desc, id), '[]') from channel_chat),
+                ) order by coalesce(last_message_at, created_at) desc, id), '[]') from channel_chat
+                  where $1::boolean or id in (select chat_id from channel_notification)),
                 'contacts', (select coalesce(json_agg(json_build_object(
                   'id', id, 'channel_kind', channel_kind, 'handle', handle,
                   'display_name', display_name, 'first_name', first_name, 'last_name', last_name,
                   'phone', phone, 'email', email, 'avatar_url', avatar_url,
                   'linked_person_id', linked_person_id, 'metadata', metadata,
                   'created_at', created_at, 'updated_at', updated_at
-                ) order by lower(display_name), id), '[]') from channel_contact where lower(handle) not in ('me', '__owner__')),
+                ) order by lower(display_name), id), '[]') from channel_contact
+                  where $1::boolean and lower(handle) not in ('me', '__owner__')),
                 'notifications', (select coalesce(json_agg(json_build_object(
                   'id', id, 'channel_id', channel_id, 'chat_id', chat_id, 'space_id', space_id,
                   'tag', tag, 'title', title, 'schedule_label', schedule_label, 'description', description,
@@ -4406,6 +4393,7 @@ export function createServer(deps: {
                   'last_sent_at', last_sent_at, 'created_at', created_at, 'updated_at', updated_at
                 ) order by created_at, id), '[]') from channel_notification)
               )::text as data`,
+        params: [ctx.isOwner],
       },
     ])) as [
       {
@@ -5896,16 +5884,17 @@ export function createServer(deps: {
     return row ?? null;
   }
 
-  /** Returns the Space ID if this external agent currently holds a claimed guest-contained turn. */
-  async function activeGuestBoundSpace(agentId: string): Promise<string | null> {
+  /** A relay may select one of its running guest turns, never an arbitrary Space. */
+  async function activeGuestBoundSpace(agentId: string, requested: string | null = null): Promise<string | null> {
     const [row] = (await deps.db.run([
       {
-        sql: `select bound_space_id::text as data
+        sql: `select to_json(bound_space_id)::text as data
               from agent_turn
               where agent_id = $1 and status = 'running' and guest_mode = true and bound_space_id is not null
+                and ($2::text is null or bound_space_id = $2)
               order by claimed_at desc nulls last, created_at desc
               limit 1`,
-        params: [agentId],
+        params: [agentId, requested],
       },
     ])) as [string | null];
     return row ?? null;

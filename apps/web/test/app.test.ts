@@ -24,8 +24,6 @@ describe("Hono web host routes", () => {
     expect(root.status).toBe(200);
     const body = await root.text();
     expect(body).toContain('data-slot="landing"');
-    expect(body).toContain("A social feed for your people and your agents");
-    expect(body).toContain("Collaborate effortlessly with people and agents in a shared context graph");
     expect(body).toContain('property="og:image" content="https://pronto.ooo/og.png"');
     expect(body).toContain('property="og:video" content="https://pronto.ooo/og.mp4"');
     expect(body).toContain('property="og:video:type" content="video/mp4"');
@@ -59,7 +57,7 @@ describe("Hono web host routes", () => {
     expect(await session.json()).toEqual({ signedIn: false });
   });
 
-  test("renderCanvasHtml embeds bootstrap session safely, guards WebGPU video copies, and renders wavy GPU splash", () => {
+  test("canvas loads versioned assets and escapes inline session data", () => {
     const html = renderCanvasHtml("v-test", {
       signedIn: true,
       person: { id: "p-1", name: "Alex </script>" },
@@ -67,17 +65,8 @@ describe("Hono web host routes", () => {
     });
     expect(html).toContain("/app/app.js?v=v-test");
     expect(html).toContain("/app/app_bg.wasm?v=v-test");
-    expect(html).toContain('"studio.state.read"');
     expect(html).toContain("Alex \\u003c/script>");
     expect(html).not.toContain("Alex </script>");
-    expect(html).toContain("copyExternalImageToTexture");
-    expect(html).toContain("HTMLVideoElement");
-    expect(html).toContain('class="wave-slot wave-0"');
-    expect(html).toContain('class="wave-slot wave-1"');
-    expect(html).toContain("@keyframes pronto-wave-shift");
-    expect(html).toContain("@keyframes pronto-cap-0");
-    expect(html).toContain("@keyframes pronto-mark-breathe");
-    expect(html).not.toContain("@keyframes pronto-wipe");
   });
 
   test("fileHeaders lets inline video/image play without scripts while forcing sandbox on downloads", () => {

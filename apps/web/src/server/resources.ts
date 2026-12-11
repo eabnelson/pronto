@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CloudResolvedReference, ZoResource, ZoResourceType } from "@zo-feed/contracts";
 import type { ActionReply, ActionRequest } from "./workspace";
-import { ZoError, zoInvoke } from "./zo";
+import { websiteHost, websites, ZoError, zoInvoke, type ZoWebsite } from "./zo";
 
 /**
  * A workspace's Zo resources, read as the signed-in person. The workspace's
@@ -29,7 +29,6 @@ const NAMED = [
 const isNamed = (type: string): type is (typeof NAMED)[number] => (NAMED as readonly string[]).includes(type);
 
 type ZoListed = { id: string; type: string; display_name: string | null };
-type ZoSite = { id: string; generated_hostname: string | null; custom_hostname: string | null };
 type ZoTask = { id: string; number: number; title: string };
 type ZoHit = {
   source?: string;
@@ -51,23 +50,14 @@ const reference = (resource: ZoResource, mimeType?: string | null): CloudResolve
 
 /** Where each Website answers, by its id. A Website is the one resource with an address of its own. */
 async function siteAddresses(accessToken: string, workspaceId: string): Promise<Map<string, string>> {
+  const addresses = new Map<string, string>();
   try {
-    const result = await zoInvoke<{ items?: ZoSite[]; websites?: ZoSite[] }>(
-      accessToken,
-      workspaceId,
-      "zo.website.list",
-      { workspace_id: workspaceId },
-      { limit: 200 },
-    );
-    return new Map(
-      (result.items ?? result.websites ?? []).flatMap((site) => {
-        const host = site.custom_hostname ?? site.generated_hostname;
-        return host ? [[site.id, `https://${host}/`] as const] : [];
-      }),
-    );
+    for await (const site of websites(accessToken, workspaceId))
+      addresses.set(site.id, `https://${websiteHost(site)}/`);
   } catch {
-    return new Map();
+    // Keep any addresses Zo already returned.
   }
+  return addresses;
 }
 
 const listed = (row: ZoListed, sites: Map<string, string>): CloudResolvedReference[] =>
@@ -164,8 +154,8 @@ export async function searchResources(
   workspaceId: string,
   query: string,
 ): Promise<CloudResolvedReference[]> {
-  const sites = siteAddresses(accessToken, workspaceId);
   if (!query.trim()) {
+    const sites = siteAddresses(accessToken, workspaceId);
     // The files changed last in the shared part of Knowledge: every file there has `workspace` in its path.
     const recent = zoInvoke<{ hits?: ZoHit[] }>(
       accessToken,
@@ -176,7 +166,7 @@ export async function searchResources(
     )
       .then((found) => found.hits ?? [])
       .catch(() => []);
-    const pages = await Promise.all(
+    const pages = Promise.all(
       LISTED.map((type) =>
         zoInvoke<{ resources?: ZoListed[] }>(
           accessToken,
@@ -197,9 +187,9 @@ export async function searchResources(
     )
       .then((page) => page.tasks ?? page.items ?? [])
       .catch(() => []);
-    const addresses = await sites;
+    const [addresses, resources] = await Promise.all([sites, pages]);
     return [
-      ...pages.flatMap((page) => (page.resources ?? []).flatMap((row) => listed(row, addresses))),
+      ...resources.flatMap((page) => (page.resources ?? []).flatMap((row) => listed(row, addresses))),
       ...(await tasks).flatMap(taskHit),
       ...(await recent).flatMap(fileHit),
     ];
@@ -217,7 +207,9 @@ export async function searchResources(
     { query: wanted, sources: ["file", "task", "resource"], field: "name", interpret: false },
     { limit: 24, filter: { resource_types: [...NAMED] } },
   );
-  const addresses = await sites;
+  const addresses = found.hits?.some((hit) => hit.resource?.type === "website")
+    ? await siteAddresses(accessToken, workspaceId)
+    : new Map<string, string>();
   const hits = (found.hits ?? []).flatMap((hit) =>
     hit.resource ? listed(hit.resource, addresses) : hit.task ? taskHit(hit.task) : fileHit(hit),
   );
@@ -448,7 +440,7 @@ function seenFrom(type: ZoResourceType, result: unknown): Seen {
   let mimeType: string | undefined;
   let fileSize: number | undefined;
   if (type === "website") {
-    const host = text(zo.custom_hostname) || text(zo.generated_hostname);
+    const host = websiteHost(result as ZoWebsite);
     if (host) href = `https://${host}/`;
     facts = [zo.access === "public" ? "Open to anyone with the link" : zo.access ? "Sign-in required" : ""];
   } else if (type === "database") {
@@ -521,26 +513,24 @@ const SEEN_FRESH_MS = 60_000;
 const SEEN_KEPT_MS = 10 * 60_000;
 const SEEN_WAIT_MS = 6_000;
 const SEEN_HELD = 4_000;
-const seenByPerson = new Map<string, { at: number; value: Promise<Seen> }>();
+const seenByPerson = new Map<string, { at: number; refreshAt: number; value: Promise<Seen> }>();
 
 /** One resource, asked for as the person. Never throws: Zo's no is `hidden`, no answer is `unknown`. */
-async function readSeen(accessToken: string, workspaceId: string, type: ZoResourceType, id: string): Promise<Seen> {
+async function readSeen(
+  accessToken: string,
+  workspaceId: string,
+  type: ZoResourceType,
+  id: string,
+  signal: AbortSignal,
+): Promise<Seen> {
   const { action, input, query } = READ[type](workspaceId, id);
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const result = await Promise.race([
-      zoInvoke<unknown>(accessToken, workspaceId, action, input, query),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error("timeout")), SEEN_WAIT_MS);
-      }),
-    ]);
+    const result = await zoInvoke<unknown>(accessToken, workspaceId, action, input, query, signal);
     return seenFrom(type, result);
   } catch (error) {
     // Refused, not found, or not an id Zo knows: this person does not get to see it.
     if (error instanceof ZoError && [400, 403, 404, 410, 422].includes(error.status)) return { state: "hidden" };
     return { state: "unknown" };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -549,22 +539,31 @@ async function readSeen(accessToken: string, workspaceId: string, type: ZoResour
  * last answer is still given while Zo is asked again behind it, so a feed is
  * never held up by resources it has shown before.
  */
-function see(accessToken: string, personId: string, workspaceId: string, type: ZoResourceType, id: string) {
+function see(
+  accessToken: string,
+  personId: string,
+  workspaceId: string,
+  type: ZoResourceType,
+  id: string,
+  signal: AbortSignal,
+) {
   const key = `${workspaceId}:${personId}:${type}:${id}`;
   const now = Date.now();
   const held = seenByPerson.get(key);
-  if (held && now - held.at < SEEN_FRESH_MS) return held.value;
-  const asked = readSeen(accessToken, workspaceId, type, id);
+  if (held && now - held.at < SEEN_KEPT_MS && (now < held.refreshAt || signal.aborted)) return held.value;
+  if (signal.aborted) return { state: "unknown" } as const;
+  const asked = readSeen(accessToken, workspaceId, type, id, signal);
+  const entry = { at: now, refreshAt: now + SEEN_FRESH_MS, value: asked };
   if (held && now - held.at < SEEN_KEPT_MS) {
-    held.at = now;
+    // A failed refresh must not extend the lifetime of the last known permissions.
+    held.refreshAt = entry.refreshAt;
     void asked.then((answer) => {
-      if (answer.state !== "unknown") seenByPerson.set(key, { at: Date.now(), value: Promise.resolve(answer) });
+      if (answer.state !== "unknown" && seenByPerson.get(key) === held) seenByPerson.set(key, entry);
     });
     return held.value;
   }
   if (seenByPerson.size >= SEEN_HELD)
     for (const old of [...seenByPerson.keys()].slice(0, 500)) seenByPerson.delete(old);
-  const entry = { at: now, value: asked };
   seenByPerson.set(key, entry);
   // What Zo did not answer is asked again next time.
   void asked.then((answer) => {
@@ -661,6 +660,9 @@ export async function seeResources(
   for (const { item } of found) wanted.set(`${item.resourceType}:${item.id}`, { type: item.resourceType, id: item.id });
   const answers = new Map<string, Seen>();
   const asking = [...wanted].slice(0, 120);
+  // Share one deadline across every batch. Cached answers remain usable
+  // when Zo is slow, and outstanding requests stop at the deadline.
+  const signal = AbortSignal.timeout(SEEN_WAIT_MS);
   for (let start = 0; start < asking.length; start += 12)
     await Promise.all(
       asking.slice(start, start + 12).map(async ([key, { type, id }]) => {
@@ -669,7 +671,7 @@ export async function seeResources(
           !isResourceType(type)
             ? { state: "hidden" }
             : accessToken
-              ? await see(accessToken, personId, workspaceId, type, id)
+              ? await see(accessToken, personId, workspaceId, type, id, signal)
               : (SAMPLE_SEEN[id] ?? { state: "seen" }),
         );
       }),

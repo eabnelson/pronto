@@ -13,6 +13,7 @@
  * name agents Zo hides from them; what they could then do is tag one, which
  * every member could do before agents were shown per person.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { zoAgents } from "./agents";
 import { createServer, type Caller, type Server } from "./core";
 import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
@@ -46,9 +47,10 @@ const ISSUER = "https://auth.zo.computer";
 type Context = { runId: string; zo: ZoClient };
 
 let ready: Promise<Server> | null = null;
-/** The newest `context.zo`; each run brings its own short-lived credential. */
-let currentZo: ZoClient | null = null;
-const zo: ZoClient = { request: (method, path, body) => currentZo!.request(method, path, body) };
+// Concurrent runs share the server and its caches, but each API call must
+// use the credential of the run that started it, including health checks.
+const runZo = new AsyncLocalStorage<ZoClient>();
+const zo: ZoClient = { request: (method, path, body) => runZo.getStore()!.request(method, path, body) };
 const db = zoDb(zo, CONFIG.databaseId);
 const files: FileStore | null = CONFIG.uploadsFolderId ? zoFiles(zo, CONFIG.uploadsFolderId) : null;
 /** Set once no file is left to move, so `/health` stops asking. */
@@ -56,8 +58,7 @@ let settled = false;
 /** Set once the server has started, so `/health` never waits on a start or a copy. */
 let live = false;
 let publicOrigin: string | undefined;
-function serverFor(ctx: Context, origin?: string): Promise<Server> {
-  currentZo = ctx.zo;
+function serverFor(origin?: string): Promise<Server> {
   if (origin && !publicOrigin) publicOrigin = origin;
   if (!ready) {
     const starting = migrate(db)
@@ -179,10 +180,10 @@ async function stillMoving(): Promise<boolean> {
   try {
     const pending = await Promise.race([
       stillToMove(db, CONFIG.movingFrom),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3_000)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000)),
     ]);
-    if (!pending && live) settled = true;
-    return pending;
+    if (pending === false && live) settled = true;
+    return pending ?? false;
   } catch {
     return false;
   }
@@ -195,7 +196,11 @@ const reply = (status: number, body: unknown) =>
   });
 
 /** HTTP: the apps' and external/local agents' way in. */
-export default async function handler(request: Request, ctx: Context): Promise<Response> {
+export default function handler(request: Request, ctx: Context): Promise<Response> {
+  return runZo.run(ctx.zo, handleRequest, request, ctx);
+}
+
+async function handleRequest(request: Request, ctx: Context): Promise<Response> {
   const started = Date.now();
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, "");
@@ -220,7 +225,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
 
     // Connected local & external agents: poll pending mentions, complete turns, or speak Streamable HTTP MCP.
     if (path.endsWith("/agent/poll") && request.method === "POST") {
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const agent = bearer ? await server.authenticateExternalAgent(bearer) : null;
       if (!agent) return reply(401, { ok: false, message: "Invalid or revoked agent token." });
       const body = (await request.json().catch(() => ({}))) as {
@@ -249,7 +254,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
       });
     }
     if (path.endsWith("/agent/turn") && request.method === "POST") {
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const agent = bearer ? await server.authenticateExternalAgent(bearer) : null;
       if (!agent) return reply(401, { ok: false, message: "Invalid or revoked agent token." });
       const body = (await request.json().catch(() => ({}))) as {
@@ -273,7 +278,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
 
     // Channel relays (iMessage, WhatsApp): heartbeat, poll outbound queue, ingest tagged messages, ack deliveries.
     if (path.endsWith("/channels/poll") && request.method === "POST") {
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const channel = bearer ? await server.authenticateChannel(bearer) : null;
       if (!channel) return reply(401, { ok: false, message: "Invalid or revoked channel token." });
       const body = (await request.json().catch(() => ({}))) as {
@@ -308,7 +313,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
       });
     }
     if (path.endsWith("/channels/ingest") && request.method === "POST") {
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const channel = bearer ? await server.authenticateChannel(bearer) : null;
       if (!channel) return reply(401, { ok: false, message: "Invalid or revoked channel token." });
       const body = (await request.json().catch(() => null)) as Parameters<typeof server.ingestChannelMessage>[1] | null;
@@ -319,7 +324,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
       return reply(200, result);
     }
     if (path.endsWith("/channels/ack") && request.method === "POST") {
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const channel = bearer ? await server.authenticateChannel(bearer) : null;
       if (!channel) return reply(401, { ok: false, message: "Invalid or revoked channel token." });
       const body = (await request.json().catch(() => ({}))) as {
@@ -331,7 +336,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
     if (path.endsWith("/channels/slack/events") && request.method === "POST") {
       const channelId = url.searchParams.get("channel") ?? "";
       if (!channelId) return reply(400, { ok: false, message: "Missing ?channel=<id> query parameter." });
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const rawBody = await request.text();
       const handled = await server.handleSlackEvent(channelId, rawBody, {
         timestamp: request.headers.get("x-slack-request-timestamp"),
@@ -340,7 +345,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
       return reply(handled.status, handled.body);
     }
     if (path.endsWith("/channels/notify") && request.method === "POST") {
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const caller = bearer.startsWith("zfagent_")
         ? await server
             .authenticateExternalAgent(bearer)
@@ -356,7 +361,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
     if (request.method === "GET" && path.includes("/sites/")) {
       const slug = path.slice(path.lastIndexOf("/sites/") + 7).replace(/[^a-z0-9-]/giu, "");
       if (!slug) return new Response("Not found", { status: 404 });
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const site = await server.readSpaceSite(slug);
       if (!site) return new Response("Not found", { status: 404 });
       return new Response(site.html, {
@@ -372,7 +377,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
     if (path.endsWith("/mcp")) {
       if (request.method === "GET" || request.method === "DELETE") return new Response(null, { status: 405 });
       if (request.method !== "POST") return reply(405, { ok: false, message: "Method not allowed." });
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const actor = bearer.startsWith("zfagent_")
         ? await server.authenticateExternalAgent(bearer).then((agent) => (agent ? ({ kind: "agent", agent } as const) : null))
         : bearer
@@ -380,10 +385,14 @@ export default async function handler(request: Request, ctx: Context): Promise<R
           : null;
       if (!actor) return reply(401, { ok: false, message: "Provide Authorization: Bearer <agent or owner token>." });
       const headerBound = request.headers.get("x-pronto-bound-space")?.trim() || null;
-      const serverBound = actor.kind === "agent" ? await server.activeGuestBoundSpace(actor.agent.id) : null;
-      const boundSpaceId = serverBound ?? headerBound;
+      const serverBound =
+        actor.kind === "agent" ? await server.activeGuestBoundSpace(actor.agent.id, headerBound) : null;
+      // A relay can confirm which guest turn it is serving. A header alone
+      // must never grant a person or agent access to a Space.
+      if (headerBound && headerBound !== serverBound)
+        return reply(403, { ok: false, message: "This Space does not match the active guest turn." });
       const body = await request.json().catch(() => ({}));
-      const mcp = await handleMcpRequest(server, actor, body, { boundSpaceId });
+      const mcp = await handleMcpRequest(server, actor, body, { boundSpaceId: serverBound });
       if (mcp.status === 202) return new Response(null, { status: 202 });
       return reply(mcp.status, mcp.body);
     }
@@ -392,7 +401,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
     if (request.method === "POST" && path.endsWith("/move")) {
       const owner = bearer ? await personFrom(bearer) : null;
       if (!owner) return reply(401, { ok: false, message: "Sign in with Zo again." });
-      await serverFor(ctx, origin);
+      await serverFor(origin);
       const directory = zoDirectory(zo, CONFIG);
       if (!(await directory.groupMembers(CONFIG.ownersGroupId)).has(owner))
         return reply(403, { ok: false, message: "Only a workspace owner can do this." });
@@ -424,7 +433,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
     }
     // The apps watch this count, as someone signed in, and read again when it moves.
     if (request.method === "GET" && path.endsWith("/changes")) {
-      const server = await serverFor(ctx, origin);
+      const server = await serverFor(origin);
       const reader = bearer
         ? ((await personFrom(bearer)) ?? (await server.authenticateExternalAgent(bearer))?.id ?? null)
         : null;
@@ -433,7 +442,7 @@ export default async function handler(request: Request, ctx: Context): Promise<R
     }
     if (request.method !== "POST" || !path.endsWith("/actions"))
       return reply(404, { ok: false, message: "Not found." });
-    const server = await serverFor(ctx, origin);
+    const server = await serverFor(origin);
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     let caller: Caller | null = null;
     if (bearer.startsWith("zfagent_")) {
@@ -474,8 +483,13 @@ const AUTOMATION_ALLOWED_ACTIONS = new Set([
 ]);
 
 /** Direct invocation: Zo's record of this run says who is calling. */
-export async function invoke(input: { action?: string; input?: unknown } | null, ctx: Context) {
-  const server = await serverFor(ctx);
+type Invocation = { action?: string; input?: unknown } | null;
+export function invoke(input: Invocation, ctx: Context) {
+  return runZo.run(ctx.zo, handleInvocation, input, ctx);
+}
+
+async function handleInvocation(input: Invocation, ctx: Context) {
+  const server = await serverFor();
   const run = await zoInvoke<Run>(ctx.zo, "zo.function.get_run", {
     function_id: process.env.ZO_RESOURCE_ID,
     run_id: ctx.runId,

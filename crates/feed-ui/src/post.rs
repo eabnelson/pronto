@@ -220,6 +220,29 @@ pub fn post_card(
         body = body.child(cards);
     }
 
+    let images: Vec<_> = attachments
+        .iter()
+        .filter_map(|a| {
+            a.poster
+                .as_ref()
+                .filter(|url| !url.is_empty())
+                .or_else(|| a.is_image().then_some(&a.url))
+        })
+        .filter(|url| !s.photos_asked.contains(*url))
+        .cloned()
+        .collect();
+    if !images.is_empty() || (s.net.is_some() && !preview_links.is_empty()) {
+        body = body.child(
+            el().key(format!("media/{}/{}", post.id, post.revision))
+                .size(0.0, 0.0)
+                .on_mount(move |s: &mut State, _| {
+                    for url in &images {
+                        crate::photos::request(s, url);
+                    }
+                    s.queue_link_previews(&preview_links);
+                }),
+        );
+    }
     body = body.child(actions(s, post, t, place));
 
     // Failed agent replies (expandable warning).
@@ -1018,6 +1041,16 @@ fn video_attachment(
             video::toggle_play(s, &toggle_url);
         });
 
+    if clip.is_none() && a.poster.as_deref().is_none_or(str::is_empty) && s.images.is_some() {
+        let src = url.clone();
+        frame = frame.on_mount(move |s: &mut State, _| {
+            if s.videos.get(&src).is_none()
+                && let Some(clip) = video::ensure(s, &src)
+            {
+                clip.preload();
+            }
+        });
+    }
     // 1. Poster image underneath until the live video surface has a decoded frame.
     if !has_frame
         && let Some(poster) = &a.poster

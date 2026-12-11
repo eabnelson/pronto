@@ -1,4 +1,3 @@
-
 /**
  * Hints to open apps that something in a workspace changed, so they read
  * again at once instead of waiting for their next check. A hint says only
@@ -17,6 +16,8 @@ const globals = globalThis as { zoFeedLive?: Map<string, Set<Listener>> };
 const hub = (globals.zoFeedLive ??= new Map());
 
 export function publish(workspaceId: string, hint: LiveHint = { type: "feed" }): void {
+  const active = watched.get(workspaceId);
+  if (active) active.delay = WATCH_MS;
   for (const listener of [...(hub.get(workspaceId) ?? [])]) {
     try {
       listener(hint);
@@ -39,12 +40,15 @@ export function subscribe(workspaceId: string, listener: Listener): () => void {
 
 /** How often a watched workspace's change count is read while someone here is listening. */
 export const WATCH_MS = 2_000;
+const IDLE_MS = 8_000;
 
 type Watch = {
   host: string;
   /** Sign-ins of people listening here, newest last: the count is read as one of them. */
   tokens: Map<symbol, string>;
   mark: string | null;
+  delay: number;
+  pending: AbortController | null;
   timer: ReturnType<typeof setTimeout> | null;
 };
 const watched = ((globals as { zoFeedWatch?: Map<string, Watch> }).zoFeedWatch ??= new Map());
@@ -59,7 +63,8 @@ export function watch(workspaceId: string, host: string, idToken: string): () =>
   let entry = watched.get(workspaceId);
   if (!entry || entry.host !== host) {
     if (entry?.timer) clearTimeout(entry.timer);
-    entry = { host, tokens: new Map(), mark: null, timer: null };
+    entry?.pending?.abort();
+    entry = { host, tokens: new Map(), mark: null, delay: WATCH_MS, pending: null, timer: null };
     watched.set(workspaceId, entry);
   }
   const current = entry;
@@ -68,32 +73,37 @@ export function watch(workspaceId: string, host: string, idToken: string): () =>
     current.timer = null;
     const token = [...current.tokens.values()].at(-1);
     if (!token || watched.get(workspaceId) !== current) return;
+    const pending = new AbortController();
+    current.pending = pending;
     try {
       const response = await fetch(`https://${current.host}/changes`, {
         headers: { authorization: `Bearer ${token}` },
         cache: "no-store",
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([pending.signal, AbortSignal.timeout(10_000)]),
       });
       if (response.status === 401) {
         // That sign-in has ended; its stream will be opened again with a fresh one.
         for (const [id, value] of current.tokens) if (value === token) current.tokens.delete(id);
       } else if (response.ok) {
         const { mark } = (await response.json()) as { mark?: unknown };
-        if (typeof mark === "string") {
+        if (typeof mark === "string" && !pending.signal.aborted) {
           if (current.mark !== null && mark !== current.mark) publish(workspaceId);
+          else if (mark === current.mark) current.delay = Math.min(IDLE_MS, current.delay + WATCH_MS);
           current.mark = mark;
         }
       }
     } catch {
       // A slow or missing answer is tried again on the next tick.
     }
-    if (current.tokens.size && watched.get(workspaceId) === current) current.timer = setTimeout(tick, WATCH_MS);
+    current.pending = null;
+    if (current.tokens.size && watched.get(workspaceId) === current) current.timer = setTimeout(tick, current.delay);
   };
-  if (!current.timer && current.tokens.size === 1) void tick();
+  if (!current.timer && !current.pending) void tick();
   return () => {
     current.tokens.delete(key);
     if (current.tokens.size === 0) {
       if (current.timer) clearTimeout(current.timer);
+      current.pending?.abort();
       current.timer = null;
       if (watched.get(workspaceId) === current) watched.delete(workspaceId);
     }

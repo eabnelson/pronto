@@ -572,6 +572,7 @@ fn insert_reply_by_id(
 
     let reply = Post {
         id: id.clone(),
+        client_id: None,
         author: author.clone(),
         destination: destination.clone(),
         text: body.to_owned(),
@@ -587,6 +588,7 @@ fn insert_reply_by_id(
         references: Vec::new(),
         tags: mentions,
         workspace_tags: Vec::new(),
+        work_state: None,
         agent_replies: Vec::new(),
         via: None,
         can: PostCan::default(),
@@ -657,6 +659,7 @@ fn insert_root_post(
 
     let post = Post {
         id: id.clone(),
+        client_id: None,
         author: author.clone(),
         destination: destination.clone(),
         text: body.to_owned(),
@@ -672,6 +675,7 @@ fn insert_root_post(
         references: Vec::new(),
         tags: mentions,
         workspace_tags,
+        work_state: None,
         agent_replies: Vec::new(),
         via: None,
         can: PostCan::default(),

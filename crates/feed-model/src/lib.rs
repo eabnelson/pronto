@@ -4,7 +4,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -432,6 +432,8 @@ pub struct PostVia {
 #[serde(rename_all = "camelCase")]
 pub struct Post {
     pub id: String,
+    #[serde(default)]
+    pub client_id: Option<String>,
     pub author: Actor,
     /// The Space it was posted to.
     pub destination: Actor,
@@ -461,6 +463,9 @@ pub struct Post {
     pub tags: Vec<PostTag>,
     #[serde(default, deserialize_with = "null_default")]
     pub workspace_tags: Vec<PostWorkspaceTag>,
+    /// Zo replies are collected on reads while an agent is working.
+    #[serde(default)]
+    pub work_state: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub agent_replies: Vec<AgentReply>,
     #[serde(default)]
@@ -1128,6 +1133,7 @@ impl FeedState {
     pub fn threads_in_topic(&self, topic: &Topic) -> Vec<&Post> {
         let tag_ids: Vec<&str> = topic.tag_ids.iter().map(String::as_str).collect();
         let tag_names: Vec<String> = topic.tags.iter().map(|t| t.to_lowercase()).collect();
+        let hashtags: Vec<_> = tag_names.iter().map(|name| format!("#{name}")).collect();
         self.listed(|p| {
             p.workspace_tags.iter().any(|t| {
                 tag_ids.contains(&t.id.as_str())
@@ -1135,9 +1141,10 @@ impl FeedState {
                     || t.token
                         .as_deref()
                         .is_some_and(|tok| tag_names.contains(&tok.to_lowercase()))
-            }) || tag_names
-                .iter()
-                .any(|name| p.text.to_lowercase().contains(&format!("#{name}")))
+            }) || {
+                let text = p.text.to_lowercase();
+                hashtags.iter().any(|tag| text.contains(tag))
+            }
         })
     }
 
@@ -1163,12 +1170,15 @@ impl FeedState {
     }
 
     fn listed(&self, keep: impl Fn(&Post) -> bool) -> Vec<&Post> {
-        let shown: Vec<&Post> = self.posts.iter().filter(|p| keep(p)).collect();
-        shown
+        let mut shown: Vec<&Post> = self.posts.iter().filter(|p| keep(p)).collect();
+        // A reply stands alone when its root is outside this filter or page.
+        let roots: HashSet<_> = shown
             .iter()
-            .copied()
-            .filter(|p| !p.is_reply() || !shown.iter().any(|root| root.id == p.root_id))
-            .collect()
+            .filter(|p| !p.is_reply())
+            .map(|p| p.id.as_str())
+            .collect();
+        shown.retain(|p| !p.is_reply() || !roots.contains(p.root_id.as_str()));
+        shown
     }
 
     /// The people in the workspace, then its agents, by name.

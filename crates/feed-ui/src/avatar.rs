@@ -105,6 +105,19 @@ pub fn avatar(s: &State, actor: &Actor, size: f32, t: &Theme) -> El {
                 .pixels_fit(photo.pixels(), SurfaceFit::Fill),
         );
     }
+    let frame = if let Badge::Picture(url) = &badge
+        && !s.photos_asked.contains(*url)
+    {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut key = DefaultHasher::new();
+        url.hash(&mut key);
+        let url = url.to_string();
+        frame
+            .key(format!("avatar/{}", key.finish()))
+            .on_mount(move |s: &mut State, _| crate::photos::request(s, &url))
+    } else {
+        frame
+    };
     let (label, glyph, color) = match badge {
         Badge::Text(label, color) => (Some(label), None, color),
         Badge::Icon(name, color) => (None, glyphs::by_name(name), color),

@@ -21,7 +21,7 @@ use crate::{
 };
 
 pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
-    match &s.route {
+    let page = match &s.route {
         Route::Feed => feed_screen(s, feed, t, phone),
         Route::Profile(id) => profile(s, feed, t, phone, id),
         Route::Thread(id) => thread(s, feed, t, phone, id),
@@ -31,7 +31,99 @@ pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         Route::Search => search(s, feed, t, phone),
         Route::Channel(id) => channel_detail(s, feed, id, t, phone),
         Route::Settings => settings(s, feed, t, phone),
+    };
+    if let Some(net) = &s.net
+        && !net.submissions.is_empty()
+    {
+        let mut content = None;
+        for item in net.submissions.iter().rev() {
+            if item.parent.is_some() && matches!(s.route, Route::Thread(_)) && item.error.is_none()
+            {
+                continue;
+            }
+            content = Some(
+                content
+                    .unwrap_or_else(|| col().w_full())
+                    .child(submission(s, feed, item, t, phone)),
+            );
+        }
+        if let Some(content) = content {
+            return content.child(page);
+        }
     }
+    page
+}
+
+/// A sending Post has no server id yet. It cannot receive likes, edits or replies.
+fn submission(s: &State, feed: &FeedState, item: &link::Submission, t: &Theme, phone: bool) -> El {
+    let label = item
+        .destination
+        .as_deref()
+        .and_then(|id| feed.actor(id))
+        .map_or_else(|| "Reply".to_owned(), |space| space.name.clone());
+    let mut body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(5.0)
+        .child(
+            text(format!("{}  ·  {label}", feed.me.name))
+                .font(t.ty.name)
+                .color(t.text)
+                .truncate(),
+        )
+        .child(text(item.text.clone()).font(t.ty.body).color(t.text).wrap());
+    if let Some(error) = &item.error {
+        let retry = item.id.clone();
+        let dismiss = item.id.clone();
+        body = body
+            .child(text(error.clone()).font(t.ty.small).color(t.danger).wrap())
+            .child(
+                row()
+                    .gap(16.0)
+                    .child(
+                        text("Retry")
+                            .font(t.ty.small_strong)
+                            .color(t.link)
+                            .py(8.0)
+                            .role("button")
+                            .focusable(true)
+                            .on_press(move |s: &mut State| link::send_submission(s, &retry)),
+                    )
+                    .child(
+                        text("Dismiss")
+                            .font(t.ty.small)
+                            .color(t.muted)
+                            .py(8.0)
+                            .role("button")
+                            .focusable(true)
+                            .on_press(move |s: &mut State| {
+                                if let Some(net) = &mut s.net {
+                                    net.submissions
+                                        .retain(|p| p.id != dismiss || p.error.is_none());
+                                }
+                            }),
+                    ),
+            );
+    } else {
+        body = body.child(
+            text(if item.accepted {
+                "Posted"
+            } else {
+                "Posting…"
+            })
+            .font(t.ty.small)
+            .color(t.muted),
+        );
+    }
+    row()
+        .key(format!("sending/{}", item.id))
+        .w_full()
+        .gap(12.0)
+        .px(gutter(t, phone))
+        .py(14.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(avatar(s, &feed.me, t.size.avatar, t))
+        .child(body)
 }
 
 pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) -> El {
@@ -214,32 +306,73 @@ fn posts_in_space(
     if list.is_empty() {
         return out.child(empty_note(empty, t));
     }
-    let enter_transition = Transition::offset(0.0, -14.0).combined(Transition::opacity());
+    if list.len() > 10
+        && let Some(feed) = &s.feed
+    {
+        // Rows keep their identity and measured height when a new Post is prepended.
+        let positions: std::collections::HashMap<_, _> = feed
+            .posts
+            .iter()
+            .enumerate()
+            .map(|(index, post)| (post.id.as_str(), index))
+            .collect();
+        let rows: Vec<_> = list
+            .iter()
+            .filter_map(|p| positions.get(p.id.as_str()).copied())
+            .collect();
+        if rows.len() == list.len() {
+            let rows = std::rc::Rc::new(rows);
+            let keys = rows.clone();
+            let t = t.clone();
+            let space = space_id.map(str::to_owned);
+            return out
+                .key("feed/cards")
+                .virtual_rows(
+                    rows.len(),
+                    185.0,
+                    move |s: &State, i| {
+                        let Some(post) = s.feed.as_ref().and_then(|feed| feed.posts.get(keys[i]))
+                        else {
+                            return "".into();
+                        };
+                        format!("feed-row/{}", post.id).into()
+                    },
+                    move |s: &State, i| {
+                        let Some(post) = s.feed.as_ref().and_then(|feed| feed.posts.get(rows[i]))
+                        else {
+                            return el();
+                        };
+                        feed_row(s, post, &t, phone, space.as_deref())
+                    },
+                )
+                .virtual_overscan(0.75, 0.25);
+        }
+    }
     for post in list {
-        let in_space = space_id.is_some_and(|id| id == post.destination.id);
-        let row_el = col()
-            .key(format!("feed-row/{}", post.id))
-            .w_full()
-            .arrives_whole()
-            .transition(enter_transition.clone())
-            .transition_motion(
-                Spring::new(0.44, 0.04),
-                Curve::tween(0.18, Easing::EASE_IN),
-            )
-            .child(post_card(
-                s,
-                post,
-                t,
-                Place::Feed,
-                phone,
-                ThreadRail::default(),
-                None,
-                in_space,
-            ))
-            .child(rule(t));
-        out = out.child(row_el);
+        out = out.child(feed_row(s, post, t, phone, space_id));
     }
     out
+}
+
+fn feed_row(s: &State, post: &Post, t: &Theme, phone: bool, space_id: Option<&str>) -> El {
+    let in_space = space_id.is_some_and(|id| id == post.destination.id);
+    col()
+        .key(format!("feed-row/{}", post.id))
+        .w_full()
+        .arrives_whole()
+        .transition(Transition::offset(0.0, -14.0).combined(Transition::opacity()))
+        .transition_motion(Spring::new(0.44, 0.04), Curve::tween(0.18, Easing::EASE_IN))
+        .child(post_card(
+            s,
+            post,
+            t,
+            Place::Feed,
+            phone,
+            ThreadRail::default(),
+            None,
+            in_space,
+        ))
+        .child(rule(t))
 }
 
 fn empty_note(message: &str, t: &Theme) -> El {
@@ -732,76 +865,126 @@ fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
         );
     }
 
+    let mut sending = false;
+    if let Some(net) = &s.net {
+        for item in &net.submissions {
+            if item.error.is_none() && item.parent.as_deref() == Some(&root.id) {
+                list = list.child(submission(s, feed, item, t, phone));
+                sending = true;
+            }
+        }
+    }
     if replies.is_empty() {
         if s.thread_loading {
             list = list.child(empty_note("Loading replies…", t));
-        } else if !replying_to_root {
+        } else if !replying_to_root && !sending {
             list = list.child(empty_note("No replies yet.", t));
         }
         return list;
     }
 
     let len = replies.len();
-    let reply_enter = Transition::offset(0.0, 10.0).combined(Transition::opacity());
-    let mut replies_stack = col().w_full().growth(GrowthSpec {
+    let mut stack = col().w_full().growth(GrowthSpec {
         spring: Spring::new(0.40, 0.04),
         ..GrowthSpec::default()
     });
-    for (idx, reply) in replies.iter().enumerate() {
-        let replying_here = root.destination.can_post
-            && s.reply
-                .as_ref()
-                .is_some_and(|r| r.open && r.parent_id == reply.id);
-        let replying_to = reply
-            .parent_id
-            .as_deref()
-            .filter(|pid| *pid != root.id)
-            .and_then(|pid| {
-                replies
-                    .iter()
-                    .find(|other| other.id == pid)
-                    .map(|other| other.author.name.as_str())
-                    .or_else(|| feed.post(pid).map(|p| p.author.name.as_str()))
-            });
-        let rail = ThreadRail {
-            incoming: true,
-            continues: idx + 1 < len || replying_here,
-        };
-        let mut reply_row = col()
-            .key(format!("reply-row/{}", reply.id))
-            .w_full()
-            .arrives_whole()
-            .transition(reply_enter.clone())
-            .transition_motion(
-                Spring::new(0.40, 0.04),
-                Curve::tween(0.16, Easing::EASE_IN),
+    if len > 10 && loaded.is_some() {
+        let t = t.clone();
+        stack = stack
+            .key("thread/cards")
+            .virtual_rows(
+                len,
+                145.0,
+                |s: &State, i| {
+                    let Some(reply) = s.loaded_thread.as_ref().and_then(|th| th.replies.get(i))
+                    else {
+                        return "".into();
+                    };
+                    format!("reply-row/{}", reply.id).into()
+                },
+                move |s: &State, i| {
+                    let (Some(feed), Some(th)) = (&s.feed, &s.loaded_thread) else {
+                        return el();
+                    };
+                    let Some(reply) = th.replies.get(i) else {
+                        return el();
+                    };
+                    reply_row(s, feed, &th.root, reply, i + 1 == len, &t, phone)
+                },
             )
-            .child(post_card(
-                s,
-                reply,
-                t,
-                Place::Reply,
-                phone,
-                rail,
-                replying_to,
-                false,
-            ));
-        if replying_here {
-            reply_row = reply_row.child(composer::inline_reply_editor(
-                s,
-                feed,
-                reply,
-                t,
-                phone,
-                idx + 1 < len,
-            ));
+            .virtual_overscan(0.75, 0.25);
+    } else {
+        for (i, reply) in replies.iter().enumerate() {
+            stack = stack.child(reply_row(s, feed, root, reply, i + 1 == len, t, phone));
         }
-        if idx + 1 == len {
-            reply_row = reply_row.child(rule(t));
-        }
-        replies_stack = replies_stack.child(reply_row);
     }
-    list.child(replies_stack)
+    list.child(stack)
+}
+
+fn reply_row(
+    s: &State,
+    feed: &FeedState,
+    root: &Post,
+    reply: &Post,
+    last: bool,
+    t: &Theme,
+    phone: bool,
+) -> El {
+    let replying_here = root.destination.can_post
+        && s.reply
+            .as_ref()
+            .is_some_and(|r| r.open && r.parent_id == reply.id);
+    let replying_to = reply
+        .parent_id
+        .as_deref()
+        .filter(|pid| *pid != root.id)
+        .and_then(|pid| {
+            s.loaded_thread
+                .as_ref()
+                .filter(|thread| thread.root.id == root.id)
+                .into_iter()
+                .flat_map(|thread| &thread.replies)
+                .find(|other| other.id == pid)
+                .map(|other| other.author.name.as_str())
+                .or_else(|| feed.post(pid).map(|p| p.author.name.as_str()))
+        });
+    let rail = ThreadRail {
+        incoming: true,
+        continues: !last || replying_here,
+    };
+    let mut reply_row = col()
+        .key(format!("reply-row/{}", reply.id))
+        .w_full()
+        .arrives_whole()
+        .transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()))
+        .transition_motion(Spring::new(0.40, 0.04), Curve::tween(0.16, Easing::EASE_IN))
+        .child(post_card(
+            s,
+            reply,
+            t,
+            Place::Reply,
+            phone,
+            rail,
+            replying_to,
+            false,
+        ));
+    if replying_here {
+        reply_row = reply_row.child(composer::inline_reply_editor(
+            s, feed, reply, t, phone, !last,
+        ));
+    }
+    if let Some(net) = &s.net {
+        for item in &net.submissions {
+            if item.error.is_none() && item.parent.as_deref() == Some(&reply.id) {
+                reply_row = reply_row.child(submission(s, feed, item, t, phone));
+            }
+        }
+    }
+    if last {
+        reply_row = reply_row.child(rule(t));
+    }
+
+    reply_row
 }
 
 // ---------------------------------------------------------------------------

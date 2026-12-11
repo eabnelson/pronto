@@ -3,7 +3,8 @@ import { createServer, type Caller } from "../src/core";
 import { migrate } from "../src/db";
 import { handleMcpRequest } from "../src/mcp";
 import { MCP_EVENTS_EXTENSION, signWebhookPayload, validateWebhookUrl } from "../src/mcp-events";
-import { localDirectory, localDb, localGroups, localTags, LOCAL_WORKSPACE_ID } from "../src/local";
+import { localDirectory, localGroups, localTags, LOCAL_WORKSPACE_ID } from "../src/local";
+import { testDb } from "./workspace";
 
 const alex: Caller = { kind: "person", id: "usr_alex" };
 
@@ -11,7 +12,7 @@ async function makeTestServer(options?: {
   webhookFetch?: typeof fetch;
   allowInsecureWebhookLocal?: boolean;
 }) {
-  const db = await localDb();
+  const db = await testDb();
   await migrate(db);
   const directory = localDirectory();
   const server = createServer({

@@ -14,12 +14,8 @@ export type AgentOutcome =
 export interface AgentRunner {
   /** Sends a message, in the session given or a new one. Returns once Zo has recorded it, not once it is read. */
   send(agentId: string, text: string, sessionId: string | null): Promise<{ sessionId: string; messageId: string }>;
-  /**
-   * The oldest turn of the session that is not in `settledTurnIds`. Messages
-   * in a session are answered in the order they were sent, so the oldest
-   * unsettled message is that turn's.
-   */
-  outcome(sessionId: string, settledTurnIds: readonly string[]): Promise<AgentOutcome>;
+  /** Match the queued message. Older channel deliveries only recorded their single-use session. */
+  outcome(sessionId: string, settledTurnIds: readonly string[], messageId?: string | null): Promise<AgentOutcome>;
 }
 
 type HistoryItem = {
@@ -28,7 +24,13 @@ type HistoryItem = {
   turn_id?: string | null;
   outcome?: string | null;
   reason?: string | null;
-  updates?: { sessionUpdate?: string; content?: { type?: string; text?: string } | null }[] | null;
+  updates?:
+    | {
+        sessionUpdate?: string;
+        content?: { type?: string; text?: string } | null;
+        _meta?: { zo?: { messageId?: string } };
+      }[]
+    | null;
 };
 
 /** The agent's words in one history row: its message, never its reasoning or tool calls. */
@@ -41,10 +43,8 @@ const said = (item: HistoryItem) =>
 /** Reads the oldest unsettled turn out of a session's history rows, given in any order. */
 export function outcomeFrom(items: readonly HistoryItem[], settledTurnIds: readonly string[]): AgentOutcome {
   const rows = [...items].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-  const turns: string[] = [];
-  for (const row of rows)
-    if (row.turn_id && !turns.includes(row.turn_id) && !settledTurnIds.includes(row.turn_id)) turns.push(row.turn_id);
-  const turnId = turns[0];
+  const settled = new Set(settledTurnIds);
+  const turnId = rows.find((row) => row.turn_id && !settled.has(row.turn_id))?.turn_id;
   if (!turnId) return { state: "running" };
   const mine = rows.filter((row) => row.turn_id === turnId);
   const ended = mine.find((row) => row.kind === "turn_ended");
@@ -73,14 +73,34 @@ export function zoAgents(zo: ZoClient): AgentRunner {
       });
       return { sessionId: sent.session_id, messageId: sent.message_id };
     },
-    async outcome(sessionId, settledTurnIds) {
-      const history = await zoInvoke<{ items?: HistoryItem[] }>(
-        zo,
-        "zo.agent_session.history",
-        { session_id: sessionId },
-        { limit: 100 },
-      );
-      return outcomeFrom(history.items ?? [], settledTurnIds);
+    async outcome(sessionId, settledTurnIds, messageId) {
+      // Zo returns newest first and may split a turn across pages. Match
+      // the input before posting an answer, even if a later turn ended first.
+      const rows: HistoryItem[] = [];
+      const settled = new Set(settledTurnIds);
+      let cursor: string | null = null;
+      do {
+        const history: { items: HistoryItem[]; next_cursor: string | null } = await zoInvoke(
+          zo,
+          "zo.agent_session.history",
+          { session_id: sessionId },
+          { limit: 100, ...(cursor ? { cursor } : {}) },
+        );
+        if (!messageId) return outcomeFrom(history.items, settledTurnIds);
+        for (const item of history.items) {
+          if (!item.turn_id) continue;
+          if (settled.has(item.turn_id)) return { state: "running" };
+          if (item.kind === "input" && item.updates?.some((u) => u._meta?.zo?.messageId === messageId)) {
+            return outcomeFrom(
+              rows.filter((row) => row.turn_id === item.turn_id),
+              [],
+            );
+          }
+          if (item.kind === "response" || item.kind === "turn_ended") rows.push(item);
+        }
+        cursor = history.next_cursor;
+      } while (cursor);
+      return { state: "running" };
     },
   };
 }

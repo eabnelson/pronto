@@ -372,31 +372,11 @@ pub fn ensure(s: &mut State, raw_url: &str) -> Option<VideoClip> {
     Some(clip)
 }
 
-/// Preloads poster/metadata for visible videos on the current feed/thread (capped so scrolling stays light).
+/// Composer previews only. Feed videos without posters preload when their cards mount.
 pub fn want(s: &mut State) {
     const MAX_PRELOAD: usize = 6;
     let mut urls: Vec<String> = Vec::new();
-    if let Some(feed) = &s.feed {
-        for p in feed.posts.iter().take(24) {
-            for a in p.attachments() {
-                if a.is_video() && !a.url.is_empty() {
-                    urls.push(a.url.clone());
-                }
-            }
-        }
-    }
-    if let Some(thread) = &s.loaded_thread {
-        for p in std::iter::once(&thread.root)
-            .chain(std::iter::once(&thread.post))
-            .chain(thread.replies.iter())
-        {
-            for a in p.attachments() {
-                if a.is_video() && !a.url.is_empty() {
-                    urls.push(a.url.clone());
-                }
-            }
-        }
-    }
+
     if let Some(composer) = &s.composer {
         for att in &composer.attachments {
             if let Some(url) = &att.video_preview_url

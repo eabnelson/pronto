@@ -6,7 +6,7 @@
 //! the token it gets back as `Authorization: Bearer`; when the web app renews the Zo sign-in
 //! inside it, the reply carries the new token ([`Reply::token`]) and the app keeps that one.
 //!
-//! [`send`] runs one request off the UI thread (a pooled thread natively, `fetch` in the
+//! [`send`] runs one request off the UI thread (a worker thread natively, `fetch` in the
 //! browser) and hands the reply to a callback, which lands it in the app's state.
 
 #![forbid(unsafe_code)]
@@ -18,8 +18,10 @@ use feed_model::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub mod live;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sign_in;
+pub mod snapshot;
 mod transport;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -126,7 +128,20 @@ pub fn action_request(
     input: Value,
     known_digest: Option<&str>,
 ) -> Request {
+    request_with_versions(workspace, action, input, known_digest, None)
+}
+
+fn request_with_versions(
+    workspace: &str,
+    action: &str,
+    input: Value,
+    known_digest: Option<&str>,
+    versions: Option<&[Value]>,
+) -> Request {
     let mut body = json!({ "studioId": workspace, "actionId": action, "input": input });
+    if let Some(versions) = versions {
+        body["knownPosts"] = json!(versions);
+    }
     if let Some(digest) = known_digest {
         body["knownDigest"] = json!(digest);
     }
@@ -208,6 +223,16 @@ pub fn feed_request_with(
     before: Option<&str>,
     known_digest: Option<&str>,
 ) -> Request {
+    page_request(workspace, topic, before, known_digest, None)
+}
+
+pub fn page_request(
+    workspace: &str,
+    topic: Option<&str>,
+    before: Option<&str>,
+    known_digest: Option<&str>,
+    versions: Option<&[Value]>,
+) -> Request {
     let mut input = json!({ "mode": "latest", "postFilter": "all", "includeDeleted": true });
     if let Some(topic) = topic {
         input["topic"] = json!(topic);
@@ -215,7 +240,13 @@ pub fn feed_request_with(
     if let Some(before) = before {
         input["before"] = json!(before);
     }
-    action_request(workspace, "studio.state.read", input, known_digest)
+    request_with_versions(
+        workspace,
+        "studio.state.read",
+        input,
+        known_digest,
+        versions,
+    )
 }
 
 /// A feed read's answer: the new state, or `None` when nothing changed since `known_digest`.
@@ -233,33 +264,40 @@ pub fn parse_feed(reply: &Reply) -> Result<(Option<FeedState>, Option<String>), 
 }
 
 /// Read one Post with its entire conversation thread.
-pub fn thread_request(workspace: &str, post_id: &str) -> Request {
+pub fn thread_request(workspace: &str, post_id: &str, known_digest: Option<&str>) -> Request {
     action_request(
         workspace,
         "studio.post.thread.read",
         json!({ "postId": post_id }),
-        None,
+        known_digest,
     )
 }
 
-pub fn parse_thread(reply: &Reply) -> Result<ThreadData, Problem> {
+pub fn parse_thread(reply: &Reply) -> Result<(Option<ThreadData>, Option<String>), Problem> {
     match parse_answer(reply)? {
-        Answer::Data { data, .. } => serde_json::from_value(data)
+        Answer::Data { data, digest } => serde_json::from_value(data)
+            .map(|thread| (Some(thread), digest))
             .map_err(|e| Problem::Refused(format!("Couldn't read that thread: {e}"))),
-        Answer::Unchanged { .. } => Err(Problem::Refused("Thread was empty.".into())),
+        Answer::Unchanged { digest } => Ok((None, digest)),
     }
+}
+
+/// One key per submission, reused if the first attempt loses its response.
+pub fn new_client_id() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// Create a new Post or reply, optionally with attached files and native widgets.
 pub fn create_post_request(
     workspace: &str,
+    client_id: &str,
     text: &str,
     destination_id: Option<&str>,
     parent_id: Option<&str>,
     artifact_ids: &[String],
     widgets: &[WidgetDefinition],
 ) -> Request {
-    let mut input = json!({ "text": text });
+    let mut input = json!({ "text": text, "clientId": client_id });
     if let Some(dest) = destination_id {
         input["destinationId"] = json!(dest);
     }

@@ -21,6 +21,7 @@ import { createHash } from "node:crypto";
 import { crc32, deflateRawSync } from "node:zlib";
 
 import { AGENT_GUIDE_NAME, agentGuide } from "./agent-guide";
+import type { ZoWebsite } from "./zo";
 
 export type Zo = <T = unknown>(
   action: string,
@@ -354,12 +355,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
     ),
     all<Named>(zo, "zo.group.list", { workspace_id: workspaceId }, "resources"),
     all<Named & { workspace_id?: string }>(zo, "zo.policy.list", { workspace_id: workspaceId }, "resources"),
-    all<{ id: string; slug: string; generated_hostname: string | null; custom_hostname: string | null }>(
-      zo,
-      "zo.website.list",
-      { workspace_id: workspaceId },
-      "items",
-    ),
+    all<ZoWebsite>(zo, "zo.website.list", { workspace_id: workspaceId }, "items"),
   ]);
 
   const existingSite = sites.find((row) => row.slug === NAMES.slug);
@@ -372,7 +368,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
       description: DESCRIPTIONS.website,
       access: "public",
     }));
-  const host = site.custom_hostname ?? site.generated_hostname;
+  const host = site.generated_hostname;
   if (!host) throw new Error("Zo gave the Zo Feed Website no address.");
 
   // The workspace's own database. An earlier setup's protected one is copied into it by the server and then
@@ -907,17 +903,12 @@ export async function resetWorkspace(
     const [databases, functions, sites, entries] = await Promise.all([
       all<Named>(zo, "zo.database.list", { workspace_id: workspaceId }, "databases"),
       all<Named>(zo, "zo.function.list", { workspace_id: workspaceId }, "functions"),
-      all<{ id: string; slug: string; generated_hostname: string | null; custom_hostname: string | null }>(
-        zo,
-        "zo.website.list",
-        { workspace_id: workspaceId },
-        "items",
-      ),
+      all<ZoWebsite>(zo, "zo.website.list", { workspace_id: workspaceId }, "items"),
       all<Entry>(zo, "zo.kb.list", { path: "/workspace" }, "entries"),
     ]);
 
     const existingSite = sites.find((row) => row.slug === NAMES.slug);
-    const host = existingSite?.custom_hostname ?? existingSite?.generated_hostname ?? null;
+    const host = existingSite?.generated_hostname ?? null;
     if (existingSite && host) {
       const route = (await all<Route>(zo, "zo.website_route.list", { website_id: existingSite.id }, "items")).find(
         (row) => row.path === "/",

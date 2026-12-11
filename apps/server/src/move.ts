@@ -11,7 +11,7 @@
 import { migrate, type Db } from "./db";
 import type { FileStore } from "./files";
 
-/** Every table of the feed, parents before children. `where` leaves out what can't come over. */
+/** Tables in the original protected install, parents before children. */
 const TABLES: { name: string; order: string; where?: string; depth?: true }[] = [
   { name: "space", order: "t.id" },
   // A reply needs its parent first, so Posts come over a thread level at a time.
@@ -99,8 +99,10 @@ export async function copyFeed(from: Db, to: Db, sourceId: string): Promise<bool
     // the table is then copied again. One written after the table is done is brought over by `catchUp`.
     for (let attempt = 1; ; attempt++) {
       await copyTable(from, to, table, false);
-      const [had] = (await from.run([{ sql: countOf(table) }])) as [number];
-      const [has] = (await to.run([{ sql: countOf(table) }])) as [number];
+      const [[had], [has]] = await Promise.all([
+        from.run([{ sql: countOf(table) }]),
+        to.run([{ sql: countOf(table) }]),
+      ]);
       if (Number(has) >= Number(had)) break;
       if (attempt === 3) throw new Error(`Not every row of ${table.name} was copied.`);
     }
@@ -222,8 +224,18 @@ export async function untouchedSinceCopy(from: Db, to: Db, sourceId: string): Pr
     { sql: `select to_json(mark)::text as data from moved_in where source_id = $1`, params: [sourceId] },
   ])) as [string | null];
   if (!recorded) return false;
-  const [now] = (await from.run([{ sql: MARK }])) as [string];
-  return now === recorded;
+  // Protected installs predate relays and MCP. If a newer server has
+  // written these tables, the legacy copy did not carry all its data.
+  const [now, extra] = await from.run([
+    { sql: MARK },
+    {
+      sql: `select to_json(exists(select 1 from external_agent)
+              or exists(select 1 from channel) or exists(select 1 from channel_contact)
+              or exists(select 1 from space_site) or exists(select 1 from mcp_event)
+              or exists(select 1 from mcp_event_subscription))::text as data`,
+    },
+  ]);
+  return now === recorded && extra === false;
 }
 
 /** How many files are still kept outside the store's folder. */

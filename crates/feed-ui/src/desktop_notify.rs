@@ -136,7 +136,8 @@ fn sync_with(s: &mut State, notifier: &dyn DesktopNotifier) {
 
 /// Syncs desktop notification delivery and Dock badge count with current `State`.
 pub fn sync(s: &mut State) {
-    if rune::is_headless() {
+    // The startup snapshot has no notification history. Seed only from a live read.
+    if rune::is_headless() || matches!(s.link, crate::Link::Connecting | crate::Link::Offline(_)) {
         return;
     }
     let Some(notifier) = NOTIFIER.get() else {

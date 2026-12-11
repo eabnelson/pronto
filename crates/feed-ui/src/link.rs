@@ -6,7 +6,8 @@
 //! The sample workspace has no link: mutations update the local in-memory state directly so the
 //! full experience works offline too.
 
-use feed_client::{Problem, Reply, Server, Session};
+use feed_client::snapshot::{Cache, Page};
+use feed_client::{Problem, Reply, Server, Session, live};
 use feed_model::WidgetDefinition;
 use rune::{AppHandle, Tx};
 use serde_json::Value;
@@ -40,25 +41,69 @@ pub enum Link {
     Offline(String),
 }
 
-/// How often an open feed asks whether anything changed. The answer is a few bytes when
-/// nothing did.
-const REFRESH: std::time::Duration = std::time::Duration::from_secs(15);
+const FALLBACK_MS: i64 = 15_000;
+const RECONCILE_MS: i64 = 60_000;
+const AGENT_MS: i64 = 3_000;
+const BURST_MS: i64 = 120;
+
+#[derive(Default)]
+struct Updates {
+    stream: Option<live::Stream>,
+    connected: bool,
+    reading: bool,
+    dirty: bool,
+    burst: Option<i64>,
+    next: Option<i64>,
+    thread: Option<String>,
+    thread_dirty: bool,
+}
+
+impl Updates {
+    // Keep the periodic timer alive through bursts. On native platforms
+    // each scheduled wake holds a sleeping worker until its deadline.
+    fn timer(&mut self, delay: i64) -> &mut Option<i64> {
+        if delay == BURST_MS {
+            &mut self.burst
+        } else {
+            &mut self.next
+        }
+    }
+
+    fn schedule(&mut self, now: i64, delay: i64) -> Option<i64> {
+        if self.reading {
+            self.dirty |= delay == BURST_MS;
+            return None;
+        }
+        let due = now + delay;
+        let slot = self.timer(delay);
+        if slot.is_some_and(|next| next <= due) {
+            return None;
+        }
+        *slot = Some(due);
+        Some(due)
+    }
+}
 
 /// Talking to the Zo Feed web app.
 pub struct Net {
+    pub(crate) submissions: Vec<Submission>,
     pub handle: AppHandle<State>,
     pub server: Server,
     pub session: Option<Session>,
     pub workspace: Option<String>,
     digest: Option<String>,
+    page: Page,
+    fresh_at: i64,
+    thread_digest: Option<String>,
+    updates: Updates,
+    /// Invalidates callbacks from an earlier workspace or sign-in.
+    pub(crate) generation: u64,
     /// Bumped by each feed read, so an older answer never replaces a newer one.
     seq: u64,
     /// Bumped by each thread read.
     thread_seq: u64,
     /// Bumped by each server search.
     search_seq: u64,
-    /// Bumped each time a refresh is scheduled, so only the latest one runs.
-    timer: u64,
     /// Optimistic actions in flight; local overrides stay until a read after them completes.
     pending_actions: usize,
     #[cfg(not(target_arch = "wasm32"))]
@@ -68,6 +113,7 @@ pub struct Net {
 impl Net {
     pub fn new(handle: AppHandle<State>, origin: String) -> Net {
         Net {
+            submissions: Vec::new(),
             handle,
             server: Server {
                 origin,
@@ -76,14 +122,39 @@ impl Net {
             session: None,
             workspace: None,
             digest: None,
+            page: Page::default(),
+            fresh_at: 0,
+            thread_digest: None,
+            updates: Updates::default(),
+            generation: 0,
             seq: 0,
             thread_seq: 0,
             search_seq: 0,
-            timer: 0,
             pending_actions: 0,
             #[cfg(not(target_arch = "wasm32"))]
             remote_sign_in: None,
         }
+    }
+
+    fn reset_workspace(&mut self, id: Option<String>) {
+        self.workspace = id;
+        self.submissions.clear();
+        self.generation += 1;
+        self.seq += 1;
+        self.thread_seq += 1;
+        self.digest = None;
+        self.page = Page::default();
+        self.fresh_at = 0;
+        self.thread_digest = None;
+        self.updates = Updates::default();
+    }
+
+    fn cache(&self) -> Option<Cache> {
+        Cache::new(
+            &self.server,
+            self.session.as_ref()?,
+            self.workspace.as_deref()?,
+        )
     }
 }
 
@@ -134,11 +205,12 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     if net.workspace.as_deref() == Some(workspace_id.as_str()) {
         return;
     }
-    net.workspace = Some(workspace_id);
-    net.digest = None;
+    net.reset_workspace(Some(workspace_id));
+    s.feed = None;
+    s.loading_more = false;
+    s.thread_loading = false;
     s.active_topic = None;
     s.loaded_thread = None;
-    s.videos.clear();
     s.workspace_tags.clear();
     s.recent.clear();
     s.route = Route::Feed;
@@ -148,6 +220,8 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     s.settings_open = false;
     s.workspace_menu_open = false;
     s.link = Link::Connecting;
+    listen(net, false);
+    clear_media(s);
     read_feed(s);
     load_tags(s);
 }
@@ -199,13 +273,35 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
             .map(|w| w.id.clone())
     });
     net.session = Some(session);
-    net.workspace = chosen.clone();
+    net.reset_workspace(chosen.clone());
     if chosen.is_none() {
         s.link = Link::NotSetUp;
         notify_web_ready();
         return;
     }
     tx.instant();
+    listen(net, false);
+    if let Some(cache) = net.cache() {
+        let generation = net.generation;
+        let handle = net.handle.clone();
+        cache.load(now_ms(), move |feed| {
+            handle.update_if(move |s, tx| {
+                if s.feed.is_some()
+                    || s.link != Link::Connecting
+                    || s.net
+                        .as_ref()
+                        .is_none_or(|net| net.generation != generation)
+                    || s.active_topic.is_some()
+                {
+                    return false;
+                }
+                s.feed = Some(feed);
+                tx.instant();
+                notify_web_ready();
+                true
+            });
+        });
+    }
     read_feed(s);
     load_tags(s);
 }
@@ -229,31 +325,87 @@ pub fn read_feed(s: &mut State) {
         return;
     };
     net.seq += 1;
+    net.updates.reading = true;
+    net.updates.dirty = false;
+    net.updates.burst = None;
     let seq = net.seq;
     let handle = net.handle.clone();
-    let request =
-        feed_client::feed_request_with(&workspace, topic.as_deref(), None, net.digest.as_deref());
+    // Zo can change a referenced resource without changing any feed rows.
+    let refresh_resources = now_ms() - net.fresh_at >= RECONCILE_MS
+        && s.feed.as_ref().is_some_and(|feed| {
+            feed.posts
+                .iter()
+                .chain(&feed.post_parents)
+                .any(|p| p.references.iter().any(|r| r.kind == "resource"))
+                || feed.actors.iter().any(|a| !a.resources.is_empty())
+        });
+    if refresh_resources {
+        net.digest = None;
+        net.page = Page::default();
+    }
+    let request = feed_client::page_request(
+        &workspace,
+        topic.as_deref(),
+        None,
+        net.digest.as_deref(),
+        Some(net.page.versions()),
+    );
     feed_client::send(&net.server, request, move |reply| {
         handle.update_if(move |s, tx| {
-            if s.net.as_ref().is_none_or(|n| n.seq != seq) {
+            let Some(net) = s.net.as_mut().filter(|n| n.seq == seq) else {
                 return false;
-            }
-            on_feed(s, reply, tx);
+            };
+            net.updates.reading = false;
+            on_feed(s, reply, topic.is_none(), tx);
             true
         });
     });
 }
 
-fn on_feed(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
+fn on_feed(s: &mut State, reply: Result<Reply, String>, latest: bool, tx: &mut Tx) {
     let result = reply.map_err(Problem::Unreachable).and_then(|reply| {
         keep_renewed_token(s, &reply);
-        feed_client::parse_feed(&reply)
+        let net = s.net.as_mut().ok_or(Problem::SignedOut)?;
+        if matches!(reply.status, 403 | 404) {
+            Cache::clear();
+            s.feed = None;
+            s.loaded_thread = None;
+            net.page = Page::default();
+            net.digest = None;
+        }
+        let full = net.page.versions().is_empty();
+        let result = net.page.apply(&reply);
+        if result.is_err() && !full && reply.status == 200 {
+            net.page = Page::default();
+            net.digest = None;
+            net.updates.dirty = true;
+        }
+        if full && result.is_ok() {
+            net.fresh_at = now_ms();
+        }
+        result
     });
     match result {
         Ok((state, digest)) => {
             let first = s.feed.is_none() || s.link != Link::Live;
             if let Some(net) = &mut s.net {
                 net.digest = digest;
+                // Keep an inline reply in place until its thread, which may
+                // arrive after the main feed, has caught up.
+                net.submissions.retain(|item| {
+                    if item.parent.is_some()
+                        && matches!(s.route, Route::Thread(_))
+                        && net.updates.thread.is_some()
+                    {
+                        return true;
+                    }
+                    !item.accepted
+                        && !state.as_ref().is_some_and(|feed| {
+                            feed.posts
+                                .iter()
+                                .any(|p| p.client_id.as_deref() == Some(&item.id))
+                        })
+                });
                 if net.pending_actions == 0 {
                     s.liked.clear();
                     s.votes.clear();
@@ -262,10 +414,15 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
                 }
             }
             if let Some(state) = state {
+                if latest
+                    && let Some(net) = &s.net
+                    && let Some(cache) = net.cache()
+                {
+                    cache.save(&net.page, now_ms());
+                }
                 s.seed_form_inputs_from_posts(&state.posts);
                 s.feed = Some(state);
                 crate::photos::want(s);
-                s.queue_link_previews();
                 s.sync_share_context();
                 s.drain_share_outbox();
                 s.flush_pending_share();
@@ -280,7 +437,17 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
         }
         Err(problem) => offline(s, &problem),
     }
-    schedule_refresh(s);
+    let Some(net) = &s.net else { return };
+    let delay = if net.updates.dirty {
+        BURST_MS
+    } else if s.link == Link::Live && waiting_for_agent(s) {
+        AGENT_MS
+    } else if net.updates.connected && s.link == Link::Live {
+        RECONCILE_MS
+    } else {
+        FALLBACK_MS
+    };
+    schedule_refresh(s, delay);
 }
 
 /// Appends the next page of older Posts using `next_cursor`.
@@ -297,10 +464,14 @@ pub fn load_more_posts(s: &mut State) {
         return;
     };
     s.loading_more = true;
+    let generation = net.generation;
     let handle = net.handle.clone();
     let request = feed_client::feed_request_with(&workspace, topic.as_deref(), Some(&cursor), None);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
+            if s.net.as_ref().is_none_or(|n| n.generation != generation) {
+                return;
+            }
             s.loading_more = false;
             let result = reply.map_err(Problem::Unreachable).and_then(|reply| {
                 keep_renewed_token(s, &reply);
@@ -323,7 +494,6 @@ pub fn load_more_posts(s: &mut State) {
                         feed.next_cursor = page.next_cursor;
                     }
                     crate::photos::want(s);
-                    s.queue_link_previews();
                 }
                 Ok((None, _)) => {}
                 Err(problem) => s.notice = Some(problem.to_string()),
@@ -338,48 +508,181 @@ pub fn read_thread(s: &mut State, post_id: &str) {
     let Some(workspace) = net.workspace.clone() else {
         return;
     };
+    if net.updates.thread.as_deref() == Some(post_id) {
+        net.updates.thread_dirty = true;
+        return;
+    }
+    net.updates.thread = Some(post_id.to_owned());
+    net.updates.thread_dirty = false;
     net.thread_seq += 1;
     let seq = net.thread_seq;
     let handle = net.handle.clone();
-    let request = feed_client::thread_request(&workspace, post_id);
-    s.thread_loading = true;
+    let visible = s
+        .loaded_thread
+        .as_ref()
+        .is_some_and(|thread| thread.post.id == post_id);
+    let digest = if visible {
+        net.thread_digest.as_deref()
+    } else {
+        None
+    };
+    let request = feed_client::thread_request(&workspace, post_id, digest);
+    s.thread_loading = !visible;
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
-            if s.net.as_ref().is_none_or(|n| n.thread_seq != seq) {
+            let Some(net) = s.net.as_mut().filter(|n| n.thread_seq == seq) else {
                 return;
-            }
+            };
+            let requested = net.updates.thread.take();
+            let again = std::mem::take(&mut net.updates.thread_dirty);
             s.thread_loading = false;
+            let reply_status = reply.as_ref().ok().map(|reply| reply.status);
             let result = reply.map_err(Problem::Unreachable).and_then(|reply| {
                 keep_renewed_token(s, &reply);
                 feed_client::parse_thread(&reply)
             });
-            if let Ok(thread) = result {
-                s.seed_form_inputs_from_posts(std::slice::from_ref(&thread.root));
-                s.seed_form_inputs_from_posts(&thread.replies);
-                s.loaded_thread = Some(thread);
-                crate::photos::want(s);
-                s.queue_link_previews();
+            if let Ok((thread, digest)) = result {
+                if let Some(net) = &mut s.net {
+                    net.thread_digest = digest;
+                }
+                if let Some(thread) = thread {
+                    if let Some(net) = &mut s.net {
+                        net.submissions.retain(|item| {
+                            let Some(parent) = &item.parent else {
+                                return true;
+                            };
+                            if item.accepted
+                                && !again
+                                && (*parent == thread.root.id
+                                    || thread.replies.iter().any(|p| &p.id == parent))
+                            {
+                                return false;
+                            }
+                            !thread
+                                .replies
+                                .iter()
+                                .any(|p| p.client_id.as_deref() == Some(&item.id))
+                        });
+                    }
+                    s.seed_form_inputs_from_posts(std::slice::from_ref(&thread.root));
+                    s.seed_form_inputs_from_posts(&thread.replies);
+                    s.loaded_thread = Some(thread);
+                    crate::photos::want(s);
+                    if waiting_for_agent(s) {
+                        schedule_refresh(s, AGENT_MS);
+                    }
+                }
+            } else if matches!(reply_status, Some(403 | 404)) {
+                s.loaded_thread = None;
+            }
+            if again
+                && let Route::Thread(id) = s.route.clone()
+                && requested.as_ref() == Some(&id)
+            {
+                read_thread(s, &id);
             }
         });
     });
 }
 
-fn schedule_refresh(s: &mut State) {
-    let Some(net) = &mut s.net else { return };
-    net.timer += 1;
-    let (timer, handle) = (net.timer, net.handle.clone());
-    let wait = rune::task::spawn_after("zo-feed-refresh", REFRESH, move || {
+fn waiting_for_agent(s: &State) -> bool {
+    let running = |post: &feed_model::Post| post.work_state.as_deref() == Some("running");
+    s.feed
+        .as_ref()
+        .is_some_and(|feed| feed.posts.iter().chain(&feed.post_parents).any(running))
+        || matches!((&s.route, &s.loaded_thread), (Route::Thread(id), Some(thread))
+            if (&thread.post.id == id || &thread.root.id == id)
+                && (running(&thread.root) || thread.replies.iter().any(running)))
+}
+
+fn listen(net: &mut Net, reconnect: bool) {
+    let Some(workspace) = net.workspace.as_deref() else {
+        return;
+    };
+    let generation = net.generation;
+    let handle = net.handle.clone();
+    net.updates.stream = live::subscribe(&net.server, workspace, move |event| {
         handle.update_if(move |s, _| {
-            if s.net.as_ref().is_none_or(|n| n.timer != timer)
-                || !matches!(s.link, Link::Live | Link::Offline(_))
-            {
+            let Some(net) = s.net.as_mut().filter(|n| n.generation == generation) else {
                 return false;
+            };
+            match event {
+                live::Event::Opened(token) => {
+                    net.updates.connected = true;
+                    if let Some(token) = token {
+                        net.server.token = Some(token);
+                        save_token(net);
+                    }
+                    // Catch writes during the gap without duplicating the initial feed request.
+                    if reconnect {
+                        schedule_refresh(s, BURST_MS);
+                    }
+                }
+                live::Event::Changed => schedule_refresh(s, BURST_MS),
+                live::Event::Closed => {
+                    let was_connected = net.updates.connected;
+                    net.updates.connected = false;
+                    net.updates.stream = None;
+                    let handle = net.handle.clone();
+                    let delay = if was_connected { 1 } else { 15 };
+                    let _ = rune::task::spawn_after(
+                        "zo-feed-reconnect",
+                        std::time::Duration::from_secs(delay),
+                        move || {
+                            handle.update_if(move |s, _| {
+                                if let Some(net) =
+                                    s.net.as_mut().filter(|n| n.generation == generation)
+                                {
+                                    listen(net, true);
+                                }
+                                false
+                            });
+                        },
+                    );
+                    schedule_refresh(s, FALLBACK_MS);
+                }
             }
-            read_feed(s);
             false
         });
     });
+}
+
+/// Combine a burst into one read. A hint during a read needs one follow-up,
+/// otherwise continuous traffic could keep superseding the response on screen.
+fn schedule_refresh(s: &mut State, delay: i64) {
+    let Some(net) = &mut s.net else { return };
+    if net.workspace.is_none() {
+        return;
+    }
+    let Some(due) = net.updates.schedule(now_ms(), delay) else {
+        return;
+    };
+    let (generation, handle) = (net.generation, net.handle.clone());
+    let wait = rune::task::spawn_after(
+        "zo-feed-refresh",
+        std::time::Duration::from_millis(delay as u64),
+        move || {
+            handle.update_if(move |s, _| {
+                let Some(net) = s.net.as_mut().filter(|n| n.generation == generation) else {
+                    return false;
+                };
+                let slot = net.updates.timer(delay);
+                if *slot != Some(due) {
+                    return false;
+                }
+                *slot = None;
+                if !net.updates.reading && matches!(s.link, Link::Live | Link::Offline(_)) {
+                    read_feed(s);
+                    if let Route::Thread(id) = s.route.clone() {
+                        read_thread(s, &id);
+                    }
+                }
+                false
+            });
+        },
+    );
     if let Err(e) = wait {
+        *net.updates.timer(delay) = None;
         eprintln!("zo-feed: couldn't schedule a refresh: {e}");
     }
 }
@@ -395,10 +698,10 @@ fn offline(s: &mut State, problem: &Problem) {
 }
 
 fn signed_out(s: &mut State, problem: Option<String>) {
+    Cache::clear();
     if let Some(net) = &mut s.net {
         net.session = None;
-        net.digest = None;
-        net.timer += 1;
+        net.reset_workspace(None);
         #[cfg(not(target_arch = "wasm32"))]
         if net.server.token.take().is_some() {
             let service = keychain_service(&net.server.origin);
@@ -413,11 +716,19 @@ fn signed_out(s: &mut State, problem: Option<String>) {
     s.loaded_thread = None;
     s.extra_columns.clear();
     s.add_column_menu = None;
+    clear_media(s);
+    s.link = Link::SignedOut { problem };
+    notify_web_ready();
+}
+
+fn clear_media(s: &mut State) {
+    s.videos.clear();
+    s.photos.clear();
+    s.photos_asked.clear();
+    s.decoding_photos.clear();
     s.link_previews.clear();
     s.link_preview_queue.clear();
     s.link_previews_in_flight = 0;
-    s.link = Link::SignedOut { problem };
-    notify_web_ready();
 }
 
 /// Fetches queued Open Graph link previews up to 4 concurrently (staying comfortably below the
@@ -431,10 +742,14 @@ pub fn pump_link_previews(s: &mut State) {
         let Some(net) = &s.net else { break };
         let handle = net.handle.clone();
         let server = net.server.clone();
+        let generation = net.generation;
         s.link_previews_in_flight += 1;
         let req = feed_client::link_preview_request(&url);
         feed_client::send(&server, req, move |reply| {
             handle.update(move |s, _| {
+                if s.net.as_ref().is_none_or(|net| net.generation != generation) {
+                    return;
+                }
                 s.link_previews_in_flight = s.link_previews_in_flight.saturating_sub(1);
                 let parsed = reply.map_err(Problem::Unreachable).and_then(|reply| {
                     keep_renewed_token(s, &reply);
@@ -442,12 +757,14 @@ pub fn pump_link_previews(s: &mut State) {
                 });
                 match parsed {
                     Ok(preview) => {
-                        let has_img = preview.image.is_some();
+                        for url in [preview.image.as_deref(), preview.author_avatar.as_deref()]
+                            .into_iter()
+                            .flatten()
+                        {
+                            crate::photos::request(s, url);
+                        }
                         s.link_previews
                             .insert(url, crate::LinkPreviewState::Ready(preview));
-                        if has_img {
-                            crate::photos::want(s);
-                        }
                     }
                     Err(_) => {
                         s.link_previews.insert(url, crate::LinkPreviewState::Failed);
@@ -809,6 +1126,18 @@ pub fn load_likes(s: &mut State, post_id: &str) {
     });
 }
 
+/// A local card stays separate from the authorized page and its digest.
+/// Retrying resends the same request, including the server's idempotency key.
+pub(crate) struct Submission {
+    pub id: String,
+    pub text: String,
+    pub destination: Option<String>,
+    pub parent: Option<String>,
+    pub error: Option<String>,
+    pub accepted: bool,
+    request: feed_client::Request,
+}
+
 pub fn create_post(
     s: &mut State,
     text: String,
@@ -819,37 +1148,80 @@ pub fn create_post(
     is_reply: bool,
 ) {
     let Some(net) = &mut s.net else { return };
-    let Some(workspace) = net.workspace.clone() else {
+    let Some(workspace) = net.workspace.as_deref() else {
         return;
     };
-    let handle = net.handle.clone();
+    let id = feed_client::new_client_id();
     let request = feed_client::create_post_request(
-        &workspace,
+        workspace,
+        &id,
         &text,
         destination_id.as_deref(),
         parent_id.as_deref(),
         &artifact_ids,
         &widgets,
     );
-    feed_client::send(&net.server, request, move |reply| {
+    let mut preview = text;
+    for widget in &widgets {
+        if !preview.is_empty() {
+            preview.push('\n');
+        }
+        preview.push_str(widget.default_title());
+    }
+    if !artifact_ids.is_empty() {
+        if !preview.is_empty() {
+            preview.push('\n');
+        }
+        preview.push_str(&format!("Attached files · {}", artifact_ids.len()));
+    }
+    net.submissions.push(Submission {
+        id: id.clone(),
+        text: preview,
+        destination: destination_id,
+        parent: parent_id,
+        request,
+        accepted: false,
+        error: None,
+    });
+    if is_reply {
+        s.reply = None;
+    } else if s.composer.as_ref().is_some_and(|c| c.busy) {
+        s.close_modal();
+    }
+    send_submission(s, &id);
+}
+
+pub(crate) fn send_submission(s: &mut State, id: &str) {
+    let Some(net) = &mut s.net else { return };
+    let Some(item) = net.submissions.iter_mut().find(|p| p.id == id) else {
+        return;
+    };
+    item.error = None;
+    let id = id.to_owned();
+    let generation = net.generation;
+    let handle = net.handle.clone();
+    feed_client::send(&net.server, item.request.clone(), move |reply| {
         handle.update(move |s, _| {
+            if s.net
+                .as_ref()
+                .is_none_or(|net| net.generation != generation)
+            {
+                return;
+            }
             let result = reply.map_err(Problem::Unreachable).and_then(|reply| {
                 keep_renewed_token(s, &reply);
                 feed_client::parse_answer(&reply)
             });
+            let Some(item) = s
+                .net
+                .as_mut()
+                .and_then(|net| net.submissions.iter_mut().find(|p| p.id == id))
+            else {
+                return; // The server's live update arrived first.
+            };
             match result {
                 Ok(_) => {
-                    if is_reply {
-                        if let Some(r) = &mut s.reply {
-                            r.busy = false;
-                            r.open = false;
-                            r.error = None;
-                            r.text = rune::TextEdit::new("");
-                        }
-                    } else {
-                        s.close_modal();
-                    }
-                    reset_digest(s);
+                    item.accepted = true;
                     read_feed(s);
                     if let Route::Thread(tid) = s.route.clone() {
                         read_thread(s, &tid);
@@ -859,15 +1231,8 @@ pub fn create_post(
                     signed_out(s, Some("Your Zo sign-in ended. Sign in again.".into()))
                 }
                 Err(problem) => {
-                    if is_reply {
-                        if let Some(r) = &mut s.reply {
-                            r.busy = false;
-                            r.error = Some(problem.to_string());
-                        }
-                    } else if let Some(c) = &mut s.composer {
-                        c.busy = false;
-                        c.error = Some(problem.to_string());
-                    }
+                    item.error = Some(problem.to_string());
+                    s.show_notice("Couldn't post. Retry from the feed.");
                 }
             }
         });
@@ -1801,4 +2166,67 @@ pub fn now_ms() -> i64 {
 #[cfg(target_arch = "wasm32")]
 fn js_sys_now() -> i64 {
     js_sys::Date::now() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_confirmation_replaces_a_pending_card_even_before_the_write_returns() {
+        let app = rune::App::new(crate::spec());
+        let mut net = Net::new(app.handle(), "https://app.example.test".into());
+        let id = feed_client::new_client_id();
+        let request = feed_client::create_post_request("sample", &id, "Example", None, None, &[], &[]);
+        net.submissions.push(Submission {
+            id: id.clone(),
+            text: "Example".into(),
+            destination: None,
+            parent: None,
+            error: None,
+            accepted: false,
+            request,
+        });
+        let mut s = State::sample();
+        s.feed.as_mut().unwrap().posts.clear();
+        s.net = Some(net);
+        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 720.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+        let sending = format!("sending/{id}");
+        assert!(rt.presented(&sending).is_some());
+        let mut data: Value = serde_json::from_str(feed_model::SAMPLE_FEED).unwrap();
+        let mut post = data["posts"][0].clone();
+        post["clientId"] = serde_json::json!(id);
+        post["text"] = serde_json::json!("Example");
+        post["parentId"] = Value::Null;
+        post["rootId"] = post["id"].clone();
+        data["posts"] = serde_json::json!([post]);
+        let reply = Reply {
+            status: 200,
+            token: None,
+            body: serde_json::json!({"ok":true,"value":{"data":data}}).to_string(),
+        };
+        rt.update(move |s, tx| on_feed(s, Ok(reply), true, tx));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.net.as_ref().unwrap().submissions.is_empty());
+        assert!(rt.presented(&sending).is_none());
+        assert_eq!(rt.state.feed.as_ref().unwrap().posts.len(), 1);
+    }
+
+    #[test]
+    fn bursts_share_a_refresh_and_keep_the_idle_check() {
+        let mut updates = Updates::default();
+        assert_eq!(updates.schedule(0, RECONCILE_MS), Some(RECONCILE_MS));
+        assert_eq!(updates.schedule(10, BURST_MS), Some(10 + BURST_MS));
+        assert_eq!(updates.schedule(20, BURST_MS), None);
+        assert_eq!(updates.next, Some(RECONCILE_MS));
+        updates.reading = true;
+        updates.burst = None;
+        assert_eq!(updates.schedule(200, BURST_MS), None);
+        assert_eq!(updates.schedule(250, BURST_MS), None);
+        assert!(updates.dirty);
+        updates.reading = false;
+        assert_eq!(updates.schedule(300, BURST_MS), Some(300 + BURST_MS));
+        assert_eq!(updates.schedule(310, AGENT_MS), Some(310 + AGENT_MS));
+    }
 }

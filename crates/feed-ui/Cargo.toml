@@ -6,6 +6,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+base64 = "0.22"
 feed-client.workspace = true
 feed-model.workspace = true
 qrcode = { version = "0.14", default-features = false }

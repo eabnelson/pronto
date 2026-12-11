@@ -9,10 +9,12 @@ version.workspace = true
 feed-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid = { version = "1", features = ["v4", "js"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 base64 = "0.22"
 getrandom = "0.4"
+ring = "0.17"
 sha2 = "0.10"
 ureq = "3"
 
@@ -20,7 +22,7 @@ ureq = "3"
 js-sys = "0.3"
 wasm-bindgen = "=0.2.129"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Headers", "Request", "RequestCredentials", "RequestInit", "Response", "Window"] }
+web-sys = { version = "0.3", features = ["EventSource", "Headers", "Request", "RequestCredentials", "RequestInit", "Response", "Storage", "Window"] }
 
 [dev-dependencies]
 

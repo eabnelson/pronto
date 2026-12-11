@@ -115,6 +115,7 @@ ${renderOgMeta({ path: "/" })}
           body: JSON.stringify({
             studioId: firstReady,
             actionId: "studio.state.read",
+            knownPosts: [],
             input: { mode: "latest", postFilter: "all", includeDeleted: true },
           }),
         }).catch(() => null)

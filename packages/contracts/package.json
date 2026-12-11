@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./feed": "./src/feed.ts",
     "./actions": "./src/actions/index.ts",
     "./projections": "./src/projections/index.ts"
   },

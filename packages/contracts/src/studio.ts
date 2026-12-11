@@ -1565,6 +1565,8 @@ export const postLikesPageSchema = z
 export type PostLikesPage = z.infer<typeof postLikesPageSchema>;
 
 export interface CloudPost {
+  /** The author's retry key, visible only to that author. */
+  clientId?: string;
   /** Present on current servers. Older cached responses may omit viewer capabilities. */
   can?: PostChanges;
   feedHidden?: boolean;
@@ -1839,6 +1841,13 @@ export interface CloudTopic {
   /** Its workspace tags, by Zo's id for each. */
   tagIds: string[];
 }
+/** Opt-in page transfer. A null slot reuses the Post with the matching version
+ * in the reader's previous page. Order and membership always come from the server. */
+export type FeedPostDelta = {
+  postVersions: string[];
+  posts: (CloudPost | null)[];
+};
+
 export interface CloudState {
   /** The workspace's Topics, by name. */
   topics?: CloudTopic[];
