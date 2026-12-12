@@ -1,0 +1,102 @@
+name: Mac release
+
+# Dispatch on a version tag. The release environment requires reviewer approval.
+# This bundle has a separate identity from the older Sparkle distribution.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: mac-release
+
+jobs:
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check release source
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v0\.1\.([1-9][0-9]*)$ ]]
+          echo "BUILD_NUMBER=${BASH_REMATCH[1]}01" >> "$GITHUB_ENV"
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(uname -m)" = arm64
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Build the Mac app and channel helper
+        env:
+          ZO_FEED_CODESIGN_IDENTITY: "-"
+        run: |
+          bun install --frozen-lockfile
+          rustup toolchain install
+          xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          scripts/mac-app --release --version "${GITHUB_REF_NAME#v}" --build "$BUILD_NUMBER"
+          test -x target/mac/Pronto.app/Contents/Helpers/pronto-channel
+          ZO_FEED_SAMPLE=1 target/mac/Pronto.app/Contents/MacOS/zo-feed \
+            --snap "$RUNNER_TEMP/smoke.png" --scene dark --settle
+          test -s "$RUNNER_TEMP/smoke.png"
+      - name: Sign and notarize
+        env:
+          CERTIFICATE: ${{ secrets.PRONTO_DEVELOPER_ID_P12_B64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.PRONTO_DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.PRONTO_NOTARY_KEY_P8_B64 }}
+          KEY_ID: ${{ secrets.PRONTO_NOTARY_KEY_ID }}
+          ISSUER: ${{ secrets.PRONTO_NOTARY_ISSUER_ID }}
+        run: |
+          umask 077
+          private="$(mktemp -d "$RUNNER_TEMP/sign.XXXXXXXX")"
+          keychain="$private/signing.keychain-db"
+          trap 'security delete-keychain "$keychain" || true; rm -rf "$private"' EXIT
+          printf %s "$CERTIFICATE" | base64 -D > "$private/id.p12"
+          printf %s "$NOTARY_KEY" | base64 -D > "$private/notary.p8"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$private/id.p12" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/{print $2; exit}')"
+          test -n "$identity"
+          sign=(--force --timestamp --keychain "$keychain" --sign "$identity")
+          app=target/mac/Pronto.app
+          # Only the embedded Bun runtime needs JIT execution.
+          plutil -create xml1 "$private/helper.plist"
+          /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.allow-jit bool true' "$private/helper.plist"
+          codesign "${sign[@]}" --options runtime --entitlements "$private/helper.plist" "$app/Contents/Helpers/pronto-channel"
+          codesign "${sign[@]}" --options runtime "$app"
+          codesign --verify --strict --deep "$app"
+          notarize() {
+            xcrun notarytool submit "$1" --key "$private/notary.p8" --key-id "$KEY_ID" \
+              --issuer "$ISSUER" --wait --output-format json > "$private/result.json"
+            test "$(plutil -extract status raw "$private/result.json")" = Accepted
+          }
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
+          notarize "$RUNNER_TEMP/app.zip"
+          xcrun stapler staple "$app"
+          spctl --assess --type execute "$app"
+          mkdir "$RUNNER_TEMP/disk"
+          ditto "$app" "$RUNNER_TEMP/disk/Pronto.app"
+          ln -s /Applications "$RUNNER_TEMP/disk/Applications"
+          hdiutil create -volname Pronto -srcfolder "$RUNNER_TEMP/disk" -format UDZO Pronto.dmg
+          codesign "${sign[@]}" Pronto.dmg
+          notarize Pronto.dmg
+          xcrun stapler staple Pronto.dmg
+          xcrun stapler validate Pronto.dmg
+          shasum -a 256 Pronto.dmg > Pronto.dmg.sha256
+      - name: Publish the verified disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Pronto for Mac ${GITHUB_REF_NAME#v}" \
+            --notes-from-tag Pronto.dmg Pronto.dmg.sha256
