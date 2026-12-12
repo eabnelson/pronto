@@ -102,6 +102,8 @@ type LocalServer = {
 const globals = globalThis as { zoFeedLocal?: Promise<LocalServer> };
 /** The sample workspace's server, kept for the life of this process. */
 export function local(): Promise<LocalServer> {
+  // Keep the flag inline so Bun drops the local database import from the Vercel bundle.
+  if (process.env.ZO_FEED_LOCAL !== "1") throw new Error("The sample database is only available in local mode.");
   globals.zoFeedLocal ??= (async () => {
     const [{ createLocalServer, LOCAL_WORKSPACE_ID, SAMPLE_EVERYWHERE }, { answer }] = await Promise.all([
       import("@zo-feed/server/local"),
