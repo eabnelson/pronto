@@ -15,9 +15,9 @@ trap cleanup_signing EXIT
 echo "Verifying and converting the signing archive"
 export TEMP_PASSWORD
 TEMP_PASSWORD="$(openssl rand -hex 32)"
-printf %s "$CERTIFICATE" | base64 -D | openssl pkcs12 -legacy \
+printf %s "$CERTIFICATE" | base64 -D | /usr/bin/openssl pkcs12 \
   -passin env:CERTIFICATE_PASSWORD -aes256 -passout env:TEMP_PASSWORD -out "$private/identity.pem"
-openssl pkcs12 -export -in "$private/identity.pem" -passin env:TEMP_PASSWORD -passout env:TEMP_PASSWORD \
+/usr/bin/openssl pkcs12 -export -in "$private/identity.pem" -passin env:TEMP_PASSWORD -passout env:TEMP_PASSWORD \
   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -out "$private/import.p12"
 unset CERTIFICATE CERTIFICATE_PASSWORD
 
