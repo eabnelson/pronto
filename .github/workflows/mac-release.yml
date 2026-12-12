@@ -1,6 +1,7 @@
 name: Mac release
 
-# Dispatch on a version tag. The release environment requires reviewer approval.
+# Dispatch on a version tag or a workflow retry tag such as v0.1.2006-build.2.
+# Always build the original release tag, including on an approved retry.
 # This bundle has a separate identity from the older Sparkle distribution.
 on:
   workflow_dispatch:
@@ -28,10 +29,22 @@ jobs:
           fetch-depth: 0
       - name: Check release source
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v0\.1\.([1-9][0-9]*)$ ]]
-          echo "BUILD_NUMBER=${BASH_REMATCH[1]}01" >> "$GITHUB_ENV"
+          [[ "$GITHUB_REF_NAME" =~ ^(v0\.1\.([1-9][0-9]*))(-build\.[1-9][0-9]*)?$ ]]
+          tag="${BASH_REMATCH[1]}"
+          echo "BUILD_NUMBER=${BASH_REMATCH[2]}01" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           git merge-base --is-ancestor HEAD origin/main
+          git merge-base --is-ancestor "refs/tags/$tag" HEAD
+          git checkout --detach "refs/tags/$tag"
           test "$(uname -m)" = arm64
+      - name: Verify signing archive before compiling
+        env:
+          CERTIFICATE: ${{ secrets.PRONTO_DEVELOPER_ID_P12_B64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.PRONTO_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          test -n "$CERTIFICATE"
+          test -n "$CERTIFICATE_PASSWORD"
+          printf %s "$CERTIFICATE" | base64 -D | openssl pkcs12 -noout -passin env:CERTIFICATE_PASSWORD
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
@@ -42,7 +55,7 @@ jobs:
           bun install --frozen-lockfile
           rustup toolchain install
           xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-          scripts/mac-app --release --version "${GITHUB_REF_NAME#v}" --build "$BUILD_NUMBER"
+          scripts/mac-app --release --version "${RELEASE_TAG#v}" --build "$BUILD_NUMBER"
           test -x target/mac/Pronto.app/Contents/Helpers/pronto-channel
           ZO_FEED_SAMPLE=1 target/mac/Pronto.app/Contents/MacOS/zo-feed \
             --snap "$RUNNER_TEMP/smoke.png" --scene dark --settle
@@ -64,7 +77,20 @@ jobs:
           password="$(openssl rand -hex 32)"
           security create-keychain -p "$password" "$keychain"
           security unlock-keychain -p "$password" "$keychain"
-          security import "$private/id.p12" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -k "$keychain"
+          import_identity() {
+            security import "$1" -P "$2" -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
+          }
+          if ! import_identity "$private/id.p12" "$CERTIFICATE_PASSWORD"; then
+            # Some PKCS#12 encryption formats verify in OpenSSL but fail in Security.framework.
+            # Repackage for this ephemeral keychain without writing an unencrypted key to disk.
+            export TEMP_PASSWORD="$password"
+            openssl pkcs12 -legacy -in "$private/id.p12" -passin env:CERTIFICATE_PASSWORD \
+              -aes256 -passout env:TEMP_PASSWORD -out "$private/identity.pem"
+            openssl pkcs12 -export -in "$private/identity.pem" -passin env:TEMP_PASSWORD -passout env:TEMP_PASSWORD \
+              -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -out "$private/import.p12"
+            import_identity "$private/import.p12" "$TEMP_PASSWORD"
+            unset TEMP_PASSWORD
+          fi
           security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
           identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/{print $2; exit}')"
           test -n "$identity"
@@ -98,5 +124,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Pronto for Mac ${GITHUB_REF_NAME#v}" \
+          gh release create "$RELEASE_TAG" --verify-tag --title "Pronto for Mac ${RELEASE_TAG#v}" \
             --notes-from-tag Pronto.dmg Pronto.dmg.sha256
