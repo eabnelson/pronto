@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import app from "../src/server-app";
 import { CookieJar } from "../src/server/cookies";
-import { publish } from "../src/server/live";
+import { publish, watch as watchFeed, subscribe } from "../src/server/live";
 import {
   bearer,
   copyCodeResponse,
@@ -44,6 +44,23 @@ const codeFrom = (url: string) => {
 };
 
 describe("signing in the Mac and iPhone apps", () => {
+  test("the live watch resumes from the committed cursor and publishes a content-free hint", async () => {
+    const hint = Promise.withResolvers<unknown>();
+    const fetcher = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ mark: "10", live: true }))
+      .mockResolvedValueOnce(Response.json({ mark: "11", live: true }));
+    const unsubscribe = subscribe("wsp_live", hint.resolve);
+    const stop = watchFeed("wsp_live", "feed.example.test", session.idToken);
+    try {
+      expect(await hint.promise).toEqual({ type: "feed" });
+      expect(fetcher.mock.calls[1]?.[0]).toBe("https://feed.example.test/changes?after=10");
+    } finally {
+      stop();
+      unsubscribe();
+      fetcher.mockRestore();
+    }
+  });
+
   test("native and web streams share one watch and only hear the selected workspace", async () => {
     const url = "/api/live/events?workspace=wsp_sample";
     const account = {

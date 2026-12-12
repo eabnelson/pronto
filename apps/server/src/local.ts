@@ -77,21 +77,9 @@ export function localDirectory(
 export function localGroups(groups: Record<string, string[]> = {}): GroupAdmin & { groups: Record<string, string[]> } {
   return {
     groups,
-    async create(name) {
-      const id = `grp_${Object.keys(groups).length + 1}_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
-      groups[id] = [];
-      return id;
-    },
     async add(groupId, member) {
       if (!groups[groupId]) throw new Error("no such group");
       if (!groups[groupId].includes(member.id)) groups[groupId].push(member.id);
-    },
-    async remove(groupId, member) {
-      if (!groups[groupId]) throw new Error("no such group");
-      groups[groupId] = groups[groupId].filter((id) => id !== member.id);
-    },
-    async retire(groupId) {
-      delete groups[groupId];
     },
   };
 }
@@ -235,11 +223,7 @@ export async function createLocalServer(
     agents?: AgentRunner;
     groups?: GroupAdmin & { groups?: Record<string, string[]> };
     files?: LocalFiles;
-    /**
-     * People and agents in every Space from the start, as an owner would put
-     * them. Kept in the groups record, so pass the same one to a `directory`
-     * of your own.
-     */
+    /** People and agents given workspace-wide roles in the sample feed. */
     everywhere?: { editors?: string[]; viewers?: string[] };
     agentsGroupId?: string;
     tags?: TagSource;
@@ -251,13 +235,12 @@ export async function createLocalServer(
   const groups = localGroups();
   const files = options.files ?? localFiles();
   if (options.everywhere) {
-    const record = options.groups?.groups ?? groups.groups;
-    record.grp_every_editors = [...(options.everywhere.editors ?? [])];
-    record.grp_every_viewers = [...(options.everywhere.viewers ?? [])];
     await db.run([
       {
-        sql: `insert into workspace_role (role, group_id)
-              values ('editor', 'grp_every_editors'), ('viewer', 'grp_every_viewers')`,
+        sql: `insert into space_access (space_id, actor_id, role)
+            select '*', actor, case when actor = any($1::text[]) then 'editor' else 'viewer' end
+            from unnest($1::text[] || $2::text[]) as a(actor) on conflict do nothing`,
+        params: [options.everywhere.editors ?? [], options.everywhere.viewers ?? []],
       },
     ]);
   }

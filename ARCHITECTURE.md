@@ -39,3 +39,11 @@ Pronto builds native macOS, iOS/iPadOS, and WebGPU browser apps from a single Ru
 - **Pinned Rune revision:** `rune`, `rune-kit`, and every `[patch.crates-io]` entry in `Cargo.toml` must stay pinned to the exact same commit. Run `scripts/check-rune-pin.sh` to verify.
 - **No central feed database:** `apps/web` stores only an encrypted session cookie (`ZO_FEED_SESSION_SECRET`). All workspace content lives in the user's Zo workspace via `apps/server`.
 - **Safe sample data:** All tests, fixtures, and demos use made-up people (`Alex Rivera`, `@example.test`, `555-01xx` phone numbers, `/Users/alex/...` paths).
+
+## Workspace access and live updates
+
+Zo supplies workspace membership, owners and agent identities. The Zo database stores direct Viewer and Editor roles in `space_access`. The scope `*` covers current and future Spaces. External agent roles retain their foreign key in `external_agent_access`. Owners edit every Space, and the creator edits their own Space except for Home. The server reads roles on each action so a second Function instance sees a completed revocation on its next read.
+
+On upgrade, pause sharing changes until setup finishes. Each legacy scope is read twice and imported only when both lists agree. Its snapshot in `space_access_import` and effective roles commit together. A retry skips completed scopes, including scopes emptied after import. Old Zo groups are retained for comparison. Before reverting to a group-based server, reconcile later grants and revocations against those groups and restore its required permissions. Rolling back the binary alone could restore revoked access.
+
+One authenticated watch per active workspace per web process feeds the existing event streams. A write advances `feed_revision` in its database transaction. After commit, the Function wakes its local listeners. A watch renews after four seconds to catch commits on another instance. Older servers and instances with four outstanding watches fall back to adaptive polling. The stream carries only a refresh hint. Clients reconcile the authorized page using the existing digest and per-post versions.

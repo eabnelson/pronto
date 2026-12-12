@@ -56,7 +56,8 @@ import {
 } from "./channels";
 import { z } from "zod";
 import { markChanges, SqlError, type Db, type Statement } from "./db";
-import type { AgentInfo, Directory, DirectoryState, GroupAdmin, GroupMember, Person } from "./directory";
+import { ACCESS_SQL, memberships, type Members } from "./access";
+import type { AgentInfo, Directory, DirectoryState, GroupAdmin, Person } from "./directory";
 import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
 import {
   clampWebhookTtl,
@@ -145,7 +146,6 @@ export type ExternalAgentRow = {
   updated_at: string;
   last_seen_at: string | null;
 };
-export type ExternalAgentAccessRow = { agent_id: string; space_id: string; role: Role };
 export type ExternalAgentSummary = {
   id: string;
   name: string;
@@ -229,8 +229,6 @@ function isOnlineExternal(agent: ExternalAgentRow): boolean {
 }
 
 type Role = "editor" | "viewer";
-/** The two Zo groups whose members are in every Space, once someone has been given that. */
-type EveryGroups = { editor?: string; viewer?: string };
 type SpaceRow = {
   id: string;
   name: string;
@@ -240,8 +238,6 @@ type SpaceRow = {
   emoji: string | null;
   links: string[];
   home: boolean;
-  viewers_group_id: string | null;
-  editors_group_id: string | null;
   archived: boolean;
   created_by: string;
   resources: SpaceResourceRow[];
@@ -331,7 +327,7 @@ type FileRow = {
   preview_id?: string | null;
 };
 
-const SPACE_TTL_MS = 15_000;
+const REFERENCE_TTL_MS = 15_000;
 /** The widest display copy an app makes of a photo; the feed is never laid out wider. */
 const PREVIEW_WIDTH = 1080;
 const fileMediaSchema = z
@@ -441,29 +437,30 @@ function postId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-const EXTERNAL_AGENTS_SQL = `select json_build_object(
-  'agents', (select coalesce(json_agg(json_build_object(
+const EXTERNAL_AGENTS_SQL = `select coalesce(json_agg(json_build_object(
     'id', id, 'display_name', display_name, 'description', description, 'runtime', runtime,
     'model', model, 'avatar', avatar, 'machine_name', machine_name, 'cwd', cwd,
     'access_mode', access_mode, 'paused', paused, 'created_by', created_by,
     'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
-  ) order by lower(display_name), id), '[]') from external_agent),
-  'access', (select coalesce(json_agg(json_build_object(
-    'agent_id', agent_id, 'space_id', space_id, 'role', role
-  )), '[]') from external_agent_access)
-)::text as data`;
+  ) order by lower(display_name), id), '[]')::text as data from external_agent`;
 
 const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'id', id, 'name', name, 'handle', handle, 'description', description, 'avatar', avatar, 'emoji', emoji,
-  'links', links, 'home', home, 'viewers_group_id', viewers_group_id,
-  'editors_group_id', editors_group_id, 'archived', archived, 'created_by', created_by,
-  'referenced', (select coalesce(json_agg(found.ref), '[]') from (
-     select distinct on (ref->>'id') ref || jsonb_build_object('by', p.author_id) as ref
-     from post p, jsonb_array_elements(p.refs) ref
-     where p.space_id = space.id and p.refs @> '[{"kind": "resource"}]' and ref->>'kind' = 'resource'
-     order by ref->>'id', p.created_at desc
-     limit 300) found)
+  'links', links, 'home', home, 'archived', archived, 'created_by', created_by
 ) order by home desc, lower(name)), '[]')::text as data from space`;
+
+// Scan the partial resource index once, including for feeds with many empty Spaces.
+const REFERENCES_SQL = `with latest as (
+  select distinct on (p.space_id, ref->>'id') p.space_id, ref || jsonb_build_object('by', p.author_id) as resource
+  from post p, jsonb_array_elements(p.refs) ref
+  where p.refs @> '[{"kind": "resource"}]' and ref->>'kind' = 'resource'
+  order by p.space_id, ref->>'id', p.created_at desc, p.id desc
+), ranked as (
+  select space_id, resource, row_number() over (partition by space_id order by resource->>'id') as n from latest
+)
+select coalesce(json_object_agg(space_id, refs), '{}')::text as data from (
+  select space_id, json_agg(resource order by n) as refs from ranked where n <= 300 group by space_id
+) resources`;
 
 /**
  * A Space's resources are the ones its Posts point at. Pointing at something
@@ -517,7 +514,6 @@ type NotificationRow = {
   asked: string | null;
 };
 
-const EVERY_GROUPS_SQL = `select coalesce(json_object_agg(role, group_id), '{}')::text as data from workspace_role`;
 const NO_SPACE = "You haven't been added to a Space you can post in yet.";
 
 export function createServer(deps: {
@@ -537,7 +533,10 @@ export function createServer(deps: {
   const { directory, config, agents, groups, files } = deps;
   const webhookFetch = deps.webhookFetch ?? fetch;
   const allowInsecureWebhookLocal = deps.allowInsecureWebhookLocal === true;
-  const db = markChanges(deps.db);
+  const listeners = new Set<(mark: string) => void>();
+  const db = markChanges(deps.db, (mark) => {
+    for (const wake of listeners) wake(mark);
+  });
   const tagSource = deps.tags;
   const tagsTtlMs = config.tagsTtlMs ?? TAGS_TTL_MS;
 
@@ -569,38 +568,28 @@ export function createServer(deps: {
       ? readTags(Math.min(TAGS_FRESH_MS, tagsTtlMs))
       : known;
   };
-  let spaceCache: {
-    at: number;
-    rows: Promise<[SpaceRow[], EveryGroups, { agents: ExternalAgentRow[]; access: ExternalAgentAccessRow[] }]>;
-  } | null = null;
-
-  /** The Spaces, the two groups for every Space, and local/external agents: read together in one trip. */
-  const readSpaces = () => {
-    if (!spaceCache || Date.now() - spaceCache.at > SPACE_TTL_MS) {
-      const rows = db.run([{ sql: SPACES_SQL }, { sql: EVERY_GROUPS_SQL }, { sql: EXTERNAL_AGENTS_SQL }]).then(
-        (data) => {
-          const [spaces, groups, external] = data as [
-            (Omit<SpaceRow, "resources"> & { referenced?: ReferencedRow[] })[],
-            EveryGroups,
-            { agents: ExternalAgentRow[]; access: ExternalAgentAccessRow[] },
-          ];
-          return [spaces.map(withReferenced), groups, external] as [
-            SpaceRow[],
-            EveryGroups,
-            { agents: ExternalAgentRow[]; access: ExternalAgentAccessRow[] },
-          ];
-        },
-      );
-      spaceCache = { at: Date.now(), rows };
-      rows.catch(() => {
-        if (spaceCache?.rows === rows) spaceCache = null;
-      });
-    }
-    return spaceCache.rows;
+  // Only the resource index is cached. Access, Space metadata and agent state are a single
+  // database trip, including when a different Function instance just changed them.
+  let references: { at: number; rows: Record<string, ReferencedRow[]> } | null = null;
+  const forgetReferences = () => {
+    references = null;
   };
-  const forgetSpaces = () => {
-    spaceCache = null;
-  };
+  async function readSpaces() {
+    const cached = references && Date.now() - references.at < REFERENCE_TTL_MS ? references.rows : null;
+    const [access, spaces, agents, refs] = (await db.run([
+      { sql: ACCESS_SQL },
+      { sql: SPACES_SQL },
+      { sql: EXTERNAL_AGENTS_SQL },
+      ...(cached ? [] : [{ sql: REFERENCES_SQL }]),
+    ])) as [unknown, Omit<SpaceRow, "resources">[], ExternalAgentRow[], Record<string, ReferencedRow[]>];
+    const index = cached ?? refs;
+    if (!cached) references = { at: Date.now(), rows: index };
+    return {
+      spaces: spaces.map((space) => withReferenced({ ...space, referenced: index[space.id] ?? [] })),
+      accessBySpace: await memberships(db, directory, access),
+      externalAgents: agents,
+    };
+  }
 
   /** A workspace starts with one Space, Home, so its owners have somewhere to post from the first read. */
   async function ensureHome(createdBy: string) {
@@ -612,7 +601,6 @@ export function createServer(deps: {
         params: [HOME_ID, createdBy],
       },
     ]);
-    forgetSpaces();
   }
 
   type Context = {
@@ -622,16 +610,16 @@ export function createServer(deps: {
     isOwner: boolean;
     spaces: SpaceRow[];
     roles: Map<string, Role>;
-    /** Who a Space's two Zo groups hold, for each Space the caller can see. */
-    members: Map<string, { editors: Set<string>; viewers: Set<string> }>;
+    /** Direct grants for each Space the caller can see. */
+    members: Map<string, Members>;
     /** What a person or agent is in a Space the caller can see: the same rule for both. */
     roleOf(spaceId: string, actorId: string): Role | null;
     /** What someone is in any Space as Zo holds it now, whether or not the caller can see that Space. */
-    standing(spaceId: string, actorId: string): Promise<Role | null>;
+    standing(spaceId: string, actorId: string): Role | null;
     /** The workspace's owners: Editors of every Space. */
     owners: Set<string>;
     /** Who was made a Viewer or an Editor of every Space. */
-    everywhere: { editors: Set<string>; viewers: Set<string> };
+    everywhere: Members;
     /** Whether the caller may change a Space and who is in it: an owner, or whoever made it. */
     manages(space: SpaceRow): boolean;
     /** Where the caller's Post goes when it names no Space: Home when they post there, else their first Space. */
@@ -655,8 +643,7 @@ export function createServer(deps: {
     const caller: Caller = behind
       ? { kind: "person", id: behind.id, via: { kind: "zo", label: `${behind.name}'s Zo agent` } }
       : given;
-    let [spaces, everyGroups, external] = initialSpaces;
-    const externalAgents = external.agents;
+    let { spaces, accessBySpace, externalAgents } = initialSpaces;
     const isAutomation = caller.via?.kind === "zo_automation";
     const person = caller.kind === "person" ? dir.people.find((p) => p.id === caller.id) : undefined;
     const agent =
@@ -673,43 +660,28 @@ export function createServer(deps: {
       });
     if (!spaces.some((space) => space.home)) {
       await ensureHome(caller.id);
-      [spaces, everyGroups, external] = await readSpaces();
+      ({ spaces, accessBySpace, externalAgents } = await readSpaces());
     }
     const boundSpaceId = typeof caller.boundSpaceId === "string" && caller.boundSpaceId ? caller.boundSpaceId : null;
     const isOwner = boundSpaceId ? false : person?.owner === true;
     const owners = new Set(dir.people.filter((p) => p.owner).map((p) => p.id));
-    const accessBySpace = new Map<string, ExternalAgentAccessRow[]>();
-    for (const row of external.access) {
-      const grants = accessBySpace.get(row.space_id);
-      if (grants) grants.push(row);
-      else accessBySpace.set(row.space_id, [row]);
-    }
-    async function membership(id: string, editor?: string | null, viewer?: string | null) {
-      const [editors, viewers] = await Promise.all([
-        editor ? directory.groupMembers(editor) : undefined,
-        viewer ? directory.groupMembers(viewer) : undefined,
-      ]);
-      // Directory sets are cached. Never add external agents to a shared set.
-      const held = { editors: new Set(editors), viewers: new Set(viewers) };
-      for (const row of accessBySpace.get(id) ?? []) {
-        if (row.role === "editor") held.editors.add(row.agent_id);
-        else if (row.role === "viewer") held.viewers.add(row.agent_id);
+    const membership = (id: string): Members => {
+      let held = accessBySpace.get(id);
+      if (!held) {
+        held = { editors: new Set(), viewers: new Set() };
+        accessBySpace.set(id, held);
       }
       return held;
-    }
-    const spaceMembers = (space: SpaceRow) => membership(space.id, space.editors_group_id, space.viewers_group_id);
+    };
     const candidates = boundSpaceId ? spaces.filter((s) => s.id === boundSpaceId) : spaces;
-    const [everywhere, memberships] = await Promise.all([
-      membership("*", everyGroups.editor, everyGroups.viewer),
-      Promise.all(candidates.map(spaceMembers)),
-    ]);
+    const everywhere = membership("*");
     /**
      * What someone is in a Space. Every Space has Editors and Viewers: its
      * two lists, whoever made it, the workspace's owners, and whoever was made
      * one in every Space. A person and an agent are placed by the same rule.
      * Home is a Space like any other, except that nobody is its maker.
      */
-    const roleIn = (space: SpaceRow, held: { editors: Set<string>; viewers: Set<string> }, id: string): Role | null =>
+    const roleIn = (space: SpaceRow, held: Members, id: string): Role | null =>
       owners.has(id) || everywhere.editors.has(id) || held.editors.has(id) || (!space.home && space.created_by === id)
         ? "editor"
         : held.viewers.has(id) || everywhere.viewers.has(id)
@@ -718,8 +690,8 @@ export function createServer(deps: {
     const manages = (space: SpaceRow) => isOwner || (!space.home && space.created_by === caller.id);
     const roles = new Map<string, Role>();
     const members: Context["members"] = new Map();
-    for (const [index, space] of candidates.entries()) {
-      const held = memberships[index]!;
+    for (const space of candidates) {
+      const held = membership(space.id);
       const role = boundSpaceId === space.id ? "editor" : roleIn(space, held, caller.id);
       if (!role) continue;
       roles.set(space.id, role);
@@ -801,15 +773,16 @@ export function createServer(deps: {
     }
     const me = actors.get(caller.id)!;
     const visible = [...roles.keys()];
+    const byId = new Map(spaces.map((space) => [space.id, space]));
     const roleOf = (spaceId: string, actorId: string) => {
-      const space = spaces.find((row) => row.id === spaceId);
+      const space = byId.get(spaceId);
       const held = members.get(spaceId);
       return space && held ? roleIn(space, held, actorId) : null;
     };
-    const standing = async (spaceId: string, actorId: string) => {
-      const space = spaces.find((row) => row.id === spaceId);
+    const standing = (spaceId: string, actorId: string) => {
+      const space = byId.get(spaceId);
       if (!space) return null;
-      return roleIn(space, await spaceMembers(space), actorId);
+      return roleIn(space, membership(space.id), actorId);
     };
     /** Everyone a Space has, people and agents, counted once each by what they are there. */
     function audienceOf(space: SpaceRow) {
@@ -1171,15 +1144,13 @@ export function createServer(deps: {
       for (const kind of FEED_NOTIFICATIONS) for (const id of raised[kind] ?? []) add(kind, id);
       if (event.newPost) for (const [id, level] of Object.entries(levels)) if (level === "all") add("post.created", id);
       const rows: { id: string; recipient: string; kind: FeedNotificationKind }[] = [];
-      await Promise.all(
-        [...reasons].map(async ([id, kinds]) => {
-          if (!(await ctx.standing(event.spaceId, id))) return;
-          const kind = strongestKind(
-            kinds.filter((one) => spaceLevelAllows(one, levels[id] ?? "default") && !off.includes(`${id} ${one}`)),
-          );
-          if (kind && isFeedNotification(kind)) rows.push({ id: crypto.randomUUID(), recipient: id, kind });
-        }),
-      );
+      for (const [id, kinds] of reasons) {
+        if (!ctx.standing(event.spaceId, id)) continue;
+        const kind = strongestKind(
+          kinds.filter((one) => spaceLevelAllows(one, levels[id] ?? "default") && !off.includes(`${id} ${one}`)),
+        );
+        if (kind && isFeedNotification(kind)) rows.push({ id: crypto.randomUUID(), recipient: id, kind });
+      }
       if (!rows.length) return;
       await db.run([
         // Being added to a Space is said once: an earlier telling of it gives way to this one.
@@ -1796,7 +1767,7 @@ export function createServer(deps: {
         notAsked(ctx, created, [...asked].filter((agentId) => !editor(agentId) && named.has(agentId)).slice(0, 3)),
       ]);
     }
-    if (created && refs.some((ref) => ref.kind === "resource")) forgetSpaces();
+    if (created && refs.some((ref) => ref.kind === "resource")) forgetReferences();
     // Whoever it tags is told, and so is whoever wrote the Post it answers and the one the thread began with.
     if (created) {
       await notify(
@@ -2852,7 +2823,7 @@ export function createServer(deps: {
     ])) as [{ id: string } | null];
     if (!deleted) throw actionNotFound("That Post is unavailable, or it isn't yours to delete.");
     // What the Post pointed at may leave its Space's page with it.
-    forgetSpaces();
+    forgetReferences();
     await sweepFiles();
     return deleted;
   }
@@ -2873,7 +2844,7 @@ export function createServer(deps: {
       },
     ])) as [{ id: string } | null];
     if (!moved) throw actionNotFound("That Post is unavailable, or it isn't yours to move.");
-    forgetSpaces();
+    forgetReferences();
     return moved;
   }
 
@@ -3246,41 +3217,7 @@ export function createServer(deps: {
         throw actionRefused("Another Space already uses that tag.", "Choose a different tag.");
       throw error;
     }
-    forgetSpaces();
-    // The Space already has its maker, the owners and whoever is in every Space; its two groups come
-    // next, for whoever it is shared with. Without them it still works, and they are made on the first share.
-    if (groups)
-      await ensureGroups({ id, name, editors_group_id: null, viewers_group_id: null }).catch((error) =>
-        console.error("space groups not made", error instanceof Error ? error.message : error),
-      );
     return { id, spaceId: id };
-  }
-
-  /**
-   * The two Zo groups behind a Space's Viewers and Editors, made the first
-   * time they are needed. Zo holds who is in them; the Space keeps their ids.
-   */
-  async function ensureGroups(space: Pick<SpaceRow, "id" | "name" | "editors_group_id" | "viewers_group_id">) {
-    if (space.editors_group_id && space.viewers_group_id)
-      return { editors: space.editors_group_id, viewers: space.viewers_group_id };
-    if (!groups) throw unavailable("Sharing a Space with chosen people");
-    const label = `Zo Feed: ${space.name.slice(0, 100)}`;
-    const [editors, viewers] = await Promise.all([
-      space.editors_group_id ?? groups.create(`${label} editors (${space.id.slice(-6)})`),
-      space.viewers_group_id ?? groups.create(`${label} viewers (${space.id.slice(-6)})`),
-    ]);
-    const [kept] = (await db.run([
-      {
-        sql: `update space set editors_group_id = coalesce(editors_group_id, $2),
-                viewers_group_id = coalesce(viewers_group_id, $3)
-              where id = $1
-              returning json_build_object('editors', editors_group_id, 'viewers', viewers_group_id)::text as data`,
-        params: [space.id, editors, viewers],
-      },
-    ])) as [{ editors: string; viewers: string } | null];
-    forgetSpaces();
-    if (!kept) throw actionNotFound("That Space is unavailable.");
-    return kept;
   }
 
   function requireSpace(ctx: Context, actorId: string) {
@@ -3321,7 +3258,6 @@ export function createServer(deps: {
         ],
       },
     ]);
-    forgetSpaces();
     return { id: space.id, spaceId: space.id };
   }
 
@@ -3394,30 +3330,17 @@ export function createServer(deps: {
   const wantedRole = (role: unknown): Role | null =>
     role === "collaborator" || role === "editor" ? "editor" : role === "viewer" ? "viewer" : null;
 
-  /**
-   * Puts someone in the editors group, the viewers group or neither. They are
-   * added before they are taken out, so a change of role never leaves them
-   * without what they had.
-   */
-  async function place(ids: { editors: string; viewers: string }, actor: CloudActor, want: Role | null) {
-    if (!groups) throw unavailable("Sharing a Space with chosen people");
-    const member: GroupMember = { type: actor.kind === "person" ? "user" : "agent", id: actor.id };
-    // Zo is asked afresh: the list may have been changed there since it was last read.
-    directory.forgetGroup(ids.editors);
-    directory.forgetGroup(ids.viewers);
-    const [editors, viewers] = await Promise.all([
-      directory.groupMembers(ids.editors),
-      directory.groupMembers(ids.viewers),
+  async function place(spaceId: string, actor: CloudActor, want: Role | null) {
+    if (isExternalAgentId(actor.id)) return setExternalAccess(actor.id, spaceId, want);
+    await db.run([
+      {
+        sql: want
+          ? `insert into space_access (space_id, actor_id, role) values ($1, $2, $3)
+           on conflict (space_id, actor_id) do update set role = excluded.role`
+          : `delete from space_access where space_id = $1 and actor_id = $2`,
+        params: want ? [spaceId, actor.id, want] : [spaceId, actor.id],
+      },
     ]);
-    try {
-      if (want === "editor" && !editors.has(actor.id)) await groups.add(ids.editors, member);
-      if (want === "viewer" && !viewers.has(actor.id)) await groups.add(ids.viewers, member);
-      if (want !== "editor" && editors.has(actor.id)) await groups.remove(ids.editors, member);
-      if (want !== "viewer" && viewers.has(actor.id)) await groups.remove(ids.viewers, member);
-    } finally {
-      directory.forgetGroup(ids.editors);
-      directory.forgetGroup(ids.viewers);
-    }
     if (want) await letCall(actor);
   }
 
@@ -3455,10 +3378,9 @@ export function createServer(deps: {
           params: [agentId, spaceId],
         },
       ]);
-    forgetSpaces();
   }
 
-  /** Makes someone a Viewer or an Editor of a Space, or neither, by moving them between its two Zo groups. */
+  /** Makes someone a Viewer or an Editor of a Space, or neither, in the workspace database. */
   async function setAccess(ctx: Context, raw: Record<string, unknown>, revoke: boolean) {
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const space = requireSpace(ctx, String(payload.rootSpaceId ?? payload.spaceId ?? ""));
@@ -3469,38 +3391,14 @@ export function createServer(deps: {
     const want = revoke ? null : wantedRole(payload.role);
     if (!revoke && !want) throw actionRefused("Choose Viewer or Editor.");
     const done = { personId: actor.id, spaceId: space.id, role: want };
-    if (isExternalAgentId(actor.id)) {
-      await setExternalAccess(actor.id, space.id, want);
-      return done;
-    }
-    if (!want && !space.editors_group_id && !space.viewers_group_id) return done;
     const had = ctx.roleOf(space.id, actor.id);
-    await place(await ensureGroups(space), actor, want);
+    await place(space.id, actor, want);
     // Someone given their first place in a Space is told. A change of role, or leaving, is not news to them.
-    if (want && !had && actor.kind === "person")
+    if (want && !had && actor.kind === "person") {
+      ctx.members.get(space.id)![want === "editor" ? "editors" : "viewers"].add(actor.id);
       await notify(ctx, { actorId: ctx.caller.id, spaceId: space.id, postId: null }, { "space.added": [actor.id] });
+    }
     return done;
-  }
-
-  /** The two Zo groups whose members are in every Space, made the first time someone is given that. */
-  async function ensureEveryGroups() {
-    const [, held] = await readSpaces();
-    if (held.editor && held.viewer) return { editors: held.editor, viewers: held.viewer };
-    if (!groups) throw unavailable("Adding someone to every Space");
-    const [editors, viewers] = await Promise.all([
-      held.editor ?? groups.create("Zo Feed: editors of every Space"),
-      held.viewer ?? groups.create("Zo Feed: viewers of every Space"),
-    ]);
-    const [, kept] = (await db.run([
-      {
-        sql: `insert into workspace_role (role, group_id) values ('editor', $1), ('viewer', $2)
-              on conflict (role) do nothing`,
-        params: [editors, viewers],
-      },
-      { sql: EVERY_GROUPS_SQL },
-    ])) as [null, Required<EveryGroups>];
-    forgetSpaces();
-    return { editors: kept.editor, viewers: kept.viewer };
   }
 
   /**
@@ -3516,13 +3414,7 @@ export function createServer(deps: {
     const want = wantedRole(payload.role);
     if (payload.role != null && !want) throw actionRefused("Choose Viewer, Editor or neither.");
     const done = { actorId: actor.id, everywhere: want };
-    if (isExternalAgentId(actor.id)) {
-      await setExternalAccess(actor.id, "*", want);
-      return done;
-    }
-    const [, held] = await readSpaces();
-    if (!want && !held.editor && !held.viewer) return done;
-    await place(await ensureEveryGroups(), actor, want);
+    await place("*", actor, want);
     return done;
   }
 
@@ -3576,16 +3468,11 @@ export function createServer(deps: {
               select json_build_object('posts', (select n from posts), 'deleted', (select count(*) from gone))::text as data`,
         params: [space.id],
       },
+      { sql: "delete from space_access where space_id = $1", params: [space.id] },
+      { sql: "delete from external_agent_access where space_id = $1", params: [space.id] },
+      { sql: "delete from space_access_import where space_id = $1", params: [space.id] },
     ])) as [{ posts: number }];
-    forgetSpaces();
-    // The Space is gone either way; a group Zo won't delete yet is left for its owner to see there.
-    for (const groupId of [space.editors_group_id, space.viewers_group_id]) {
-      if (!groupId || !groups) continue;
-      await groups
-        .retire(groupId)
-        .catch((error) => console.error("space group not removed", error instanceof Error ? error.message : error));
-      directory.forgetGroup(groupId);
-    }
+    forgetReferences();
     await sweepFiles();
     return { id: space.id, spaceId: space.id, posts: Number(counts.posts), artifacts: 0 };
   }
@@ -4024,7 +3911,6 @@ export function createServer(deps: {
         params: [id, everywhereRole],
       });
     await db.run(statements);
-    forgetSpaces();
     const fresh = await context(ctx.caller);
     const created = fresh.externalAgents.find((row) => row.id === id)!;
     const origin = config.publicOrigin ?? null;
@@ -4084,7 +3970,6 @@ export function createServer(deps: {
         params: [agentId, name, description, model, machineName, cwd, accessMode, paused, avatar],
       },
     ]);
-    forgetSpaces();
     const fresh = await context(ctx.caller);
     const updated = fresh.externalAgents.find((row) => row.id === agentId)!;
     return { agent: summaryOfExternal(fresh, updated) };
@@ -4124,7 +4009,6 @@ export function createServer(deps: {
       },
       { sql: `delete from external_agent where id = $1`, params: [agentId] },
     ]);
-    forgetSpaces();
     return { deleted: true, agentId };
   }
 
@@ -4229,7 +4113,6 @@ export function createServer(deps: {
       },
     ])) as [ExternalAgentRow | null, PullTurn[]];
     if (!agent) return null;
-    forgetSpaces();
     return { agent, turns };
   }
 
@@ -5289,7 +5172,6 @@ export function createServer(deps: {
             params: [newChatId, channelId, payload.externalChatId, chatTitle, isGroup, newSpaceId, computedHasGuests, JSON.stringify(participantIds)],
           },
         ])) as [unknown, ChannelChatRow];
-        forgetSpaces();
         chat = createdChat;
       }
     }
@@ -5870,7 +5752,7 @@ export function createServer(deps: {
         ],
       },
     ]);
-    forgetSpaces();
+    forgetReferences();
     return { ok: true, slug: siteSlug, title, url, postId: pid };
   }
 
@@ -6153,17 +6035,40 @@ export function createServer(deps: {
     return { removed: Boolean(removed) };
   }
 
-  /** The workspace's change count: it moves whenever anything in the feed changes, whoever changed it. */
   async function changeMark(): Promise<string> {
-    const [mark] = (await deps.db.run([
-      { sql: `select to_json(last_value::text || ':' || is_called::text)::text as data from change_mark` },
-    ])) as [string];
+    const [mark] = await deps.db.run([
+      { sql: `select to_json(mark::text)::text as data from feed_revision where singleton` },
+    ]);
+    if (typeof mark !== "string") throw new Error("Missing feed revision.");
     return mark;
+  }
+
+  // Subscribe before reading so a concurrent commit can't slip through. Reserve most of
+  // the Function's concurrency for normal requests. Other instances catch up on renewal.
+  async function watchChanges(after: string | null, signal: AbortSignal) {
+    if (listeners.size >= 4) return { mark: await changeMark(), live: false };
+    if (!after) return { mark: await changeMark(), live: true };
+    let wake!: (mark: string) => void;
+    const next = new Promise<string>(resolve => { wake = resolve; });
+    const stop = () => wake(after);
+    listeners.add(wake);
+    signal.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(stop, 4_000);
+    try {
+      const current = await changeMark();
+      if (current !== after || signal.aborted) return { mark: current, live: true };
+      return { mark: await next, live: true };
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      listeners.delete(wake);
+    }
   }
 
   return {
     handle,
     changeMark,
+    watchChanges,
     createDirectAttachment,
     authenticateExternalAgent,
     pollExternalAgent,

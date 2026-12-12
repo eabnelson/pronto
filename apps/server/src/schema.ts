@@ -484,6 +484,33 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create index channel_notification_space on channel_notification (space_id, created_at)`,
     ],
   },
+  {
+    name: "0016-space-access",
+    statements: [
+      // "*" is an explicit grant on current and future Spaces. Ownership and authorship stay implicit.
+      `create table space_access (
+        space_id text not null,
+        actor_id text not null,
+        role text not null check (role in ('editor','viewer')),
+        primary key (space_id, actor_id)
+      )`,
+      // Keep the exact cutover snapshot, including empty groups, independently of subsequent revocations.
+      `create table space_access_import (
+        space_id text primary key,
+        editors text[] not null,
+        viewers text[] not null,
+        imported_at timestamptz not null default now()
+      )`,
+    ],
+  },
+  {
+    name: "0017-committed-feed-revision",
+    statements: [
+      // Sequence values alone are visible before commit. Publish a cursor transactionally.
+      `create table feed_revision (singleton boolean primary key check (singleton), mark bigint not null)`,
+      `insert into feed_revision values (true, nextval('change_mark'))`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

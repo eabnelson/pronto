@@ -14,6 +14,7 @@
  * every member could do before agents were shown per person.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { migrateAccess } from "./access";
 import { zoAgents } from "./agents";
 import { createServer, type Caller, type Server } from "./core";
 import { migrate, zoDb, zoInvoke, type ZoClient } from "./db";
@@ -77,7 +78,7 @@ function serverFor(origin?: string): Promise<Server> {
             },
           },
           agents: zoAgents(zo),
-          groups: zoGroups(zo, CONFIG.workspaceId),
+          groups: zoGroups(zo),
           tags: zoTags(zo, CONFIG.workspaceId),
           ...(files ? { files } : {}),
         }),
@@ -416,6 +417,10 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
             },
           )
         : true;
+      if (caughtUp) {
+        const pending = await migrateAccess(db, directory, started + 30_000);
+        if (pending) return reply(200, { ok: true, left: pending, copiedFrom: [] });
+      }
       const filesLeft =
         caughtUp && files
           ? await moveFiles(db, files, {
@@ -438,7 +443,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
         ? ((await personFrom(bearer)) ?? (await server.authenticateExternalAgent(bearer))?.id ?? null)
         : null;
       if (!reader) return reply(401, { ok: false, message: "Sign in with Zo again." });
-      return reply(200, { mark: await server.changeMark() });
+      return reply(200, await server.watchChanges(url.searchParams.get("after"), request.signal));
     }
     if (request.method !== "POST" || !path.endsWith("/actions"))
       return reply(404, { ok: false, message: "Not found." });

@@ -75,8 +75,10 @@ export function watch(workspaceId: string, host: string, idToken: string): () =>
     if (!token || watched.get(workspaceId) !== current) return;
     const pending = new AbortController();
     current.pending = pending;
+    let live = false;
     try {
-      const response = await fetch(`https://${current.host}/changes`, {
+      const after = current.mark === null ? "" : `?after=${encodeURIComponent(current.mark)}`;
+      const response = await fetch(`https://${current.host}/changes${after}`, {
         headers: { authorization: `Bearer ${token}` },
         cache: "no-store",
         signal: AbortSignal.any([pending.signal, AbortSignal.timeout(10_000)]),
@@ -85,8 +87,9 @@ export function watch(workspaceId: string, host: string, idToken: string): () =>
         // That sign-in has ended; its stream will be opened again with a fresh one.
         for (const [id, value] of current.tokens) if (value === token) current.tokens.delete(id);
       } else if (response.ok) {
-        const { mark } = (await response.json()) as { mark?: unknown };
+        const { mark, live: supported } = (await response.json()) as { mark?: unknown; live?: unknown };
         if (typeof mark === "string" && !pending.signal.aborted) {
+          live = supported === true;
           if (current.mark !== null && mark !== current.mark) publish(workspaceId);
           else if (mark === current.mark) current.delay = Math.min(IDLE_MS, current.delay + WATCH_MS);
           current.mark = mark;
@@ -96,7 +99,9 @@ export function watch(workspaceId: string, host: string, idToken: string): () =>
       // A slow or missing answer is tried again on the next tick.
     }
     current.pending = null;
-    if (current.tokens.size && watched.get(workspaceId) === current) current.timer = setTimeout(tick, current.delay);
+    // Older servers and saturated instances return immediately. Keep adaptive polling for them.
+    if (current.tokens.size && watched.get(workspaceId) === current)
+      current.timer = setTimeout(tick, live ? 100 : current.delay);
   };
   if (!current.timer && !current.pending) void tick();
   return () => {

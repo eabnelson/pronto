@@ -278,8 +278,8 @@ describe("Spaces", () => {
     expect(gone.posts).toBe(1);
   });
 
-  test("a Space with Zo groups: Editors post, Viewers read, others see nothing", async () => {
-    // Seeded before the first read, as setup will make it: a Space whose two Zo groups decide access.
+  test("a legacy Space imports its Zo roles before serving posts or search results", async () => {
+    // Older installations kept both group ids on the Space.
     const fresh = await createLocalServer({
       directory: localDirectory(SAMPLE_WORKSPACE, { grp_editors: ["usr_sam"], grp_viewers: ["usr_jo"] }),
     });
@@ -336,7 +336,7 @@ describe("sharing a Space", () => {
     graph: { people: { id: string }[]; relationships: { personId: string; role: string; inheritedFrom: string[] }[] };
   };
 
-  test("every Space gets two groups, and its maker shares it from the app", async () => {
+  test("a maker can share a Space without creating Zo groups", async () => {
     const groups = localGroups();
     const fresh = await createLocalServer({ directory: localDirectory(SAMPLE_WORKSPACE, groups.groups), groups });
     const s = fresh.server;
@@ -346,7 +346,7 @@ describe("sharing a Space", () => {
       (await ask<FeedState>(caller, "cloud.state.read", { mode: "latest" })).actors.find((actor) => actor.id === id);
 
     const { id } = await ask<{ id: string }>(sam, "cloud.space.create", { name: "Board" });
-    expect(Object.keys(groups.groups)).toHaveLength(2);
+    expect(Object.keys(groups.groups)).toHaveLength(0);
     // Its Editors so far: its maker, and the workspace owner.
     expect(await sees(sam, id)).toMatchObject({ canPost: true, audience: { viewers: 0, editors: 2 } });
     expect(await sees(jo, id)).toBeUndefined();
@@ -375,8 +375,14 @@ describe("sharing a Space", () => {
     expect(await sees(jo, id)).toMatchObject({ canPost: false, audience: { viewers: 1, editors: 2 } });
     await share(sam, "usr_jo", "collaborator");
     expect((await sees(jo, id))?.canPost).toBe(true);
-    // Each person is in one group at a time.
-    expect(Object.values(groups.groups).filter((members) => members.includes("usr_jo"))).toHaveLength(1);
+    expect(
+      await fresh.db.run([
+        {
+          sql: "select json_agg(role)::text as data from space_access where space_id=$1 and actor_id='usr_jo'",
+          params: [id],
+        },
+      ]),
+    ).toEqual([["editor"]]);
     // An agent is shared with like a person.
     await share(sam, "agt_scout", "viewer");
     expect(await sees(scout, id)).toMatchObject({ canPost: false });
@@ -400,7 +406,7 @@ describe("sharing a Space", () => {
     expect(await sees(scout, id)).toBeDefined();
 
     await ask(sam, "cloud.space.delete", { actorId: id });
-    expect(Object.keys(groups.groups)).toHaveLength(0);
+    expect(await fresh.db.run([{ sql: "select to_json(count(*))::text as data from space_access" }])).toEqual([0]);
   });
 
   test("Home is the first Space: owners have it, and it is shared like any other", async () => {
@@ -427,7 +433,7 @@ describe("sharing a Space", () => {
 
     await share(alex, "usr_jo", "viewer");
     await share(alex, "agt_scout", "collaborator");
-    expect(Object.keys(groups.groups)).toHaveLength(3);
+    expect(Object.keys(groups.groups)).toEqual(["grp_agents"]);
     const after = (await s.handle(jo, "cloud.bootstrap", {})) as FeedState;
     expect(after.actors.find((actor) => actor.id === "home")).toMatchObject({
       canPost: false,
@@ -1487,6 +1493,23 @@ describe("notifications", () => {
 });
 
 describe("the change count", () => {
+  test("live readers wake on commit and catch up after a missed wake or a reconnect", async () => {
+    const { server: s, db } = await createLocalServer({ everywhere: EVERYONE });
+    await s.handle(alex, "cloud.bootstrap");
+    const controller = new AbortController();
+    const { mark } = await s.watchChanges(null, controller.signal);
+    const waits = Array.from({ length: 4 }, () => s.watchChanges(mark, controller.signal));
+    expect(await s.watchChanges(mark, controller.signal)).toEqual({ mark, live: false });
+    await s.handle(scout, "cloud.post.create", { clientId: crypto.randomUUID(), text: "Posted from Zo" });
+    for (const pending of waits) expect((await pending).mark).not.toBe(mark);
+    const other = createServer({ db, directory: localDirectory(), config: { workspaceId: LOCAL_WORKSPACE_ID } });
+    const caughtUp = await other.watchChanges(mark, controller.signal);
+    expect(caughtUp).toEqual({ mark: await s.changeMark(), live: true });
+    const cancelled = s.watchChanges(caughtUp.mark, controller.signal);
+    controller.abort();
+    expect(await cancelled).toEqual(caughtUp);
+  });
+
   test("moves when anyone changes the feed, an agent included, and stays put for reads", async () => {
     const { server: s } = await createLocalServer({ everywhere: EVERYONE });
     // A first read may set the workspace up; after that, reading changes nothing.

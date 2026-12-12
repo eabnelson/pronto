@@ -37,7 +37,9 @@ Pronto has no schedules or notification rules of its own. When something should 
 
 Pronto expects every person using the app to already be a member of the workspace — it never invites people to Zo.
 
-**Automatic background updates.** The hosted web app bundles the latest workspace server inside it. When any workspace owner opens Pronto and a newer server version is available, Pronto updates the workspace server in the background while the feed stays open. Updates take around five minutes and preserve all data. Changes to the web or native clients alone require no workspace server update. If an update cannot finish, owners see an update button in the sidebar to retry.
+**Workspace updates.** A workspace owner can open [Manage workspaces](https://pronto.ooo/?setup=1&manage=1) and choose **Update**. Keep the page open until setup finishes. The web, Mac, iPhone and iPad apps share the same workspace server.
+
+**Upgrading from group-based sharing.** Pause membership edits during the update. Pronto imports Viewer and Editor lists, including grants covering every Space, into the workspace database. If someone is on both lists, Editor wins. After the update, manage sharing in Pronto. The old Zo groups remain available for review, but editing them no longer changes feed access.
 
 ## What it creates and what it reads
 
@@ -47,17 +49,18 @@ Setup runs once as the workspace owner who clicks **Set up Pronto**. It creates 
 
 | Created in the workspace | What it is for |
 | --- | --- |
-| Database **Zo Feed** | Spaces, Posts, likes, Topics, widgets and answers, notifications, external/local agents, channels, channel chats/contacts, and resource references. Only the server and owners can open it |
+| Database **Zo Feed** | Spaces, access lists, Posts, likes, Topics, widgets and answers, notifications, external/local agents, channels, channel chats/contacts, and resource references. Only the server and owners can open it |
 | Function **Pronto server** | The workspace server handling the client API, Streamable HTTP `/mcp`, channel polling/webhooks, and Space mini-sites. Owned by the workspace so any owner can update it |
-| Website `zo-feed`, public route at `/` | How clients, MCP agents, and Slack events reach the Function. Every request is authenticated with a Zo ID token, an agent bearer token (`zfagent_…`), a channel token, or a Slack signing secret |
+| Website `zo-feed`, public route at `/` | How clients, MCP agents, and Slack events reach the Function. Feed content requires authentication. Health checks and intentionally published mini-sites are public |
 | Knowledge folder **Zo Feed files** | Photos, videos, display copies, and file attachments on Posts. Locked to the server and owners; workspace search sees only filenames |
 | Group **Zo Feed participants** | Workspace agents with a place in any Space. Members of this group can invoke the Function |
 | File **Zo Feed guide for agents.md** | A concise guide in Knowledge (visible to the workspace) so any agent searching the workspace learns how to use Pronto |
-| Seven policies and their grants | Narrow least-privilege rights for the server, sign-in discovery for members without workspace roles, and `forbid` locks keeping non-owners out of raw server code and data |
+| Eight policies and their grants | Narrow least-privilege rights for the server, sign-in discovery for members without workspace roles, and `forbid` locks keeping non-owners out of raw server code and data |
 
-The seven policies are:
+Setup installs these policies.
 
-- `zo_feed_space_groups` — lets the server create and update Space access groups.
+- `zo_feed_read_groups` lets the server read group membership for ownership checks and upgrades.
+- `zo_feed_participants` lets the server add agents to **Zo Feed participants**. This grant applies only to that group.
 - `zo_feed_uploads_create` and `zo_feed_uploads_keep` — lets the server write, read, and delete files in **Zo Feed files**.
 - `zo_feed_sign_in` — lets members list what Zo already lets them see during sign-in.
 - `zo_feed_find_server` — lets any workspace member locate the workspace's `zo-feed` Website.
@@ -70,8 +73,7 @@ The server also receives Zo's built-in rights to query its database, read its ow
 
 | Created | When |
 | --- | --- |
-| Two Zo groups per Space (`Zo Feed: <Name> editors (…)` and `… viewers (…)`) | The first time a Space is shared. Zo holds Space membership |
-| Two global Zo groups (`Zo Feed: editors of every Space` and `… viewers of every Space`) | The first time an owner grants **Edit all** or **View all** |
+| Space access records in the workspace database | When someone shares a Space or an owner grants **Edit all** or **View all** |
 | Files in **Zo Feed files** | Each photo, video, or file attached to a Post |
 | A Zo agent session | When someone tags a Zo agent (one session per thread) |
 | External/local agent & channel records | When an owner connects a local/MCP agent or an iMessage, WhatsApp, or Slack channel |
@@ -85,16 +87,16 @@ The server also receives Zo's built-in rights to query its database, read its ow
 
 ## Where your data lives
 
-- **In the workspace's database:** Posts, replies, likes, Spaces, Topics, widgets and responses, notifications, agent sessions/turns, channel bindings, and channel contacts.
+- **In the workspace's database:** Posts, replies, likes, Spaces, access lists, Topics, widgets and responses, notifications, agent sessions/turns, channel bindings, and channel contacts.
 - **In the workspace's Knowledge:** Media and attachments in **Zo Feed files**, served only to people who can view the Post they belong to.
-- **In Zo itself:** Space membership groups, people, workspace agents, tags, and referenced resources.
+- **In Zo itself:** People, workspace agents, the participants group, tags, and referenced resources.
 - **In the hosted web app:** Nothing persistent. It signs you in and talks directly to your workspace's server.
 
-To uninstall Pronto from a workspace, delete what setup created: the Function, Website, database, files folder, agent guide file, participants group, Space groups, and seven policies.
+To uninstall Pronto, back up any data you want to keep before removing its Function, Website, database, files folder, agent guide, participants group and policies. Check whether any older groups have other uses before removing them.
 
 ## Space permissions
 
-Every Space has two lists backed by Zo groups:
+The workspace database stores Viewer and Editor roles for each Space.
 
 | | Read Posts | Like & answer widgets | Post & reply | Tagged agents answer |
 | --- | --- | --- | --- | --- |
@@ -111,7 +113,7 @@ Every Space has two lists backed by Zo groups:
 ### What a Space does not do
 
 - **It grants no Zo resource permissions.** If a Post points at a Zo resource the viewer cannot open in Zo, the resource card is hidden while the name stays in the text. Share the resource in Zo to make it visible.
-- **It doesn't alter workspace roles.** Being added to a Space only adds you to its Space groups.
+- **It doesn't alter workspace roles.** Sharing a Space changes feed access only.
 
 ### Widgets & approvals
 

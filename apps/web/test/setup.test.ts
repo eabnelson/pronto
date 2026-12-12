@@ -32,7 +32,13 @@ function unzipOne(archive: Uint8Array): { name: string; text: string } {
 }
 
 type Row = Record<string, unknown> & { id: string };
-type Grant = { assignee: { type: string; id: string }; scope: { type: string; id: string }; policy_ids: string[] };
+type Grant = {
+  id?: string;
+  revision?: number;
+  assignee: { type: string; id: string };
+  scope: { type: string; id: string };
+  policy_ids: string[];
+};
 
 /** A made-up Zo workspace that answers the actions setup uses, and counts what it was asked to make. */
 function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
@@ -334,6 +340,13 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
           query,
         );
       }
+      case "zo.grant.update": {
+        const grant = state.grants.find((row) => row.id === input.grant_id)!;
+        if (input.expected_revision !== grant.revision) throw refuse(409, "conflict");
+        grant.policy_ids = input.policy_ids as string[];
+        grant.revision = grant.revision! + 1;
+        return { id: grant.id, revision: grant.revision };
+      }
       case "zo.grant.create": {
         state.grants.push({
           assignee: input.assignee as Grant["assignee"],
@@ -545,9 +558,10 @@ describe("setting up a workspace", () => {
     expect(Object.keys(custom).sort()).toEqual([
       "zo_feed_data_locked",
       "zo_feed_find_server",
+      "zo_feed_participants",
+      "zo_feed_read_groups",
       "zo_feed_server_locked",
       "zo_feed_sign_in",
-      "zo_feed_space_groups",
       "zo_feed_uploads_create",
       "zo_feed_uploads_keep",
     ]);
@@ -571,10 +585,14 @@ describe("setting up a workspace", () => {
         "policy_zo_permissions_read",
         "policy_zo_tags_read",
         "policy_zo_workspace_view",
-        custom.zo_feed_space_groups,
+        custom.zo_feed_read_groups,
         custom.zo_feed_uploads_create,
       ].sort(),
     );
+    expect(policiesAt(state.grants, fn, state.groups[2]!.id)).toEqual([custom.zo_feed_participants]);
+    const participant = state.policies.find((row) => row.id === custom.zo_feed_participants)!;
+    expect(String(participant.cedar_text)).toContain("zo.group.add_member");
+    expect(JSON.stringify(state.policies)).not.toMatch(/zo\.group\.(create|delete|remove_member)/);
     expect(policiesAt(state.grants, state.groups[2]!.id, fn)).toEqual([
       "policy_zo_functions_use",
       "policy_zo_functions_view",
@@ -587,7 +605,7 @@ describe("setting up a workspace", () => {
     // Only owners and the server open the feed's data and files.
     expect(policiesAt(state.grants, "res_members", state.databases[0]!.id)).toEqual([custom.zo_feed_data_locked]);
     expect(policiesAt(state.grants, "res_members", state.folders[0]!.id)).toEqual([custom.zo_feed_data_locked]);
-    expect(state.grants).toHaveLength(11);
+    expect(state.grants).toHaveLength(12);
     expect(state.files.map((file) => [file.parent, file.name])).toEqual([
       ["/workspace", "Zo Feed guide for agents.md"],
     ]);
@@ -625,8 +643,21 @@ describe("setting up a workspace", () => {
     expect(zo.state.functions).toHaveLength(1);
     expect(zo.state.folders).toHaveLength(1);
     expect(zo.state.groups).toHaveLength(3);
-    expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(7);
-    expect(zo.state.grants).toHaveLength(11);
+    expect(zo.state.policies.filter((row) => row.workspace_id === WORKSPACE)).toHaveLength(8);
+    expect(zo.state.grants).toHaveLength(12);
+  });
+
+  test("upgrading drops only the old Function group-management permission", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    const grant = zo.state.grants.find((row) => row.assignee.type === "function" && row.scope.type === "workspace")!;
+    const keep = [...grant.policy_ids];
+    zo.state.policies.push({ id: "old_groups", workspace_id: WORKSPACE, template_ids: ["zo_feed_space_groups"] });
+    Object.assign(grant, { id: "legacy_grant", revision: 1 });
+    grant.policy_ids.push("old_groups");
+    expect((await run(zo.deps())).progress.state).toBe("ready");
+    expect(grant.policy_ids).toEqual(keep);
+    expect(grant.revision).toBe(2);
   });
 
   test("a grant that lost a policy gets only that policy back", async () => {
@@ -635,8 +666,8 @@ describe("setting up a workspace", () => {
     const grant = zo.state.grants.find((row) => row.policy_ids.includes("policy_zo_database_migrate"))!;
     grant.policy_ids = ["policy_zo_database_execute"];
     await run(zo.deps());
-    expect(zo.state.grants).toHaveLength(12);
-    expect(zo.state.grants[11]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
+    expect(zo.state.grants).toHaveLength(13);
+    expect(zo.state.grants[12]!.policy_ids).toEqual(["policy_zo_database_migrate"]);
   });
 
   test("another app's first owner sign-in teaches the server to take both apps", async () => {
@@ -652,7 +683,7 @@ describe("setting up a workspace", () => {
     expect(zo.state.routes).toHaveLength(1);
     expect(zo.state.routes[0]!.target.deployment_id).toBe(zo.state.functions[0]!.active_deployment_id);
     expect(zo.state.databases).toHaveLength(1);
-    expect(zo.state.grants).toHaveLength(11);
+    expect(zo.state.grants).toHaveLength(12);
 
     // The first app still works, and asking from it again does not build anything.
     zo.state.made.length = 0;

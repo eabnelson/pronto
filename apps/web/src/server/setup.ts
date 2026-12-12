@@ -11,7 +11,7 @@ export type SetupAnswer =
   | { state: "not_owner" }
   | { state: "failed"; message: string; cursor: string };
 
-type Sealed = { who: string; workspace: string; cursor: SetupCursor };
+type Sealed = { who: string; workspace: string; template: string; cursor: SetupCursor };
 /** A setup left alone this long starts over, which makes nothing twice. */
 const KEEP_MS = 2 * 60 * 60_000;
 
@@ -25,9 +25,16 @@ const KEEP_MS = 2 * 60 * 60_000;
  */
 export async function setupStep(session: Session, workspaceId: string, given: unknown): Promise<SetupAnswer> {
   const kept = typeof given === "string" && given ? await unseal<Sealed>(given) : null;
-  const cursor = kept && kept.who === session.person.id && kept.workspace === workspaceId ? kept.cursor : {};
+  const template = installMark(SERVER_DIGEST);
+  const cursor =
+    kept && kept.template === template && kept.who === session.person.id && kept.workspace === workspaceId
+      ? kept.cursor
+      : {};
   const keep = (next: SetupCursor) =>
-    seal({ who: session.person.id, workspace: workspaceId, cursor: next } satisfies Sealed, Date.now() + KEEP_MS);
+    seal(
+      { who: session.person.id, workspace: workspaceId, template, cursor: next } satisfies Sealed,
+      Date.now() + KEEP_MS,
+    );
 
   const progress = await advanceSetup(
     {
@@ -46,7 +53,7 @@ export async function setupStep(session: Session, workspaceId: string, given: un
         });
         const body = (await response.json().catch(() => ({}))) as { left?: unknown; copiedFrom?: unknown };
         if (!response.ok || typeof body.left !== "number")
-          throw new Error("The workspace's server did not move its files.");
+          throw new Error("The workspace's server could not finish migrating access and files. Retry setup.");
         return {
           left: body.left,
           copiedFrom: Array.isArray(body.copiedFrom) ? body.copiedFrom.filter((id) => typeof id === "string") : [],
@@ -67,9 +74,7 @@ export async function setupStep(session: Session, workspaceId: string, given: un
 }
 
 export type ResetAnswer =
-  | { state: "reset"; cursor: string }
-  | { state: "not_owner" }
-  | { state: "failed"; message: string };
+  { state: "reset"; cursor: string } | { state: "not_owner" } | { state: "failed"; message: string };
 
 /** Removes the workspace's existing Zo Feed data and returns a sealed fresh-setup cursor. */
 export async function resetSetup(session: Session, workspaceId: string): Promise<ResetAnswer> {
@@ -82,7 +87,12 @@ export async function resetSetup(session: Session, workspaceId: string): Promise
   );
   if (result.state !== "reset") return result;
   const cursor = await seal(
-    { who: session.person.id, workspace: workspaceId, cursor: { fresh: true } } satisfies Sealed,
+    {
+      who: session.person.id,
+      workspace: workspaceId,
+      template: installMark(SERVER_DIGEST),
+      cursor: { fresh: true },
+    } satisfies Sealed,
     Date.now() + KEEP_MS,
   );
   return { state: "reset", cursor };

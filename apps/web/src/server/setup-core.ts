@@ -57,6 +57,7 @@ export type SetupDeps = {
 
 type Ids = {
   databaseId: string;
+  legacyGroupPolicy?: string;
   functionId: string;
   /** Earlier protected servers, removed once the Website points at the new one. */
   retiring?: string[];
@@ -161,15 +162,9 @@ const permit = (id: string, actions: string[], when = "") =>
   `@id("${id}") permit(principal in ?principal, action in [${actions.map(action).join(", ")}], resource in ?resource)${when};`;
 /** The narrow policies setup makes, each found again by its template id. */
 const POLICIES = {
-  // The server makes and changes the two groups behind each Space.
-  zo_feed_space_groups: permit("zo_feed_space_groups", [
-    "zo.group.create",
-    "zo.group.add_member",
-    "zo.group.remove_member",
-    "zo.group.delete",
-    "zo.group.get",
-    "zo.group.list_members",
-  ]),
+  // Owners and legacy group members are read from Zo. Only the participants group can be changed.
+  zo_feed_read_groups: permit("zo_feed_read_groups", ["zo.group.list_members"]),
+  zo_feed_participants: permit("zo_feed_participants", ["zo.group.get", "zo.group.add_member"]),
   // The server puts a Post's files in the uploads folder, reads them back and removes them.
   zo_feed_uploads_create: permit("zo_feed_uploads_create", ["zo.file.prepare_create", "zo.file.create"]),
   zo_feed_uploads_keep: permit("zo_feed_uploads_keep", ["zo.file.read", "zo.file.delete"]),
@@ -242,7 +237,7 @@ const POLICIES = {
  * Changes when setup's own steps do (what it makes and grants), so an owner's
  * app updates a workspace whose server code is unchanged. Raise it with them.
  */
-export const SETUP_REVISION = 3;
+export const SETUP_REVISION = 4;
 /** What a server reports as its template: the server's code and the setup that installed it. */
 export function installMark(serverDigest: string): string {
   return createHash("sha256").update(`${serverDigest}:${SETUP_REVISION}`).digest("hex").slice(0, 16);
@@ -523,7 +518,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
         "policy_zo_agents_use",
         "policy_zo_permissions_read",
         "policy_zo_tags_read",
-        policy.zo_feed_space_groups,
+        policy.zo_feed_read_groups,
         // Zo checks a new file at the workspace as well as at its folder.
         policy.zo_feed_uploads_create,
       ],
@@ -533,6 +528,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
       scope: { type: "folder", id: folder.id },
       policies: [policy.zo_feed_uploads_create, policy.zo_feed_uploads_keep],
     },
+    { assignee: server, scope: { type: "group", id: agents.id }, policies: [policy.zo_feed_participants] },
     // An earlier setup's protected database and folder: the server reads them to copy everything across, and
     // removes each old file it has moved. Only their maker sees them, and only they can grant this.
     ...(oldDatabase
@@ -566,6 +562,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
   ];
   type Grant = { assignee: Ref; scope: Ref; policy_ids?: string[] };
   const held = new Map<string, Set<string>>();
+  const legacy = known.get("zo_feed_space_groups");
   const key = (assignee: Ref, scope: Ref) => `${assignee.type}:${assignee.id}>${scope.type}:${scope.id}`;
   for (const assignee of [server, everyone, { type: "group", id: agents.id }])
     for (const grant of await all<Grant>(zo, "zo.grant.list", { workspace_id: workspaceId }, "grants", {
@@ -582,6 +579,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
 
   return {
     databaseId: database.id,
+    ...(legacy && held.get(key(server, workspace))?.has(legacy) ? { legacyGroupPolicy: legacy } : {}),
     functionId: fn.id,
     ...(retiring.length ? { retiring } : {}),
     ...(oldDatabase ? { movingFrom: oldDatabase.id } : {}),
@@ -656,6 +654,52 @@ async function move(deps: SetupDeps, workspaceId: string, ids: Ids, cursor: Setu
   const version = cursor.version!;
   const moved = await deps.move(ids.host, workspaceId);
   const gone = () => undefined;
+  // After the new Function takes over, remove only its old workspace-wide group management
+  // policy. Preserve every other policy, boundary and expiry on a shared grant.
+  if (ids.legacyGroupPolicy) {
+    const assignee = { type: "function", id: ids.functionId };
+    const scope = { type: "workspace", id: workspaceId };
+    type Grant = {
+      id: string;
+      revision: number;
+      scope: Ref;
+      assignee: Ref;
+      policy_ids: string[];
+      role_ids?: string[];
+      activation?: string;
+      expires_at?: string | null;
+      boundary_policy_ids?: string[];
+      local_boundary_policy_ids?: string[];
+    };
+    const grants = await all<Grant>(zo, "zo.grant.list", { workspace_id: workspaceId }, "grants", {
+      filter: { assignee, scope },
+    });
+    for (const grant of grants) {
+      if (
+        grant.scope.type !== scope.type ||
+        grant.scope.id !== scope.id ||
+        grant.assignee.type !== assignee.type ||
+        grant.assignee.id !== assignee.id ||
+        !grant.policy_ids.includes(ids.legacyGroupPolicy)
+      )
+        continue;
+      const policy_ids = grant.policy_ids.filter((id) => id !== ids.legacyGroupPolicy);
+      const { role_ids, activation, expires_at, boundary_policy_ids, local_boundary_policy_ids } = grant;
+      const ref = { grant_id: grant.id, expected_revision: grant.revision, scope };
+      if (policy_ids.length || role_ids?.length || boundary_policy_ids?.length || local_boundary_policy_ids?.length)
+        await zo("zo.grant.update", {
+          ...ref,
+          assignee,
+          policy_ids,
+          role_ids,
+          activation,
+          expires_at,
+          boundary_policy_ids,
+          local_boundary_policy_ids,
+        });
+      else await zo("zo.grant.revoke", ref);
+    }
+  }
   if (moved.left > 0) {
     const stuck = moved.left >= (cursor.moveLeft ?? Infinity) ? (cursor.moveStuck ?? 0) + 1 : 0;
     // Files that won't move stay where they are, still served, and are tried again on the next visit.
@@ -718,7 +762,7 @@ export async function advanceSetup(
       const { version, source } = sourceFor(deps, ids, workspaceId, clientsFor(deps, health));
       // Already this server, for this workspace, accepting this app: only an unfinished move is left, if that.
       if (health?.serves && health.version === version)
-        return health.moving || ids.movingFrom || ids.retiringFolder || ids.retiring?.length
+        return health.moving || ids.legacyGroupPolicy || ids.movingFrom || ids.retiringFolder || ids.retiring?.length
           ? working({ ids, version }, "move")
           : { state: "ready", host: ids.host, version };
       const archive = zipOne("main.mjs", Buffer.from(source, "utf8"));

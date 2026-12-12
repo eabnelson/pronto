@@ -27,6 +27,8 @@ const TABLES: { name: string; order: string; where?: string; depth?: true }[] = 
       and (t.preview_of is null or exists (select 1 from file o where o.id = t.preview_of and o.store_file_id is not null))`,
   },
   { name: "workspace_role", order: "t.role" },
+  { name: "space_access", order: "t.space_id, t.actor_id" },
+  { name: "space_access_import", order: "t.space_id" },
   { name: "notification", order: "t.id" },
   { name: "notification_space", order: "t.person_id, t.space_id" },
   { name: "notification_off", order: "t.person_id, t.kind" },

@@ -22,12 +22,20 @@ const WITH_WRITES = /^\s*with\b[\s\S]*\b(insert|update|delete)\b/i;
  * app, an agent calling the Function by itself, or the server on its own. The
  * apps watch the count and read again when it moves.
  */
-export function markChanges(db: Db): Db {
+export function markChanges(db: Db, committed: (mark: string) => void): Db {
   return {
     migrate: (statements) => db.migrate(statements),
     async run(statements) {
       if (!statements.some(({ sql }) => WRITES.test(sql) || WITH_WRITES.test(sql))) return db.run(statements);
-      const out = await db.run([...statements, { sql: `select null::text as data from nextval('change_mark')` }]);
+      const out = await db.run([
+        ...statements,
+        {
+          sql: `update feed_revision set mark = nextval('change_mark') where singleton
+              returning to_json(mark::text)::text as data`,
+        },
+      ]);
+      const mark = out[statements.length];
+      if (typeof mark === "string") committed(mark);
       return out.slice(0, statements.length);
     },
   };

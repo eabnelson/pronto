@@ -25,18 +25,9 @@ export interface Directory {
 
 export type GroupMember = { type: "user" | "agent"; id: string };
 
-/**
- * Makes and changes the Zo groups behind Viewers and Editors: each Space's two,
- * and the two for every Space. The server does this with its own identity, to
- * groups it made (their ids are kept in its database) and to the one group the
- * install names for agents that use the feed.
- */
+/** Only participating Zo agents need a group to invoke the Function. */
 export interface GroupAdmin {
-  create(name: string): Promise<string>;
   add(groupId: string, member: GroupMember): Promise<void>;
-  remove(groupId: string, member: GroupMember): Promise<void>;
-  /** Empties the group and deletes it. Zo keeps a group that still holds grants; that is not an error here. */
-  retire(groupId: string): Promise<void>;
 }
 
 const TTL_MS = 60_000;
@@ -65,8 +56,10 @@ async function pages<T>(zo: ZoClient, action: string, input: unknown, key: strin
       limit: 200,
       ...(cursor ? { cursor } : {}),
     });
-    rows.push(...((result[key] as T[] | undefined) ?? []));
+    if (!Array.isArray(result[key])) throw new Error("Incomplete Zo directory response.");
+    rows.push(...(result[key] as T[]));
     if (typeof result.next_cursor !== "string" || !result.next_cursor) break;
+    if (page === 19 || cursor === result.next_cursor) throw new Error("Incomplete Zo directory pagination.");
     cursor = result.next_cursor;
   }
   return rows;
@@ -87,32 +80,24 @@ type ZoAgent = {
 };
 type ZoGroupMember = { member?: { type?: string; id?: string } };
 
-export function zoGroups(zo: ZoClient, workspaceId: string): GroupAdmin {
+export function zoGroups(zo: ZoClient): GroupAdmin {
   const revision = async (groupId: string) =>
     (await zoInvoke<{ revision: number }>(zo, "zo.group.get", { group_id: groupId })).revision;
   // A change names the revision it expects, so one made at the same moment by someone else is tried once more.
-  const change = async (action: string, groupId: string, member: GroupMember) => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await zoInvoke(zo, action, { group_id: groupId, expected_revision: await revision(groupId), member });
-        return;
-      } catch (error) {
-        if (attempt >= 1) throw error;
-      }
-    }
-  };
   return {
-    async create(name) {
-      return (await zoInvoke<{ id: string }>(zo, "zo.group.create", { workspace_id: workspaceId, name })).id;
-    },
-    add: (groupId, member) => change("zo.group.add_member", groupId, member),
-    remove: (groupId, member) => change("zo.group.remove_member", groupId, member),
-    async retire(groupId) {
-      const rows = await pages<ZoGroupMember>(zo, "zo.group.list_members", { group_id: groupId }, "members");
-      for (const row of rows)
-        if (row.member?.id && (row.member.type === "user" || row.member.type === "agent"))
-          await change("zo.group.remove_member", groupId, { type: row.member.type, id: row.member.id });
-      await zoInvoke(zo, "zo.group.delete", { group_id: groupId, expected_revision: await revision(groupId) });
+    async add(groupId, member) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await zoInvoke(zo, "zo.group.add_member", {
+            group_id: groupId,
+            expected_revision: await revision(groupId),
+            member,
+          });
+          return;
+        } catch (error) {
+          if (attempt >= 1) throw error;
+        }
+      }
     },
   };
 }
@@ -127,7 +112,12 @@ export function zoDirectory(
     if (!read) {
       read = cached(async () => {
         const rows = await pages<ZoGroupMember>(zo, "zo.group.list_members", { group_id: groupId }, "members");
-        return new Set(rows.map((row) => row.member?.id ?? "").filter(Boolean));
+        return new Set(
+          rows.map((row) => {
+            if (!row.member?.id) throw new Error("Incomplete Zo group member.");
+            return row.member.id;
+          }),
+        );
       });
       groups.set(groupId, read);
     }
