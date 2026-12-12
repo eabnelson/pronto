@@ -1,4 +1,5 @@
 import { renderOgMeta } from "./og";
+import { PROJECT_URL } from "../shared/pronto-mac-release";
 
 const PRONTO_LOGO_SVG = `<svg width="32" height="25" viewBox="16 48 224 160" aria-hidden="true">
   <path d="M 159.8 55.86 C 155.47 56.06 147.29 56.44 141.63 56.7 C 128.57 57.3 114.27 57.26 90.94 56.57 C 80.12 56.25 70.04 56.16 66.63 56.36 C 47.75 57.48 34.96 66.38 28.66 82.79 C 27.08 86.91 25.44 93.46 24.62 98.99 C 23.8 104.5 23.79 152.95 24.6 159.87 C 26.14 172.92 28.27 181.91 31.14 187.36 C 35.61 195.88 46.25 200.38 61.92 200.37 C 64.93 200.37 73.4 199.99 80.75 199.53 C 88.1 199.07 99.13 198.48 105.28 198.22 C 111.42 197.96 117.92 197.64 119.73 197.51 C 121.54 197.38 137.5 197.1 155.2 196.88 C 172.91 196.67 189.56 196.28 192.21 196.01 C 201.17 195.11 209.85 193.02 214.55 190.64 C 219.51 188.12 224.82 183.32 227.25 179.17 C 228.91 176.34 230.39 172.33 231.26 168.28 C 232.25 163.64 232.25 150.05 231.24 130.97 C 229.2 92.37 226.89 74.74 222.83 66.72 C 221.27 63.64 218.15 60.45 215.48 59.19 C 212.75 57.91 208.14 56.89 202.29 56.28 C 196.43 55.66 169.65 55.4 159.8 55.86 Z" fill="var(--btn-fg)"/>
@@ -343,7 +344,7 @@ ${renderOgMeta({ path: "/" })}
           </div>
           <nav class="action-group" aria-label="Links and appearance">
             <a class="util-btn" href="/docs">Docs</a>
-            <a class="util-btn" href="https://github.com/eabnelson/pronto" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a class="util-btn" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer">GitHub</a>
             <button id="theme-btn" class="util-btn theme-btn" type="button" aria-label="Switch color theme" title="Switch color theme">${SUN_ICON_SVG}${MOON_ICON_SVG}</button>
           </nav>
         </div>

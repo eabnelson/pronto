@@ -33,11 +33,6 @@
       "permanent": false
     },
     {
-      "source": "/download",
-      "destination": "https://downloads.pronto.ooo/mac/Pronto.dmg",
-      "permanent": false
-    },
-    {
       "source": "/download/appcast.xml",
       "destination": "https://downloads.pronto.ooo/mac/appcast.xml",
       "permanent": false

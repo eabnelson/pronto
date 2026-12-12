@@ -40,7 +40,7 @@ import { CALLBACK_PATH, CLIENT_ID, ORIGIN, revoke, tokenRequest, ZO_AUTH, zoSess
 import {
   PRONTO_MAC_APPCAST_URL,
   PRONTO_MAC_DOWNLOAD_PATH,
-  PRONTO_MAC_DOWNLOAD_URL,
+  macInstaller,
   PRONTO_MAC_FEED_PATH,
 } from "./shared/pronto-mac-release";
 
@@ -134,7 +134,10 @@ app.get("/app", (c) => {
   return c.redirect("/", 307);
 });
 
-app.get(PRONTO_MAC_DOWNLOAD_PATH, (c) => c.redirect(PRONTO_MAC_DOWNLOAD_URL, 307));
+app.get(PRONTO_MAC_DOWNLOAD_PATH, async (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.redirect(await macInstaller(), 307);
+});
 app.get(PRONTO_MAC_FEED_PATH, (c) => c.redirect(PRONTO_MAC_APPCAST_URL, 307));
 
 // ---------------------------------------------------------------------------

@@ -65,6 +65,17 @@ export function renderSetupHtml(): string {
       location.replace("/");
       return;
     }
+    // Signed-in apps skip the owner lookup for connected workspaces. Only the
+    // management page needs to ask which of those servers can be upgraded.
+    await Promise.all(ready.map(async (w) => {
+      try {
+        const check = await fetch("/api/setup?workspace=" + encodeURIComponent(w.id), { cache: "no-store" });
+        if (check.ok) w.update = (await check.json()).update === true;
+        else w.checkFailed = true;
+      } catch {
+        w.checkFailed = true;
+      }
+    }));
     renderList(data.workspaces || []);
   }
 
@@ -75,10 +86,12 @@ export function renderSetupHtml(): string {
       return;
     }
     const items = workspaces.map((w) => {
-      const action = w.owner
-        ? "<button data-setup='" + esc(w.id) + "'>" + (w.installed ? "Update" : "Set up") + "</button>"
-        : "<span class='ws-sub'>Ask a workspace owner to set up</span>";
-      return "<div class='ws'><div><div class='ws-name'>" + esc(w.name) + "</div><div class='ws-sub'>" + (w.ready ? "Ready" : w.installed ? "Needs update" : "Not installed") + "</div></div>" + action + "</div>";
+      const canInstall = w.ready ? w.update : w.owner;
+      const action = canInstall
+        ? "<button data-setup='" + esc(w.id) + "'>" + (w.ready || w.installed ? "Update" : "Set up") + "</button>"
+        : w.ready ? "" : "<span class='ws-sub'>Ask a workspace owner to set up</span>";
+      const status = w.checkFailed ? "Couldn’t check for updates" : w.update ? "Update available" : w.ready ? "Ready" : w.installed ? "Needs update" : "Not installed";
+      return "<div class='ws'><div><div class='ws-name'>" + esc(w.name) + "</div><div class='ws-sub'>" + status + "</div></div>" + action + "</div>";
     }).join("");
     root.innerHTML = "<p>Choose a Zo workspace to install Pronto’s workspace server.</p>" + items + "<div class='foot'><button id='refresh' class='ghost'>Refresh</button><button id='signout' class='ghost'>Sign out</button></div>";
     root.querySelectorAll("[data-setup]").forEach((btn) => {

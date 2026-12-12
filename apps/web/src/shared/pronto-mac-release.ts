@@ -1,9 +1,6 @@
-/**
- * Where Zo Feed for Mac is published (ADR 0061). The DMG and Sparkle's appcast
- * live in the downloads bucket (R2, `downloads.pronto.ooo`), never behind a
- * Vercel function; `pronto.ooo/download` and the app's feed URL redirect there
- * (`next.config.ts`), so the host can change without an app update.
- */
+export const PROJECT_URL = "https://github.com/eabnelson/pronto";
+
+/** The older Mac bundle has its own signed Sparkle feed and download bucket. */
 export const PRONTO_DOWNLOADS_ORIGIN = "https://downloads.pronto.ooo";
 
 /** The newest DMG, replaced by each release. Old releases keep their own key. */
@@ -13,6 +10,18 @@ export const PRONTO_MAC_APPCAST_KEY = "mac/appcast.xml";
 
 export const PRONTO_MAC_DOWNLOAD_URL = `${PRONTO_DOWNLOADS_ORIGIN}/${PRONTO_MAC_LATEST_DMG_KEY}`;
 export const PRONTO_MAC_APPCAST_URL = `${PRONTO_DOWNLOADS_ORIGIN}/${PRONTO_MAC_APPCAST_KEY}`;
+
+/** Switch new downloads only after the notarized disk image is public. */
+export async function macInstaller(): Promise<string> {
+  const release = `${PROJECT_URL}/releases/download/v0.1.2006/Pronto.dmg`;
+  try {
+    const result = await fetch(release, { method: "HEAD", signal: AbortSignal.timeout(3000) });
+    if (result.ok && result.headers.get("content-disposition")?.includes("Pronto.dmg")) return release;
+  } catch {
+    // Keep the existing download available while the release host is unreachable.
+  }
+  return PRONTO_MAC_DOWNLOAD_URL;
+}
 
 /** What the app's Info.plist names as `SUFeedURL`, which redirects to the appcast. */
 export const PRONTO_MAC_FEED_PATH = "/download/appcast.xml";
