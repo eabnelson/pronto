@@ -35,16 +35,14 @@ jobs:
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           git merge-base --is-ancestor HEAD origin/main
           git merge-base --is-ancestor "refs/tags/$tag" HEAD
+          cp .github/workflows/sign-mac.sh "$RUNNER_TEMP/sign-mac.sh"
           git checkout --detach "refs/tags/$tag"
           test "$(uname -m)" = arm64
-      - name: Verify signing archive before compiling
+      - name: Verify a Developer ID signature before compiling
         env:
           CERTIFICATE: ${{ secrets.PRONTO_DEVELOPER_ID_P12_B64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.PRONTO_DEVELOPER_ID_P12_PASSWORD }}
-        run: |
-          test -n "$CERTIFICATE"
-          test -n "$CERTIFICATE_PASSWORD"
-          printf %s "$CERTIFICATE" | base64 -D | openssl pkcs12 -noout -passin env:CERTIFICATE_PASSWORD
+        run: bash "$RUNNER_TEMP/sign-mac.sh" probe
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.3
@@ -68,33 +66,9 @@ jobs:
           KEY_ID: ${{ secrets.PRONTO_NOTARY_KEY_ID }}
           ISSUER: ${{ secrets.PRONTO_NOTARY_ISSUER_ID }}
         run: |
-          umask 077
-          private="$(mktemp -d "$RUNNER_TEMP/sign.XXXXXXXX")"
-          keychain="$private/signing.keychain-db"
-          trap 'security delete-keychain "$keychain" || true; rm -rf "$private"' EXIT
-          printf %s "$CERTIFICATE" | base64 -D > "$private/id.p12"
-          printf %s "$NOTARY_KEY" | base64 -D > "$private/notary.p8"
-          password="$(openssl rand -hex 32)"
-          security create-keychain -p "$password" "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          import_identity() {
-            security import "$1" -P "$2" -T /usr/bin/codesign -t cert -f pkcs12 -k "$keychain"
-          }
-          if ! import_identity "$private/id.p12" "$CERTIFICATE_PASSWORD"; then
-            # Some PKCS#12 encryption formats verify in OpenSSL but fail in Security.framework.
-            # Repackage for this ephemeral keychain without writing an unencrypted key to disk.
-            export TEMP_PASSWORD="$password"
-            openssl pkcs12 -legacy -in "$private/id.p12" -passin env:CERTIFICATE_PASSWORD \
-              -aes256 -passout env:TEMP_PASSWORD -out "$private/identity.pem"
-            openssl pkcs12 -export -in "$private/identity.pem" -passin env:TEMP_PASSWORD -passout env:TEMP_PASSWORD \
-              -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -out "$private/import.p12"
-            import_identity "$private/import.p12" "$TEMP_PASSWORD"
-            unset TEMP_PASSWORD
-          fi
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
-          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application:/{print $2; exit}')"
-          test -n "$identity"
+          source "$RUNNER_TEMP/sign-mac.sh" release
           sign=(--force --timestamp --keychain "$keychain" --sign "$identity")
+          printf %s "$NOTARY_KEY" | base64 -D > "$private/notary.p8"
           app=target/mac/Pronto.app
           # Only the embedded Bun runtime needs JIT execution.
           plutil -create xml1 "$private/helper.plist"
@@ -103,9 +77,12 @@ jobs:
           codesign "${sign[@]}" --options runtime "$app"
           codesign --verify --strict --deep "$app"
           notarize() {
+            echo "Submitting $1 for notarization"
             xcrun notarytool submit "$1" --key "$private/notary.p8" --key-id "$KEY_ID" \
               --issuer "$ISSUER" --wait --output-format json > "$private/result.json"
-            test "$(plutil -extract status raw "$private/result.json")" = Accepted
+            status="$(plutil -extract status raw "$private/result.json")"
+            echo "Apple notarization status: $status"
+            test "$status" = Accepted
           }
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
           notarize "$RUNNER_TEMP/app.zip"
