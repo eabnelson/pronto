@@ -227,6 +227,7 @@ export async function createLocalServer(
     everywhere?: { editors?: string[]; viewers?: string[] };
     agentsGroupId?: string;
     tags?: TagSource;
+    publicOrigin?: string;
     tagsTtlMs?: number;
   } = {},
   db: Db = localDb(),
@@ -247,7 +248,12 @@ export async function createLocalServer(
   const server = createServer({
     db,
     directory: options.directory ?? localDirectory(SAMPLE_WORKSPACE, groups.groups),
-    config: { workspaceId: LOCAL_WORKSPACE_ID, agentsGroupId: options.agentsGroupId, tagsTtlMs: options.tagsTtlMs },
+    config: {
+      publicOrigin: options.publicOrigin,
+      workspaceId: LOCAL_WORKSPACE_ID,
+      agentsGroupId: options.agentsGroupId,
+      tagsTtlMs: options.tagsTtlMs,
+    },
     agents: options.agents ?? localAgents(undefined, 4000),
     groups: options.groups ?? groups,
     files,

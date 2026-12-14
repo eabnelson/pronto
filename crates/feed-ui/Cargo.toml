@@ -6,9 +6,12 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+feed-core.workspace = true
+ui-kit.workspace = true
 base64 = "0.22"
 feed-client.workspace = true
 feed-model.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
 qrcode = { version = "0.14", default-features = false }
 rune.workspace = true
 rune-kit.workspace = true

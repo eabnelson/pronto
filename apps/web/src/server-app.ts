@@ -33,7 +33,7 @@ import {
   writeSession,
   type Session,
 } from "./server/session";
-import { resetSetup, setupStep, updateReady } from "./server/setup";
+import { resetSetup, setupStep, adapterHealth } from "./server/setup";
 import { beginSignIn, elsewhere } from "./server/sign-in";
 import { act, LOCAL, LOCAL_SESSION, look } from "./server/workspace";
 import { CALLBACK_PATH, CLIENT_ID, ORIGIN, revoke, tokenRequest, ZO_AUTH, zoSession } from "./server/zo";
@@ -395,7 +395,7 @@ app.get("/api/setup", async (c) => {
   const id = new URL(c.req.url).searchParams.get("workspace");
   const workspace = session?.workspaces.find((candidate) => candidate.id === id);
   if (!session || !workspace?.host) return jar.apply(json({ update: false }, 200, headers));
-  return jar.apply(json({ update: await updateReady(session, workspace.id, workspace.host) }, 200, headers));
+  return jar.apply(json(await adapterHealth(session, workspace.id, workspace.host), 200, headers));
 });
 
 app.get("/api/live/events", async (c) => {
@@ -475,6 +475,7 @@ app.post("/api/studio/actions", async (c) => {
     input?: unknown;
     knownDigest?: unknown;
     knownPosts?: unknown;
+    knownDirectory?: unknown;
     as?: unknown;
   } | null;
   if (!body || typeof body.studioId !== "string" || typeof body.actionId !== "string")

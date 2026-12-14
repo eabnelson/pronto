@@ -717,14 +717,38 @@ describe("Topics and tags", () => {
   });
 });
 
+test("typing is scoped to current members, excludes the sender and expires or clears on send", async () => {
+  const { server: s, db } = await createLocalServer({ everywhere: { editors: ["usr_sam"] } });
+  const read = (person: Caller, scopeId?: string) =>
+    s.handle(person, "studio.state.read", scopeId ? { scopeId } : {}) as Promise<FeedState>;
+  const home = (await read(alex)).homeId;
+  await read(sam);
+  const mark = await s.changeMark();
+  const typing = (person: Caller) => s.handle(person, "studio.typing.set", { spaceId: home });
+  await typing(sam);
+  const next = await s.changeMark();
+  expect(next).not.toBe(mark);
+  expect(next.split(":")[0]).toBe(mark.split(":")[0]);
+  expect((await read(alex, home)).typing?.names).toHaveLength(1);
+  expect((await read(sam, home)).typing).toBeUndefined();
+  expect((await read(alex)).typing).toBeUndefined();
+  expect((await refusal(typing(jo))).code).toBe("invalid_input");
+  expect((await refusal(read(jo, home))).code).toBe("not_found");
+  await db.run([{ sql: "update chat_presence set expires_at=now() - interval '1 second'" }]);
+  expect((await read(alex, home)).typing).toBeUndefined();
+  await typing(sam);
+  await s.handle(sam, "studio.post.create", { text: "Sent", destinationId: home });
+  expect((await read(alex, home)).typing).toBeUndefined();
+});
+
 describe("the envelope", () => {
   test("a changed page reuses unchanged posts and keeps retry ids private", async () => {
     const { server: local } = await createLocalServer({ everywhere: EVERYONE });
-    const read = async (knownPosts: string[], who = alex) => {
+    const read = async (knownPosts: string[], who = alex, knownDirectory?: string) => {
       const result = await answer(
         local,
         who,
-        { actionId: "studio.state.read", input: { mode: "latest" }, knownPosts },
+        { actionId: "studio.state.read", input: { mode: "latest" }, knownPosts, knownDirectory },
         "w",
       );
       if (!result.ok || "unchanged" in result) throw new Error("Expected the ordered page");
@@ -737,7 +761,10 @@ describe("the envelope", () => {
     expect(initial.posts.map((p) => p?.clientId)).toEqual([input.clientId]);
     expect((await read([], sam)).posts[0]?.clientId).toBeUndefined();
     const next = (await local.handle(sam, "cloud.post.create", { text: "A second post" })) as { id: string };
-    const appended = await read(initial.postVersions);
+    expect(initial.directoryVersion).toBeTruthy();
+    const appended = await read(initial.postVersions, alex, initial.directoryVersion);
+    expect(appended).not.toHaveProperty("actors");
+    expect(await read(initial.postVersions, alex, "outdated")).toHaveProperty("actors");
     expect(appended.posts.map((p) => p?.id ?? null)).toEqual([next.id, null]);
     await local.handle(sam, "cloud.post.react", { postId: first.id, kind: "like", active: true });
     const liked = await read(appended.postVersions);
@@ -772,6 +799,54 @@ describe("agents", () => {
     s.handle(caller, "cloud.state.read", { mode: "latest" }) as Promise<FeedState>;
   const say = (s: Server, caller: Caller, text: string, extra: Record<string, unknown> = {}) =>
     s.handle(caller, "cloud.post.create", { clientId: crypto.randomUUID(), text, ...extra }) as Promise<{ id: string }>;
+
+  test("a Zo agent attaches a native widget and resource cards without a second post or public link", async () => {
+    const agents = localAgents(
+      () =>
+        "Pick a time.\nFEED: " +
+        JSON.stringify({
+          widget: {
+            type: "poll",
+            title: "When?",
+            choices: [
+              { id: "a", label: "Today" },
+              { id: "b", label: "Tomorrow" },
+            ],
+          },
+          resources: [
+            { id: "tsk_copy", resourceType: "task", label: "Check copy" },
+            { id: "evt_demo", resourceType: "event", label: "Demo" },
+          ],
+        }),
+    );
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const ask = await say(s, alex, "@scout find a time for the demo");
+    const state = await read(s);
+    const reply = state.posts.find((p) => p.parentId === ask.id)!;
+    expect(reply.text).toBe("Pick a time.");
+    expect(reply.artifacts[0]?.nativeWidget?.definition.type).toBe("poll");
+    expect(reply.references?.map((r) => r.resourceType)).toEqual(["task", "event"]);
+    const site = (await s.handle(scout, "cloud.space.site.publish", {
+      spaceId: state.homeId,
+      parentId: ask.id,
+      title: "Demo",
+      html: "<h1>Demo</h1>",
+    })) as { postId: string };
+    expect((await read(s)).posts.find((p) => p.id === site.postId)?.parentId).toBe(ask.id);
+    expect(
+      (
+        await refusal(
+          s.handle(scout, "cloud.space.site.publish", {
+            spaceId: state.homeId,
+            parentId: "missing",
+            slug: "invalid",
+            html: "<p>Test</p>",
+          }),
+        )
+      ).code,
+    ).not.toBe("none");
+    expect(await s.readSpaceSite("invalid")).toBeNull();
+  });
 
   test("tagging an agent sends it the thread, and its answer is posted as its reply", async () => {
     const agents = localAgents((_agent, text) => (text.includes("lunch") ? "Tacos. #food" : "Noted."));
@@ -2262,6 +2337,110 @@ describe("local and external MCP agents", () => {
       (listedRes.body as { result: { content: { text: string }[] } }).result.content[0]!.text,
     ) as { agents: { id: string }[] };
     expect(listedPayload.agents.some((a) => a.id === createdPayload.agent.id)).toBe(true);
+  });
+
+  test("a channel checklist, its mobile link and follow-ups share one thread and one set of checks", async () => {
+    const { server: s, db } = await createLocalServer({
+      everywhere: EVERYONE,
+      publicOrigin: "https://feed.example.test",
+    });
+    const { agent } = (await s.handle(alex, "cloud.local_agent.create", {
+      name: "Helper",
+      runtime: "claude",
+      everywhereRole: "editor",
+    })) as { agent: { id: string } };
+    const { channel } = (await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage",
+      name: "Messages",
+      triggerTag: "@helper",
+      agentId: agent.id,
+      dmWithoutTag: false,
+    })) as { channel: { id: string } };
+    const ask = async (message: string, text: string, chat = "camp", replyToExternalId?: string) => {
+      const guest = { handle: "guest@example.test", displayName: "Taylor" };
+      await s.ingestChannelMessage(channel.id, {
+        externalChatId: chat,
+        chatTitle: chat,
+        isGroup: true,
+        externalMessageId: message,
+        replyToExternalId,
+        text: "@helper " + text,
+        sender: guest,
+        participants: [guest, { handle: "alex@example.test", displayName: "Alex", isOwner: true }],
+      });
+      return (await s.pollExternalAgent(agent.id))!.turns[0]!;
+    };
+    const answer = (turnId: string, text: string) =>
+      s.completeExternalAgentTurn(agent.id, { turnId, status: "answered", text });
+    const thread = (postId: string) =>
+      s.handle(alex, "cloud.post.thread.read", { postId }) as Promise<{ root: CloudPost; replies: CloudPost[] }>;
+    const first = await ask("one", "Make a checkable packing list");
+    expect(first.guestMode).toBe(true);
+    expect(first.prompt).toContain("automatically gets a mobile website");
+    const reply = await answer(
+      first.turnId,
+      'Ready.\nFEED: {"widget":{"type":"checklist","title":"Packing","items":[{"id":"a","label":"2 towels"},{"id":"b","label":"Tent"}]}}\nRECAP: Packing list created.',
+    );
+    const firstThread = await thread(first.postId);
+    expect(firstThread.replies).toHaveLength(2);
+    const listPost = firstThread.replies.find((p) => p.id === reply.postId)!;
+    expect(listPost.text).toBe("Ready.");
+    const id = listPost.artifacts[0]!.id;
+    const delivered = (await s.pollChannel(channel.id))!.outbox[0]!.text;
+    const key = delivered.split("https://feed.example.test/live-list#")[1];
+    expect(Boolean(key)).toBe(true);
+    expect(delivered.includes("FEED:") || delivered.includes("RECAP:")).toBe(false);
+    expect(await s.liveList({ key: crypto.randomUUID() })).toBeNull();
+    expect(await s.liveList({ key, check: { itemId: "missing", completed: true } })).toBeNull();
+    await Promise.all([
+      s.liveList({ key, check: { itemId: "a", completed: true } }),
+      s.handle(alex, "cloud.widget.respond", {
+        widgetId: id,
+        mutation: { operation: "check", itemId: "b", completed: true },
+      }),
+    ]);
+    expect(await s.liveList({ key })).toEqual({
+      title: "Packing",
+      items: [
+        { id: "a", label: "2 towels", checked: true },
+        { id: "b", label: "Tent", checked: true },
+      ],
+    });
+    expect(
+      (await thread(first.rootId)).replies.find((p) => p.id === reply.postId)?.artifacts[0]?.nativeWidget?.completed,
+    ).toEqual({ a: true, b: true });
+    const second = await ask("two", "Also add soap");
+    expect(second.prompt).toContain(id);
+    const add = "Added.\nFEED: " + JSON.stringify({ list: { id, add: ["Soap"] } });
+    await answer(second.turnId, add);
+    expect((await answer(second.turnId, add)).ok).toBe(false);
+    expect((await thread(second.postId)).root.id).toBe(first.rootId);
+    expect(second.prompt.includes(key!)).toBe(false);
+    expect((await s.pollChannel(channel.id))!.outbox.at(-1)!.text.endsWith("#" + key)).toBe(true);
+    expect(await s.liveList({ key })).toMatchObject({
+      items: [{ checked: true }, { checked: true }, { label: "Soap", checked: false }],
+    });
+    const next = await ask("three", "Can everyone use it?");
+    await answer(next.turnId, "Yes.\nFEED: " + JSON.stringify({ continue: first.rootId }));
+    expect((await thread(next.postId)).root.id).toBe(first.rootId);
+    const direct = await ask("four", "Thanks", "camp", "one");
+    expect(direct.rootId).toBe(first.rootId);
+    await answer(direct.turnId, "Any time!");
+    const separate = await ask("five", "What time is sunset?");
+    await answer(separate.turnId, "At dusk.");
+    expect((await thread(separate.postId)).root.id).toBe(separate.postId);
+    const other = await ask("six", "Change the list", "another");
+    await answer(other.turnId, add);
+    expect((await thread(other.postId)).root.id).toBe(other.postId);
+    expect((await s.pollChannel(channel.id))!.outbox.at(-1)!.text.includes("/live-list")).toBe(false);
+    expect(await s.liveList({ key, check: { itemId: "a", completed: false } })).toMatchObject({
+      items: [{ checked: false }, { checked: true }, { checked: false }],
+    });
+    await db.run([{ sql: "update channel_list set expires_at = now() where widget_id = $1", params: [id] }]);
+    expect(await s.liveList({ key })).toBeNull();
+    await db.run([{ sql: "update channel_list set expires_at = now() + interval '1 hour' where widget_id = $1", params: [id] }]);
+    await db.run([{ sql: "delete from post where id = $1", params: [first.rootId] }]);
+    expect(await s.liveList({ key })).toBeNull();
   });
 
   test("iMessage channel persists inbound picture, exposes artifactId & Spaces in prompt, and agent posts it to target Space", async () => {

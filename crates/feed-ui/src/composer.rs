@@ -339,8 +339,10 @@ pub fn active_token_at(src: &str, cursor: usize) -> Option<(char, usize, usize, 
     }
     let before = &src[..end];
     let last_ws = before
-        .rfind(|c: char| c.is_whitespace() || "([{".contains(c))
-        .map_or(0, |i| i + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace() || "([{".contains(*c))
+        .map_or(0, |(i, c)| i + c.len_utf8());
     let tail = &before[last_ws..];
     let mut chars = tail.chars();
     let sigil = chars.next()?;
@@ -464,7 +466,7 @@ fn tag_spans(s: &State, feed: &FeedState, src: &str, t: &Theme) -> Vec<Span> {
     .collect()
 }
 
-enum SuggestionEntry<'a> {
+pub enum SuggestionEntry<'a> {
     Mention(&'a Actor),
     Tag {
         name: String,
@@ -553,6 +555,17 @@ fn collect_suggestions<'a>(
             entries,
         })
     }
+}
+
+/// Compact composers can use the same @people, @Spaces and #tags as a full post.
+pub fn suggestions<'a>(
+    s: &'a State,
+    feed: &'a FeedState,
+    edit: &'a TextEdit,
+) -> Vec<SuggestionEntry<'a>> {
+    collect_suggestions(s, feed, edit, None)
+        .map(|set| set.entries)
+        .unwrap_or_default()
 }
 
 fn sync_suggestion_state(

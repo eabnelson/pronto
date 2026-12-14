@@ -1,0 +1,14 @@
+[package]
+name = "client-views"
+description = "Example Rust and Rune clients for the same Zo workspace."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+feed-core.workspace = true
+feed-ui.workspace = true
+rune.workspace = true
+
+[lints]
+workspace = true

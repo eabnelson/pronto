@@ -103,14 +103,16 @@ export async function resetSetup(session: Session, workspaceId: string): Promise
  * carries: it answers, it was made from another template, and they own the
  * workspace. Anything that does not answer says no; nothing is offered then.
  */
-export async function updateReady(session: Session, workspaceId: string, host: string): Promise<boolean> {
+export async function adapterHealth(session: Session, workspaceId: string, host: string) {
   const found = await health(host, workspaceId);
-  if (!found?.serves || (found.template === installMark(SERVER_DIGEST) && !found.moving)) return false;
+  if (!found?.serves) return { reachable: false, update: false };
+  const info = { reachable: true, version: found.version, protocol: found.protocol, moving: found.moving };
+  if (found.template === installMark(SERVER_DIGEST) && !found.moving) return { ...info, current: true, update: false };
   const workspace = await zoInvoke<{ caller?: { workspace_membership?: string } }>(
     session.accessToken,
     workspaceId,
     "zo.workspace.get",
     { workspace_id: workspaceId },
   ).catch(() => null);
-  return workspace?.caller?.workspace_membership === "owner";
+  return { ...info, current: false, update: workspace?.caller?.workspace_membership === "owner" };
 }

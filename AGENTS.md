@@ -1,6 +1,6 @@
 # Working in this repository
 
-Zo Feed is a feed-style client for a Zo workspace. Read [README.md](README.md) for what it is and [docs/plan/spec.md](docs/plan/spec.md) for the plan and the decisions behind it.
+Zo Feed is a feed-style client for a Zo workspace. Read [README.md](README.md) and [the maintenance guide](docs/maintaining-clients.md) for the current architecture. [The original plan](docs/plan/spec.md) records earlier decisions.
 
 ## Commands
 
@@ -15,9 +15,11 @@ Run `bun run typecheck` and `bun run build` before saying a change is done.
 
 ## Where things are
 
-- `apps/web/src/components/studio` holds the screens. `studio-client.tsx` is the one place the screens reach a server: every call goes through it.
-- `apps/web/src/components/studio/demo` is the sample workspace: an in-memory stand-in for a server, used until the workspace server exists and kept afterwards for working on screens offline.
-- `packages/contracts` defines every action and data shape. Change a shape there first.
+- `crates/client-views` registers the Rune views for Mac, iOS and WebGPU. `crates/feed-ui` provides the shared host and social feed.
+- `crates/feed-core` owns client state and `crates/feed-client` encodes app requests. Reuse them for additional clients.
+- `apps/web` hosts sign-in, setup and the workspace gateway. `apps/server` runs inside Zo. Use `ZO_FEED_LOCAL=1` for an in-memory server.
+- Change wire shapes in `packages/contracts` first. Keep Zo API versions in `packages/contracts/src/zo.ts`. See [Zo compatibility](docs/zo-compatibility.md).
+- Run `bun run check:client` for Rust, `bun run check:adapter` for the TypeScript stack and `bun run check:integration` for changes crossing the boundary.
 
 ## Copied from Pronto
 

@@ -1,0 +1,14 @@
+[package]
+name = "ui-kit"
+description = "Rune theme, icons and reusable Zo resource cards."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+rune.workspace = true
+rune-kit.workspace = true
+zo-model.workspace = true
+
+[lints]
+workspace = true

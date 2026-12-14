@@ -1,3 +1,4 @@
+import { workspaceProtocol } from "@zo-feed/contracts/feed";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -477,6 +478,7 @@ describe("the archive", () => {
       expect(await mine.json()).toEqual({
         service: "zo-feed",
         version: config.version,
+        protocol: workspaceProtocol,
         template: config.template,
         serves: true,
         clients: [APP],

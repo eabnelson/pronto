@@ -142,6 +142,81 @@ pub fn post_card(
     }
     body = body.child(heading.mb(3.0));
 
+    body = body.child(post_content(s, post, t, place, phone));
+    body = body.child(actions(s, post, t, place));
+
+    // Failed agent replies (expandable warning).
+    let failed: Vec<&feed_model::AgentReply> = post.failed_agent_replies().collect();
+    if !failed.is_empty() {
+        body = body.child(agent_reply_warning(s, &post.id, &failed, t));
+    }
+    if rail.continues {
+        body = body.pb(14.0);
+    }
+
+    // Avatar column, with a clean rounded-tip vertical thread line connecting to the next avatar.
+    let rail_color = if t.dark {
+        Color::WHITE.alpha(0.18)
+    } else {
+        Color::BLACK.alpha(0.14)
+    };
+    let mut avatar_col = col().w(t.size.avatar).items_center();
+    if !rail.incoming {
+        avatar_col = avatar_col.pt(2.0);
+    }
+    let author_id = post.author.id.clone();
+    avatar_col = avatar_col.child(
+        row()
+            .role("button")
+            .label(format!("View {}", post.author.name))
+            .focusable(true)
+            .on_press(move |s: &mut State| s.go(Route::Profile(author_id.clone())))
+            .child(avatar(s, &post.author, t.size.avatar, t)),
+    );
+    if rail.continues {
+        avatar_col = avatar_col.child(
+            el().w(2.0)
+                .grow(1.0)
+                .min_h(16.0)
+                .mt(6.0)
+                .mb(6.0)
+                .radius(1.0)
+                .fill(rail_color),
+        );
+    }
+
+    let card = row()
+        .key(format!("post/{}", post.id))
+        .w_full()
+        .px(gutter)
+        .pt(if rail.incoming { 0.0 } else { top })
+        .pb(if rail.continues {
+            0.0
+        } else if place == Place::Focus {
+            14.0
+        } else {
+            12.0
+        })
+        .gap(12.0)
+        .child(avatar_col)
+        .child(body)
+        .role("article")
+        .label(format!("{}: {}", post.author.name, first_line(&post.text)));
+
+    if matches!(place, Place::Focus | Place::Reply) {
+        card
+    } else {
+        let root = post.root_id.clone();
+        card.on_press(move |s: &mut State| {
+            s.post_menu = None;
+            s.open_thread(&root);
+        })
+    }
+}
+
+/// Shared rich content, independent of the surrounding author, actions and navigation.
+pub fn post_content(s: &State, post: &Post, t: &Theme, place: Place, phone: bool) -> El {
+    let mut body = col().w_full().min_w(0.0);
     // Auto-recognize bare links so they render as Open Graph preview cards instead of raw URLs.
     let resources: Vec<&Reference> = post.resources().collect();
     let resource_hrefs: std::collections::BTreeSet<&str> =
@@ -243,75 +318,7 @@ pub fn post_card(
                 }),
         );
     }
-    body = body.child(actions(s, post, t, place));
-
-    // Failed agent replies (expandable warning).
-    let failed: Vec<&feed_model::AgentReply> = post.failed_agent_replies().collect();
-    if !failed.is_empty() {
-        body = body.child(agent_reply_warning(s, &post.id, &failed, t));
-    }
-    if rail.continues {
-        body = body.pb(14.0);
-    }
-
-    // Avatar column, with a clean rounded-tip vertical thread line connecting to the next avatar.
-    let rail_color = if t.dark {
-        Color::WHITE.alpha(0.18)
-    } else {
-        Color::BLACK.alpha(0.14)
-    };
-    let mut avatar_col = col().w(t.size.avatar).items_center();
-    if !rail.incoming {
-        avatar_col = avatar_col.pt(2.0);
-    }
-    let author_id = post.author.id.clone();
-    avatar_col = avatar_col.child(
-        row()
-            .role("button")
-            .label(format!("View {}", post.author.name))
-            .focusable(true)
-            .on_press(move |s: &mut State| s.go(Route::Profile(author_id.clone())))
-            .child(avatar(s, &post.author, t.size.avatar, t)),
-    );
-    if rail.continues {
-        avatar_col = avatar_col.child(
-            el().w(2.0)
-                .grow(1.0)
-                .min_h(16.0)
-                .mt(6.0)
-                .mb(6.0)
-                .radius(1.0)
-                .fill(rail_color),
-        );
-    }
-
-    let card = row()
-        .key(format!("post/{}", post.id))
-        .w_full()
-        .px(gutter)
-        .pt(if rail.incoming { 0.0 } else { top })
-        .pb(if rail.continues {
-            0.0
-        } else if place == Place::Focus {
-            14.0
-        } else {
-            12.0
-        })
-        .gap(12.0)
-        .child(avatar_col)
-        .child(body)
-        .role("article")
-        .label(format!("{}: {}", post.author.name, first_line(&post.text)));
-
-    if matches!(place, Place::Focus | Place::Reply) {
-        card
-    } else {
-        let root = post.root_id.clone();
-        card.on_press(move |s: &mut State| {
-            s.post_menu = None;
-            s.open_thread(&root);
-        })
-    }
+    body
 }
 
 pub fn post_menu_overlay(s: &State, feed: &feed_model::FeedState, t: &Theme, width: f32) -> El {
@@ -467,6 +474,30 @@ pub fn post_menu_overlay(s: &State, feed: &feed_model::FeedState, t: &Theme, wid
 
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default()
+}
+
+/// A compact, plain-text label for a post or its first attachment.
+pub fn post_summary(post: &Post) -> String {
+    if post.text.trim().is_empty() {
+        post.artifacts
+            .first()
+            .map_or("Attachment", |a| a.name.as_str())
+            .to_owned()
+    } else {
+        use pulldown_cmark::{Event, Parser};
+        let preview = post_preview(&post.text);
+        let mut body = String::new();
+        for event in Parser::new(preview.as_deref().unwrap_or(&post.text)) {
+            match event {
+                Event::Text(text) | Event::Code(text) => body.push_str(&text),
+                Event::SoftBreak
+                | Event::HardBreak
+                | Event::End(pulldown_cmark::TagEnd::Paragraph) => body.push(' '),
+                _ => {}
+            }
+        }
+        body
+    }
 }
 
 /// Truncates a long Post for feed view, returning `Some(preview)` when it should collapse.
@@ -1519,140 +1550,9 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-pub fn zo_resource_meta(resource_type: Option<&str>) -> (&'static str, &'static Icon) {
-    match resource_type.unwrap_or("file") {
-        "website" => ("Website", &glyphs::GLOBE),
-        "database" => ("Database", &glyphs::SPREADSHEET),
-        "machine" => ("Machine", &glyphs::MACHINE),
-        "function" => ("Function", &glyphs::CODE),
-        "workflow" => ("Workflow", &glyphs::TOOLS),
-        "folder" => ("Folder", &glyphs::FOLDER),
-        "task" => ("Task", &glyphs::DONE),
-        "schedule" => ("Schedule", &glyphs::CALENDAR),
-        "connection" => ("Connection", &glyphs::LINK),
-        "machine_image" => ("Machine image", &glyphs::ARCHIVE),
-        "event" => ("Event", &glyphs::BELL),
-        "event_subscription" => ("Event subscription", &glyphs::BELL),
-        _ => ("File", &glyphs::FILE),
-    }
-}
-
-fn host_of(href: Option<&str>) -> Option<String> {
-    let url = href?;
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
-    let host = rest.split('/').next()?;
-    Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
-}
-
+pub use ui_kit::zo_resource_meta;
 fn resource_card(res: &Reference, t: &Theme) -> El {
-    let (kind_label, glyph) = zo_resource_meta(res.resource_type.as_deref());
-    let mut header = row()
-        .gap(6.0)
-        .center_y()
-        .child(icon(glyph, 12.0).color(t.muted))
-        .child(text(kind_label).font(t.ty.tiny).color(t.muted));
-    if let Some(st) = &res.status {
-        let tone = match st.tone.as_deref() {
-            Some("positive") | Some("success") => t.success,
-            Some("warning") => t.warning,
-            Some("negative") | Some("danger") | Some("error") => t.danger,
-            _ => t.muted,
-        };
-        header = header.child(
-            row()
-                .px(6.0)
-                .py(1.0)
-                .radius(99.0)
-                .fill(Theme::mix(tone, 0.14, t.canvas))
-                .child(text(st.label.clone()).font(t.ty.tiny).color(tone)),
-        );
-    }
-    let mut info = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(3.0)
-        .child(header)
-        .child(
-            text(res.label.clone())
-                .font(t.ty.small_strong)
-                .color(t.text)
-                .truncate(),
-        );
-    if let Some(desc) = &res.description
-        && !desc.is_empty()
-    {
-        info = info.child(
-            text(desc.clone())
-                .font(t.ty.small)
-                .color(t.muted)
-                .max_lines(2),
-        );
-    }
-    if !res.items.is_empty() {
-        for item in res.items.iter().take(4) {
-            info = info.child(
-                text(format!("· {item}"))
-                    .font(t.ty.tiny)
-                    .color(t.muted)
-                    .truncate(),
-            );
-        }
-    }
-    let host = host_of(res.href.as_deref());
-    let mut foot_parts = Vec::new();
-    if let Some(d) = &res.detail
-        && !d.is_empty()
-    {
-        foot_parts.push(d.clone());
-    }
-    if let Some(h) = host {
-        foot_parts.push(h);
-    } else if foot_parts.is_empty() {
-        foot_parts.push("In Zo".into());
-    }
-    info = info.child(
-        text(foot_parts.join(" · "))
-            .font(t.ty.tiny)
-            .color(t.link)
-            .truncate(),
-    );
-
-    let href = res.href.clone();
-    let label = res.label.clone();
-    row()
-        .key(format!("res/{}", res.id))
-        .w_full()
-        .padding(12.0)
-        .gap(12.0)
-        .center_y()
-        .radius(14.0)
-        .fill(t.canvas)
-        .border(1.0, t.line)
-        .hover_fill(t.hover)
-        .role("button")
-        .label(format!("{kind_label}: {}", res.label))
-        .focusable(true)
-        .on_press_tx(move |s: &mut State, tx| {
-            if let Some(url) = &href
-                && url.starts_with("https://")
-            {
-                tx.open_url(url).ok();
-            } else {
-                s.notice = Some(format!("{label} opens in Zo."));
-            }
-        })
-        .child(
-            row()
-                .size(44.0, 44.0)
-                .radius(10.0)
-                .center()
-                .fill(t.raised)
-                .child(icon(glyph, 22.0).color(t.muted)),
-        )
-        .child(info)
+    ui_kit::resource_card(res, t, |s: &mut State, message| s.notice = Some(message))
 }
 
 fn agent_reply_warning(

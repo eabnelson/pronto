@@ -13,7 +13,7 @@ export const PRONTO_MAC_APPCAST_URL = `${PRONTO_DOWNLOADS_ORIGIN}/${PRONTO_MAC_A
 
 /** Switch new downloads only after the notarized disk image is public. */
 export async function macInstaller(): Promise<string> {
-  const release = `${PROJECT_URL}/releases/download/v0.1.2006/Pronto.dmg`;
+  const release = `${PROJECT_URL}/releases/latest/download/Pronto.dmg`;
   try {
     const result = await fetch(release, { method: "HEAD", signal: AbortSignal.timeout(3000) });
     if (result.ok && result.headers.get("content-disposition")?.includes("Pronto.dmg")) return release;

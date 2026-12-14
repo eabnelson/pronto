@@ -511,6 +511,28 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `insert into feed_revision values (true, nextval('change_mark'))`,
     ],
   },
+  {
+    name: "0018-channel-lists",
+    statements: [
+      `create table channel_list (
+        widget_id text primary key references widget(id) on delete cascade,
+        chat_id text not null references channel_chat(id) on delete cascade,
+        share_key uuid not null unique,
+        expires_at timestamptz not null default now() + interval '30 days'
+      )`,
+      `create index agent_turn_channel_recent on agent_turn(channel_chat_id, created_at desc) where channel_chat_id is not null`,
+    ],
+  },
+  {
+    name: "0019-chat-presence",
+    statements: [
+      `alter table feed_revision add column typing_mark bigint not null default 0`,
+      `create table chat_presence (
+        person_id text primary key, space_id text not null, expires_at timestamptz not null
+      )`,
+      `create index chat_presence_expiry on chat_presence (expires_at)`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

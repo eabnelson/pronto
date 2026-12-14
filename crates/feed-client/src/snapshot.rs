@@ -1,7 +1,6 @@
 //! The last server-confirmed first page. Local drafts never enter this snapshot.
 use crate::{Answer, Problem, Reply, Server, Session, parse_answer};
 use feed_model::FeedState;
-use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -85,36 +84,82 @@ mod tests {
 pub struct Page(Value);
 
 impl Page {
+    pub fn directory_version(&self) -> Option<&str> {
+        self.0["directoryVersion"].as_str()
+    }
+
     pub fn versions(&self) -> &[Value] {
         self.0["postVersions"].as_array().map_or(&[], Vec::as_slice)
     }
 
     pub fn apply(&mut self, reply: &Reply) -> Result<(Option<FeedState>, Option<String>), Problem> {
+        self.apply_rows(reply, "posts")
+    }
+
+    pub fn apply_thread(
+        &mut self,
+        reply: &Reply,
+    ) -> Result<(Option<feed_model::ThreadData>, Option<String>), Problem> {
+        self.apply_rows(reply, "replies")
+    }
+
+    fn apply_rows<T: serde::de::DeserializeOwned>(
+        &mut self,
+        reply: &Reply,
+        field: &str,
+    ) -> Result<(Option<T>, Option<String>), Problem> {
         match parse_answer(reply)? {
             Answer::Unchanged { digest } => Ok((None, digest)),
             Answer::Data { mut data, digest } => {
                 let invalid = || Problem::Unreachable("Incomplete feed update".into());
-                if let Some(versions) = data.get("postVersions").cloned() {
+                let reuse_directory =
+                    data.get("actors").is_none() && data.get("directoryVersion").is_some();
+                if reuse_directory
+                    && (self.directory_version().is_none()
+                        || data["directoryVersion"] != self.0["directoryVersion"])
+                {
+                    return Err(invalid());
+                }
+                if let Some(versions) = data.get("postVersions") {
                     let versions = versions.as_array().ok_or_else(invalid)?;
-                    let posts = data["posts"].as_array_mut().ok_or_else(invalid)?;
+                    let posts = data[field].as_array().ok_or_else(invalid)?;
                     if versions.len() != posts.len() {
                         return Err(invalid());
                     }
-                    let previous: HashMap<_, _> = self
-                        .versions()
-                        .iter()
-                        .zip(self.0["posts"].as_array().into_iter().flatten())
-                        .filter_map(|(key, post)| Some((key.as_str()?, post)))
-                        .collect();
-                    for (slot, version) in posts.iter_mut().zip(versions) {
-                        if slot.is_null() {
-                            let key = version.as_str().ok_or_else(invalid)?;
-                            *slot = (*previous.get(key).ok_or_else(invalid)?).clone();
+                    if posts.iter().any(Value::is_null) {
+                        // Validate the entire mapping before moving rows. Cloning a long thread
+                        // here used to allocate every message and attachment on each edit.
+                        let mut previous: HashMap<_, _> = self
+                            .versions()
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, version)| Some((version.as_str()?, index)))
+                            .collect();
+                        let mut reuse = Vec::with_capacity(posts.len());
+                        for (index, (slot, version)) in posts.iter().zip(versions).enumerate() {
+                            if slot.is_null() {
+                                let old = previous
+                                    .remove(version.as_str().ok_or_else(invalid)?)
+                                    .ok_or_else(invalid)?;
+                                if self.0[field][old].is_null() {
+                                    return Err(invalid());
+                                }
+                                reuse.push((index, old));
+                            }
+                        }
+                        for (index, old) in reuse {
+                            data[field][index] = self.0[field][old].take();
                         }
                     }
                 }
-                let state =
-                    FeedState::deserialize(&data).map_err(|e| Problem::Refused(e.to_string()))?;
+                if reuse_directory {
+                    for key in ["actors", "agents", "topics"] {
+                        if let Some(value) = self.0.get_mut(key) {
+                            data[key] = value.take();
+                        }
+                    }
+                }
+                let state = T::deserialize(&data).map_err(|e| Problem::Refused(e.to_string()))?;
                 self.0 = data;
                 Ok((Some(state), digest))
             }

@@ -1,14 +1,23 @@
 //! Workspace change hints. Only the normal authenticated reads return content.
-use crate::Server;
+use zo_client::Server;
 
 pub enum Event {
     /// A native sign-in can be renewed when opening the stream.
     Opened(Option<String>),
     Changed,
+    Typing,
     Closed,
 }
 
 pub use platform::Stream;
+
+fn hint(data: &str) -> Event {
+    if data.trim() == r#"{"type":"typing"}"# {
+        Event::Typing
+    } else {
+        Event::Changed
+    }
+}
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
@@ -46,6 +55,10 @@ fn native_hints_arrive_before_the_stream_closes() {
     client.write_all(b": here\n\nda").unwrap();
     client.write_all(b"ta: {\"type\":\"feed\"}\n\n").unwrap();
     assert!(matches!(next(), Event::Changed));
+    client
+        .write_all(b"data: {\"type\":\"typing\"}\n\n")
+        .unwrap();
+    assert!(matches!(next(), Event::Typing));
     drop(client);
     assert!(matches!(next(), Event::Closed));
 }
@@ -113,7 +126,7 @@ mod platform {
                 {
                     let renewed = response
                         .headers()
-                        .get(crate::TOKEN_HEADER)
+                        .get(zo_client::TOKEN_HEADER)
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_owned);
                     notify(Event::Opened(renewed));
@@ -123,8 +136,8 @@ mod platform {
                         if stopped.load(Ordering::Relaxed) {
                             return;
                         }
-                        if line.starts_with("data:") {
-                            notify(Event::Changed);
+                        if let Some(data) = line.strip_prefix("data:") {
+                            notify(hint(data));
                         }
                     }
                 }
@@ -146,7 +159,8 @@ mod platform {
 
     pub struct Stream {
         source: EventSource,
-        _callbacks: [Closure<dyn Fn()>; 3],
+        _callbacks: [Closure<dyn Fn()>; 2],
+        _message: Closure<dyn Fn(web_sys::MessageEvent)>,
     }
 
     impl Drop for Stream {
@@ -166,14 +180,116 @@ mod platform {
             Closure::wrap(Box::new(move || notify(event())) as Box<dyn Fn()>)
         };
         let opened = callback(|| Event::Opened(None));
-        let changed = callback(|| Event::Changed);
+        let listener = notify.clone();
+        let changed = Closure::wrap(Box::new(move |event: web_sys::MessageEvent| {
+            listener(hint(&event.data().as_string().unwrap_or_default()));
+        }) as Box<dyn Fn(web_sys::MessageEvent)>);
         let closed = callback(|| Event::Closed);
         source.set_onopen(Some(opened.as_ref().unchecked_ref()));
         source.set_onmessage(Some(changed.as_ref().unchecked_ref()));
         source.set_onerror(Some(closed.as_ref().unchecked_ref()));
         Some(Stream {
             source,
-            _callbacks: [opened, changed, closed],
+            _callbacks: [opened, closed],
+            _message: changed,
         })
+    }
+}
+
+pub const FALLBACK_MS: i64 = 15_000;
+pub const RECONCILE_MS: i64 = 60_000;
+pub const AGENT_MS: i64 = 3_000;
+pub const BURST_MS: i64 = 40;
+
+#[derive(Default)]
+pub struct Updates {
+    pub stream: Option<Stream>,
+    pub connected: bool,
+    reading: bool,
+    dirty: bool,
+    burst: Option<i64>,
+    next: Option<i64>,
+}
+
+impl Updates {
+    // Keep the periodic timer alive through bursts. On native platforms
+    // each scheduled wake holds a sleeping worker until its deadline.
+    fn timer(&mut self, delay: i64) -> &mut Option<i64> {
+        if delay == BURST_MS {
+            &mut self.burst
+        } else {
+            &mut self.next
+        }
+    }
+
+    pub fn schedule(&mut self, now: i64, delay: i64) -> Option<i64> {
+        if self.reading {
+            self.dirty |= delay == BURST_MS;
+            return None;
+        }
+        let due = now + delay;
+        let slot = self.timer(delay);
+        if slot.is_some_and(|next| next <= due) {
+            return None;
+        }
+        *slot = Some(due);
+        Some(due)
+    }
+
+    pub fn begin(&mut self) {
+        self.reading = true;
+        self.dirty = false;
+        self.burst = None;
+    }
+
+    pub fn finish(&mut self) {
+        self.reading = false;
+    }
+
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn delay(&self, online: bool, waiting_for_agent: bool) -> i64 {
+        if self.dirty {
+            BURST_MS
+        } else if online && waiting_for_agent {
+            AGENT_MS
+        } else if online && self.connected {
+            RECONCILE_MS
+        } else {
+            FALLBACK_MS
+        }
+    }
+
+    /// Consume exactly the wake that was scheduled. Superseded wakes are harmless.
+    pub fn take_wake(&mut self, delay: i64, due: i64) -> bool {
+        let slot = self.timer(delay);
+        if *slot != Some(due) {
+            return false;
+        }
+        *slot = None;
+        !self.reading
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bursts_share_a_refresh_and_keep_the_idle_check() {
+        let mut updates = Updates::default();
+        assert_eq!(updates.schedule(0, RECONCILE_MS), Some(RECONCILE_MS));
+        assert_eq!(updates.schedule(10, BURST_MS), Some(10 + BURST_MS));
+        assert_eq!(updates.schedule(20, BURST_MS), None);
+        assert_eq!(updates.next, Some(RECONCILE_MS));
+        updates.reading = true;
+        updates.burst = None;
+        assert_eq!(updates.schedule(200, BURST_MS), None);
+        assert_eq!(updates.schedule(250, BURST_MS), None);
+        assert!(updates.dirty);
+        updates.reading = false;
+        assert_eq!(updates.schedule(300, BURST_MS), Some(300 + BURST_MS));
+        assert_eq!(updates.schedule(310, AGENT_MS), Some(310 + AGENT_MS));
     }
 }

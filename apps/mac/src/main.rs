@@ -38,7 +38,7 @@ fn main() {
             })
             .or_else(|| in_app_bundle().then(|| "https://pronto.ooo".to_owned()))
     };
-    feed_ui::run(feed_ui::Config {
+    client_views::run(feed_ui::Config {
         origin,
         share_dir: None,
         ..Default::default()

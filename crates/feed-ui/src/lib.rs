@@ -29,8 +29,8 @@ mod composer;
 mod demo_live;
 pub mod desktop_notify;
 pub mod download;
-pub mod glyphs;
-pub mod link;
+pub use ui_kit::glyphs;
+mod link;
 mod loader;
 mod mac_channels;
 mod mac_tray;
@@ -41,12 +41,13 @@ mod qr;
 mod screens;
 pub mod share;
 mod shell;
-pub mod theme;
+pub use ui_kit::theme;
 pub mod video;
 mod widget;
 
 pub use link::Link;
 pub use modals::Modal;
+pub use screens::Feed;
 pub use theme::Theme;
 
 use composer::{ComposerMode, ComposerState, InlineReplyState};
@@ -136,7 +137,70 @@ pub enum LinkPreviewState {
     Failed,
 }
 
+pub use feed_core::{HomePage, model};
+
+/// Stack gives the view the entire home screen. Deck supplies the shared
+/// desktop columns and phone tabs and scrolls the home content for the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    Stack,
+    Deck,
+}
+
+/// Supply a home screen while retaining sign-in, settings, the composer, overlays and threads.
+pub trait ClientView {
+    const NAME: &'static str;
+    const PAGE: HomePage = HomePage::Latest;
+    const NAVIGATION: Navigation = Navigation::Stack;
+    fn home(state: &State, feed: &FeedState, theme: &Theme, width: f32) -> El;
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    name: &'static str,
+    page: HomePage,
+    navigation: Navigation,
+    home: fn(&State, &FeedState, &Theme, f32) -> El,
+    sample: fn() -> State,
+}
+
+impl Layout {
+    pub fn name(self) -> &'static str {
+        self.name
+    }
+
+    pub fn page(self) -> HomePage {
+        self.page
+    }
+
+    pub const fn of<C: ClientView>() -> Self {
+        Self {
+            name: C::NAME,
+            page: C::PAGE,
+            navigation: C::NAVIGATION,
+            home: C::home,
+            sample: State::sample_for::<C>,
+        }
+    }
+}
+
+/// Building blocks available to any client using the Rune host.
+pub mod components {
+    pub use crate::avatar::avatar;
+    pub use crate::composer::{
+        SuggestionEntry, active_token_at, replace_active_token, suggestions,
+    };
+    pub use crate::post::{Place, post_content, post_preview, post_summary};
+    pub use crate::screens::submission;
+    pub use crate::shell::{icon_button, rule};
+    pub use crate::widget::widget;
+}
+
 pub struct State {
+    layout: Layout,
+    drafts: BTreeMap<String, TextEdit>,
+    pub selected_space: Option<String>,
+    pub quick_message: TextEdit,
     pub feed: Option<FeedState>,
     pub route: Route,
     /// Where Back goes.
@@ -221,7 +285,7 @@ pub struct State {
     /// The handle for background timers and file reads in both live and sample modes.
     pub handle: Option<rune::AppHandle<State>>,
     /// The link to a real workspace; none for the sample.
-    pub net: Option<link::Net>,
+    pub(crate) net: Option<link::Net>,
     pub images: Option<ImageCache>,
     /// Pictures by address, once they arrive.
     pub photos: BTreeMap<String, Image>,
@@ -287,6 +351,10 @@ impl State {
         );
         State {
             feed: FeedState::from_json(SAMPLE_FEED).ok(),
+            layout: Layout::of::<Feed>(),
+            drafts: BTreeMap::new(),
+            selected_space: None,
+            quick_message: TextEdit::new(""),
             route: Route::Feed,
             back: Vec::new(),
             appearance: Appearance::System,
@@ -384,6 +452,113 @@ impl State {
         }
     }
 
+    /// Start an alternate client with the same fixture as the social client.
+    pub fn sample_for<C: ClientView>() -> Self {
+        let mut state = Self::sample();
+        state.layout = Layout::of::<C>();
+        state.choose_initial_space();
+        state
+    }
+
+    pub fn submissions(&self) -> &[feed_core::Submission] {
+        self.net
+            .as_ref()
+            .map_or(&[], |net| net.client.submissions())
+    }
+
+    pub fn dismiss_failed(&mut self, id: &str) {
+        if let Some(net) = &mut self.net {
+            net.client.dismiss_failed(id);
+        }
+    }
+
+    pub fn pending_in<'a>(
+        &'a self,
+        space: &'a str,
+    ) -> impl Iterator<Item = &'a feed_core::Submission> {
+        self.submissions()
+            .iter()
+            .filter(move |item| item.parent.is_none() && item.destination.as_deref() == Some(space))
+    }
+
+    pub fn load_more(&mut self) {
+        link::load_more_posts(self);
+    }
+
+    fn uses_deck(&self) -> bool {
+        self.layout.navigation == Navigation::Deck && !self.extra_columns.is_empty()
+    }
+
+    fn choose_initial_space(&mut self) -> bool {
+        if self.layout.page != HomePage::BySpace {
+            return false;
+        }
+        let Some(feed) = &self.feed else { return false };
+        if let Some(id) = &self.selected_space {
+            if feed.actor(id).is_some_and(|a| a.is_space() && !a.archived) {
+                return false;
+            }
+            self.quick_message = Default::default();
+        }
+        self.selected_space = feed.spaces().first().map(|space| space.id.clone());
+        if let Some(id) = &self.selected_space {
+            self.quick_message = self.drafts.remove(id).unwrap_or_default();
+        }
+        self.selected_space.is_some()
+    }
+
+    /// A draft is local to its Space. Changing workspaces clears all drafts.
+    pub fn select_space(&mut self, id: &str) {
+        if self.selected_space.as_deref() == Some(id)
+            || !self
+                .feed
+                .as_ref()
+                .and_then(|f| f.actor(id))
+                .is_some_and(|a| a.is_space() && !a.archived)
+        {
+            return;
+        }
+        if let Some(previous) = self.selected_space.replace(id.to_owned()) {
+            self.drafts
+                .insert(previous, std::mem::take(&mut self.quick_message));
+        }
+        self.quick_message = self.drafts.remove(id).unwrap_or_default();
+        self.active_topic = None;
+        self.close_popovers();
+        if self.net.is_some() {
+            link::read_feed(self);
+        }
+    }
+
+    /// Only send presence on actual edits. Selection, focus and rendering are silent.
+    pub fn message_edited(&mut self, _: &mut Tx) {
+        if !self.quick_message.text.trim().is_empty() {
+            link::typing(self);
+        }
+    }
+
+    pub fn send_message(&mut self) {
+        let message = self.quick_message.text.trim().to_owned();
+        let Some(space) = self.selected_space.clone() else {
+            return;
+        };
+        if message.is_empty()
+            || !self
+                .feed
+                .as_ref()
+                .and_then(|f| f.actor(&space))
+                .is_some_and(|a| a.is_space() && a.can_post && !a.archived)
+        {
+            return;
+        }
+        if self.net.is_some() {
+            link::create_post(self, message, Some(space), None, vec![], vec![], false);
+        } else {
+            self.sample_create_post(message, &space, None, vec![]);
+        }
+        self.quick_message = TextEdit::new("");
+    }
+
     pub fn next_local_id(&mut self) -> u64 {
         self.sample_seq += 1;
         self.sample_seq
@@ -428,6 +603,10 @@ impl State {
         self.feed_scroll_y.store(y.to_bits(), Ordering::Relaxed);
     }
 
+    fn near_feed_top(&self) -> bool {
+        self.feed_scroll_y() <= 72.0
+    }
+
     /// True if `post` belongs in the currently visible feed or Space list.
     fn post_matches_current_view(&self, post: &Post) -> bool {
         match &self.route {
@@ -464,11 +643,44 @@ impl State {
             .collect()
     }
 
+    /// Rebuild the buffer from the authorized response so edits and revocations
+    /// take effect even before the reader reveals incoming posts.
+    fn buffer_arrivals(&mut self, next: &mut FeedState) {
+        self.pending_new_posts.clear();
+        let Some(old) = &self.feed else { return };
+        if self.layout.navigation != Navigation::Deck
+            || self.near_feed_top()
+            || old.studio_id != next.studio_id
+            || old.posts.is_empty()
+            || !matches!(self.route, Route::Feed | Route::Profile(_))
+        {
+            return;
+        }
+        let seen: std::collections::HashSet<_> = old.posts.iter().map(|p| p.id.as_str()).collect();
+        let Some(boundary) = next.posts.iter().position(|p| seen.contains(p.id.as_str())) else {
+            return;
+        };
+        let mut position = 0;
+        next.posts.retain(|p| {
+            position += 1;
+            if position <= boundary
+                && p.author.id != next.me.id
+                && self.post_matches_current_view(p)
+            {
+                self.pending_new_posts.push(p.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.pending_new_posts.reverse();
+    }
+
     /// Inserts a newly arrived root post immediately when the reader is near the top (or viewing
     /// another screen), or holds it in `pending_new_posts` when the reader is scrolled down so
     /// the floating "New post(s)" pill can reveal it without jumping their scroll position.
     pub fn enqueue_or_insert_live_post(&mut self, post: Post) {
-        let should_buffer = self.feed_scroll_y() > 72.0 && self.post_matches_current_view(&post);
+        let should_buffer = !self.near_feed_top() && self.post_matches_current_view(&post);
         if should_buffer {
             self.pending_new_posts.push(post);
         } else if let Some(feed) = &mut self.feed {
@@ -488,9 +700,7 @@ impl State {
         }
         let queued = std::mem::take(&mut self.pending_new_posts);
         if let Some(feed) = &mut self.feed {
-            for post in queued {
-                feed.posts.insert(0, post);
-            }
+            feed.posts.splice(0..0, queued.into_iter().rev());
         }
         if let Some(tx) = tx {
             tx.animated();
@@ -572,7 +782,7 @@ impl State {
             return;
         }
         self.active_topic = topic;
-        if self.net.is_some() && self.extra_columns.is_empty() {
+        if self.net.is_some() && !self.uses_deck() {
             link::reset_digest(self);
             link::read_feed(self);
         }
@@ -709,6 +919,7 @@ impl State {
             return;
         }
         let chosen = space_id
+            .or_else(|| self.selected_space.clone())
             .filter(|id| writable.iter().any(|s| s.id == *id))
             .or_else(|| match &self.route {
                 Route::Profile(id) if writable.iter().any(|s| s.id == *id) => Some(id.clone()),
@@ -1128,7 +1339,7 @@ impl State {
             Some(net) => (
                 Some(net.server.origin.as_str()),
                 net.server.token.as_deref(),
-                net.workspace.as_deref(),
+                net.client.id(),
             ),
             None => (None, None, None),
         };
@@ -3188,7 +3399,24 @@ fn spec() -> AppSpec<State> {
 
 /// Runs the app every platform shares.
 pub fn run(config: Config) {
-    let mut app = App::new(spec())
+    launch(config, spec(), Layout::of::<Feed>());
+}
+
+/// Run a custom front end on the same platform host, including headless Rune scenes.
+pub fn run_client<C: ClientView>(config: Config) {
+    run_layout(config, Layout::of::<C>());
+}
+
+/// Launch a dedicated client with its own title and sample data.
+pub fn run_layout(config: Config, layout: Layout) {
+    let mut spec = spec();
+    spec.title = layout.name();
+    spec.init = layout.sample;
+    launch(config, spec, layout);
+}
+
+fn launch(config: Config, spec: AppSpec<State>, layout: Layout) {
+    let mut app = App::new(spec)
         .standard_menus()
         .on_key_capture(shell::handle_key);
     for (id, title, menu, chord, action) in [
@@ -3254,6 +3482,8 @@ pub fn run(config: Config) {
                 ..State::sample()
             },
         };
+        s.layout = layout;
+        s.choose_initial_space();
         s.share_dir = share_dir;
         if appearance != Appearance::System {
             s.appearance = appearance;
@@ -3284,6 +3514,32 @@ fn encode_base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_arrivals_wait_for_the_reader_and_respect_later_removals() {
+        let mut s = State::sample();
+        s.set_feed_scroll_y(210.0);
+        let old = s.feed.clone().unwrap();
+        let mut fresh = old.clone();
+        for key in ["first","second"] {
+            let mut post = old.posts[0].clone();
+            post.id=key.into();
+            post.author.id="someone-else".into();
+            fresh.posts.insert(0,post);
+        }
+        let mut previous = fresh.clone();
+        s.buffer_arrivals(&mut previous);
+        assert_eq!(previous.posts[0].id,old.posts[0].id);
+        assert_eq!(s.pending_new_posts.len(),2);
+        s.feed=Some(previous);
+        fresh.posts.remove(0);
+        fresh.posts[0].text = "Edited".into();
+        s.buffer_arrivals(&mut fresh);
+        assert_eq!(s.pending_new_posts.len(),1);
+        s.feed=Some(fresh);
+        s.flush_pending_new_posts(None,None);
+        assert_eq!(s.feed.as_ref().unwrap().posts[0].text,"Edited");
+    }
 
     #[test]
     fn a_long_feed_mounts_the_visible_rows_and_can_reveal_a_distant_post() {
@@ -3944,10 +4200,14 @@ mod tests {
         assert!(rt.presented("space/notif-btn").is_some());
         assert!(rt.presented("space/notif-btn/badge").is_some());
         assert!(rt.presented("custom-notifications/section").is_none());
+        #[cfg(target_os = "macos")]
+        let feed_bounds = rt.presented("panel/scroll").unwrap().0;
         rt.click("space/notif-btn");
         rt.frame(1.0 / 60.0);
         assert!(rt.presented("custom-notifications/section").is_some());
         assert!(rt.presented("custom-notif/cnt_wed_picks").is_some());
+        #[cfg(target_os = "macos")]
+        assert_eq!(rt.presented("panel/scroll").unwrap().0, feed_bounds);
 
         // Navigating to a matching Topic/Tag also shows the header bell icon + badge, opening on click.
         rt.update(|s, _| {
@@ -3972,6 +4232,33 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.presented("custom-notifications/section").is_some());
         assert!(rt.presented("custom-notif/cnt_wed_picks").is_some());
+        #[cfg(target_os = "macos")]
+        {
+            let [bx, by, bw, bh] = rt.presented("topic/notif-btn").unwrap().0;
+            let [x, y, w, _] = rt.presented("topic-notif/list").unwrap().0;
+            assert!(y >= by + bh);
+            assert!((x + w - bx - bw).abs() < 1.0);
+            rt.click("custom-notif/cnt_wed_picks/toggle");
+            rt.frame(1.0 / 60.0);
+            assert!(rt.state.space_notif_open);
+            let notifications = &rt.state.feed.as_ref().unwrap().channel_notifications;
+            assert!(notifications.iter().any(|n| n.id == "cnt_wed_picks" && n.enabled));
+            rt.pointer_down(x - 5.0, y);
+            rt.pointer_up(x - 5.0, y);
+            rt.frame(1.0 / 60.0);
+            assert!(!rt.state.space_notif_open);
+            rt.set_viewport((380.0, 480.0), 2.0);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(rt.presented("topic-notif/list").is_none());
+            let feed_bounds = rt.presented("page/scroll").unwrap().0;
+            rt.click("topic/notif-btn");
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.presented("page/scroll").unwrap().0, feed_bounds);
+            let [x, y, w, h] = rt.presented("topic-notif/list").unwrap().0;
+            assert!(x >= 0.0 && x + w <= 380.0 && y + h <= 480.0);
+        }
     }
 
     #[test]

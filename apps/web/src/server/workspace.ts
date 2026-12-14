@@ -14,6 +14,7 @@ export type ServerHealth = {
   version: string;
   serves: boolean;
   clients?: string[];
+  protocol?: number;
   template?: string | null;
   shared?: boolean;
   moving?: boolean;
@@ -31,6 +32,7 @@ export async function health(host: string, workspaceId: string): Promise<ServerH
       version?: unknown;
       serves?: unknown;
       clients?: unknown;
+      protocol?: { version?: unknown };
       template?: unknown;
       shared?: unknown;
       moving?: unknown;
@@ -39,6 +41,7 @@ export async function health(host: string, workspaceId: string): Promise<ServerH
     return {
       version: typeof body.version === "string" ? body.version : "",
       serves: body.serves === true,
+      ...(typeof body.protocol?.version === "number" ? { protocol: body.protocol.version } : {}),
       template: typeof body.template === "string" ? body.template : null,
       shared: body.shared === true,
       moving: body.moving === true,
@@ -125,6 +128,7 @@ export type ActionRequest = {
   input?: unknown;
   knownDigest?: unknown;
   knownPosts?: unknown;
+  knownDirectory?: unknown;
   /** Sample mode only: which of the made-up people acts, so two of them can be tried against each other. */
   as?: unknown;
 };
@@ -141,7 +145,8 @@ export async function act(session: Session | null, workspaceId: string, request:
   const handled = await resourceAction(LOCAL ? null : session!.accessToken, workspaceId, request, forward);
   const reply = handled ?? (await forward(request));
   // A write is committed. Other readers need not wait for this person's Zo previews.
-  if (reply.status === 200 && changes(request.actionId)) publish(workspaceId);
+  if (reply.status === 200 && changes(request.actionId))
+    publish(workspaceId, { type: /^(studio|cloud)\.typing\.set$/.test(String(request.actionId)) ? "typing" : "feed" });
   // What a Post or a Space shows of a Zo resource is what Zo lets this person see of it. The
   // picker's own list of resources is already Zo's answer to them.
   const picking = handled !== null && /^(cloud|studio)\.reference\.search$/u.test(String(request.actionId));
@@ -214,6 +219,7 @@ async function send(session: Session | null, workspaceId: string, request: Actio
         input: request.input,
         knownDigest: request.knownDigest,
         knownPosts: request.knownPosts,
+        knownDirectory: request.knownDirectory,
         agentIds,
       }),
       cache: "no-store",

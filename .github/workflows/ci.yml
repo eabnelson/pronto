@@ -39,22 +39,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Typecheck TypeScript packages
-        run: |
-          bun run typecheck
-          bun run --cwd apps/server typecheck
-          bun run --cwd packages/channels typecheck
-          bun run --cwd packages/local-agent typecheck
-
-      - name: Test web, server, channels, and local agent
-        run: |
-          bun test --cwd apps/web
-          bun test --cwd apps/server
-          bun test --cwd packages/channels
-          bun test --cwd packages/local-agent
-
-      - name: Build web app
-        run: bun run build
+      - name: Check Zo references, typecheck, test and build the adapter
+        run: bun run check:adapter
 
       - name: Install Rust toolchain
         run: rustup toolchain install
@@ -76,6 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0 # Includes the adapter fixture pinned in scripts/check-previous.sh.
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@v2
@@ -98,7 +85,13 @@ jobs:
         run: xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - name: Test Rust workspace
-        run: cargo test --workspace --locked
+        run: bun run check:client
+
+      - name: Check live delivery across workspace views
+        run: bun run check:integration
+
+      - name: Check the current client against the previous adapter
+        run: bun run check:previous
 
       - name: Build Pronto.app and smoke-render
         run: |

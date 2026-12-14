@@ -849,6 +849,32 @@ mod tests {
     }
 
     #[test]
+    fn live_arrivals_keep_the_top_visible_until_the_reader_scrolls() {
+        for size in [(402., 874.), (1280., 800.)] {
+            let mut rt = rune::Runtime::new(
+                State::sample(),
+                crate::view,
+                size,
+                rune::Env::new(false, 2.0),
+            );
+            for _ in 0..3 {
+                rt.frame(1. / 60.);
+            }
+            for &(_, event) in &SCRIPT[..2] {
+                rt.update(|s, tx| {
+                    assert!(apply_event(s, event));
+                    tx.animated();
+                });
+                for _ in 0..45 {
+                    rt.frame(1. / 60.);
+                }
+                assert!(rt.state.feed_scroll_y() < 1., "{size:?} scrolled on arrival");
+                assert!(rt.state.pending_new_posts.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn scrolled_feed_buffers_new_posts_for_floating_pill_and_flushes() {
         let mut s = State::sample();
         let initial_len = s.feed.as_ref().unwrap().posts.len();

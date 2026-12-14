@@ -10,6 +10,9 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },
+  "dependencies": {
+    "@zo-feed/contracts": "workspace:*"
+  },
   "devDependencies": {
     "@types/bun": "1.4.3",
     "@types/node": "24.13.3",

@@ -1,3 +1,4 @@
+import { historyLimit, type WorkspaceProtocol } from "./workspace";
 import { studioSearchInputSchema } from "./studio-search";
 import { isReactionEmoji, MESSAGE_REACTION_MAX_LENGTH } from "./message-reactions";
 import {
@@ -300,6 +301,30 @@ export const cloudReferenceSchema = z
   })
   .strict();
 export type CloudReference = z.infer<typeof cloudReferenceSchema>;
+/** Optional structured part of an agent answer. The server supplies the post, author and Space. */
+export const agentReplySchema = z
+  .object({
+    continue: id.optional(),
+    widget: nativeWidgetDefinitionSchema.optional(),
+    list: z
+      .object({
+        id,
+        add: z.array(z.string().trim().min(1).max(200)).max(100).default([]),
+      })
+      .strict()
+      .optional(),
+    resources: z.array(zoResourceSchema).max(12).optional(),
+  })
+  .strict()
+  .refine((answer) => !(answer.widget && answer.list));
+
+export const liveListRequestSchema = z
+  .object({
+    key: z.uuid(),
+    check: z.object({ itemId: id, completed: z.boolean() }).strict().optional(),
+  })
+  .strict();
+
 const refs = z.array(cloudReferenceSchema).max(30).default([]);
 /** The comparisons an App-condition Custom Notification can make; ordering ones need a number field, contains a text field. */
 export const APP_CONDITION_OPERATORS = ["eq", "ne", "lt", "lte", "gt", "gte", "contains"] as const;
@@ -491,6 +516,7 @@ export const cloudActionSchemas = {
         .max(50),
     })
     .strict(),
+  "cloud.typing.set": z.object({ studioId: id, spaceId: id }).strict(),
   "cloud.state.read": z
     .object({
       studioId: id,
@@ -511,6 +537,8 @@ export const cloudActionSchemas = {
         .enum(["all", "posts", "activity", "replies", "apps", "media", "files", "artifacts", "liked", "widgets"])
         .default("all"),
       limit: z.number().int().min(1).max(50).default(30),
+      /** Larger revalidation of already loaded pages for clients that negotiated historyWindow. */
+      historyWindow: z.number().int().min(30).max(historyLimit).optional(),
       /** Quiet polling retains action context; an explicit refresh starts fresh. */
       signalsBefore: z.iso.datetime().optional(),
     })
@@ -1844,11 +1872,20 @@ export interface CloudTopic {
 /** Opt-in page transfer. A null slot reuses the Post with the matching version
  * in the reader's previous page. Order and membership always come from the server. */
 export type FeedPostDelta = {
+  directoryVersion?: string;
   postVersions: string[];
   posts: (CloudPost | null)[];
 };
 
+/** Opt-in reply transfer. Missing versions trigger a fresh authenticated thread read. */
+export type ThreadDelta = {
+  postVersions: string[];
+  replies: (CloudPost | null)[];
+};
+
 export interface CloudState {
+  protocol?: WorkspaceProtocol;
+  typing?: { spaceId: string; names: string[]; until: string };
   /** The workspace's Topics, by name. */
   topics?: CloudTopic[];
   feedSignalsBefore?: string;

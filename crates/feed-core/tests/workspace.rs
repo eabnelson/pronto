@@ -1,0 +1,135 @@
+use feed_core::{Reply, Scope, Session, Workspace, model::SAMPLE_FEED};
+use serde_json::{Value, json};
+
+fn page() -> Reply {
+    let mut data: Value = serde_json::from_str(SAMPLE_FEED).unwrap();
+    data["studioId"] = json!("ready");
+    Reply {
+        status: 200,
+        token: None,
+        body: json!({"ok":true,"digest":"one","value":{"data":data}}).to_string(),
+    }
+}
+
+#[test]
+fn scoped_reads_preserve_the_filter_and_reject_late_results() {
+    let mut client = Workspace::default();
+    let session: Session = serde_json::from_value(json!({"signedIn":true,"workspaces":[
+        {"id":"waiting","name":"Waiting"},{"id":"ready","name":"Ready","ready":true}
+    ]}))
+    .unwrap();
+    assert_eq!(client.connect(&session, Some("waiting")), Some("ready"));
+    let (initial, _) = client.read(Scope::Latest, None, 0).unwrap();
+    let data = page();
+    let mut feed = client.apply(initial, Ok(&data), 0, false).unwrap().unwrap();
+    let (refresh, _) = client.read(Scope::Latest, Some(&feed), 1).unwrap();
+    let (scoped, request) = client
+        .read(Scope::Space("space_a".into()), Some(&feed), 2)
+        .unwrap();
+    let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+    assert!(body.get("knownDigest").is_none());
+    assert_eq!(body["input"]["postFilter"], "posts");
+    assert_eq!(body["input"]["scopeId"], "space_a");
+    assert!(
+        client
+            .apply(refresh, Ok(&data), 3, false)
+            .unwrap()
+            .is_none()
+    );
+    let (older, request) = client.older("cursor").unwrap();
+    let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["input"]["before"], "cursor");
+    assert_eq!(body["input"]["scopeId"], "space_a");
+    let mut next = feed.clone();
+    next.posts[0].id = "new".into();
+    let count = feed.posts.len();
+    client.append(older, &mut feed, next.clone());
+    assert_eq!(feed.posts.len(), count + 1);
+    client.reset(Some("other".into()));
+    assert!(!client.is_current(scoped));
+    let (new_ticket, _) = client.read(Scope::Latest, None, 4).unwrap();
+    assert!(client.apply(new_ticket, Ok(&data), 4, false).is_err());
+    next.posts[0].id = "stale".into();
+    client.append(older, &mut feed, next);
+    assert_eq!(feed.posts.len(), count + 1);
+}
+
+#[test]
+fn thread_hints_coalesce_and_writes_retry_with_the_same_id() {
+    let mut client = Workspace::default();
+    client.reset(Some("test".into()));
+    let (ticket, _) = client.read_thread("root", false).unwrap();
+    assert!(client.read_thread("root", false).is_none());
+    assert_eq!(client.finish_thread(ticket), Some(("root".into(), true)));
+    let id = client.reply("root", "Update").unwrap();
+    let first = client.retry(&id).unwrap();
+    assert!(
+        client
+            .complete(&id, Err("Offline".into()))
+            .unwrap()
+            .is_err()
+    );
+    assert!(client.submissions()[0].error.is_some());
+    assert_eq!(first.body, client.retry(&id).unwrap().body);
+    client.dismiss_failed(&id);
+    assert_eq!(client.submissions().len(), 1);
+    let _ = client.complete(&id, Err("Offline".into()));
+    client.dismiss_failed(&id);
+    assert!(client.submissions().is_empty());
+    let body: Value = serde_json::from_str(first.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["input"]["clientId"], id);
+    assert_eq!(body["input"]["parentId"], "root");
+    let (ticket, _) = client.read_thread("root", false).unwrap();
+    let id = client.reply("root", "Another reply").unwrap();
+    client.reset(None);
+    assert!(client.finish_thread(ticket).is_none());
+    assert!(client.retry(&id).is_none());
+    assert!(client.post("home", "draft").is_none());
+}
+
+#[test]
+fn only_negotiated_adapters_receive_extended_history_and_every_refresh_is_authoritative() {
+    use feed_core::model::protocol::Feature;
+    for version in [None, Some(1), Some(99)] {
+        let mut client = Workspace::default();
+        client.reset(Some("ready".into()));
+        let mut reply = page();
+        let mut body: Value = serde_json::from_str(&reply.body).unwrap();
+        let data = &mut body["value"]["data"];
+        if let Some(version) = version {
+            data["protocol"] = json!({"version":version,"features":["historyWindow","futureName"]});
+        }
+        data["posts"].as_array_mut().unwrap().truncate(1);
+        data["directoryVersion"] = json!("dir");
+        reply.body = body.to_string();
+        let (ticket, _) = client.read(Scope::Latest, None, 0).unwrap();
+        let mut feed = client.apply(ticket, Ok(&reply), 0, false).unwrap().unwrap();
+        assert_eq!(
+            feed.protocol.supports(Feature::HistoryWindow),
+            version == Some(1)
+        );
+        let mut older = feed.clone();
+        older.posts = (0..30)
+            .map(|i| {
+                let mut post = feed.posts[0].clone();
+                post.id = format!("history-{i}");
+                post
+            })
+            .collect();
+        let (older_ticket, _) = client.older("cursor").unwrap();
+        client.append(older_ticket, &mut feed, older);
+        let (ticket, request) = client.read(Scope::Latest, Some(&feed), 1).unwrap();
+        let request: Value = serde_json::from_str(request.body.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            request["input"]["historyWindow"].as_u64(),
+            (version == Some(1)).then_some(36)
+        );
+        assert_eq!(request["knownDirectory"], "dir");
+        let data = &mut body["value"]["data"];
+        data.as_object_mut().unwrap().remove("actors");
+        reply.body = body.to_string();
+        let refreshed = client.apply(ticket, Ok(&reply), 1, false).unwrap().unwrap();
+        assert_eq!(refreshed.posts.len(), 1);
+        assert_eq!(refreshed.actors.len(), feed.actors.len());
+    }
+}

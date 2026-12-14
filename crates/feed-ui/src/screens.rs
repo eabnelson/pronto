@@ -20,9 +20,22 @@ use crate::{
     ActivityFilter, Appearance, FeedColumn, Modal, ProfileTab, Route, State, Theme, glyphs,
 };
 
-pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
+/// The social client uses the same view interface as Chat and Board.
+pub struct Feed;
+impl crate::ClientView for Feed {
+    const NAME: &'static str = "Feed";
+    const NAVIGATION: crate::Navigation = crate::Navigation::Deck;
+
+    fn home(s: &State, feed: &FeedState, t: &Theme, width: f32) -> El {
+        feed_screen(s, feed, t, width < t.size.wide_from)
+    }
+}
+
+pub fn screen(s: &State, feed: &FeedState, t: &Theme, width: f32) -> El {
+    let phone = width < t.size.wide_from;
     let page = match &s.route {
-        Route::Feed => feed_screen(s, feed, t, phone),
+        Route::Feed if s.active_topic.is_some() => feed_screen(s, feed, t, phone),
+        Route::Feed => (s.layout.home)(s, feed, t, width),
         Route::Profile(id) => profile(s, feed, t, phone, id),
         Route::Thread(id) => thread(s, feed, t, phone, id),
         Route::Activity => activity(s, feed, t, phone),
@@ -32,11 +45,9 @@ pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         Route::Channel(id) => channel_detail(s, feed, id, t, phone),
         Route::Settings => settings(s, feed, t, phone),
     };
-    if let Some(net) = &s.net
-        && !net.submissions.is_empty()
-    {
+    if !s.submissions().is_empty() {
         let mut content = None;
-        for item in net.submissions.iter().rev() {
+        for item in s.submissions().iter().rev() {
             if item.parent.is_some() && matches!(s.route, Route::Thread(_)) && item.error.is_none()
             {
                 continue;
@@ -55,7 +66,13 @@ pub fn screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
 }
 
 /// A sending Post has no server id yet. It cannot receive likes, edits or replies.
-fn submission(s: &State, feed: &FeedState, item: &link::Submission, t: &Theme, phone: bool) -> El {
+pub fn submission(
+    s: &State,
+    feed: &FeedState,
+    item: &feed_core::Submission,
+    t: &Theme,
+    phone: bool,
+) -> El {
     let label = item
         .destination
         .as_deref()
@@ -76,7 +93,16 @@ fn submission(s: &State, feed: &FeedState, item: &link::Submission, t: &Theme, p
         let retry = item.id.clone();
         let dismiss = item.id.clone();
         body = body
-            .child(text(error.clone()).font(t.ty.small).color(t.danger).wrap())
+            .child(
+                text(if item.queued {
+                    "Queued · Will retry when connected".to_owned()
+                } else {
+                    error.clone()
+                })
+                .font(t.ty.small)
+                .color(if item.queued { t.muted } else { t.danger })
+                .wrap(),
+            )
             .child(
                 row()
                     .gap(16.0)
@@ -96,12 +122,7 @@ fn submission(s: &State, feed: &FeedState, item: &link::Submission, t: &Theme, p
                             .py(8.0)
                             .role("button")
                             .focusable(true)
-                            .on_press(move |s: &mut State| {
-                                if let Some(net) = &mut s.net {
-                                    net.submissions
-                                        .retain(|p| p.id != dismiss || p.error.is_none());
-                                }
-                            }),
+                            .on_press(move |s: &mut State| s.dismiss_failed(&dismiss)),
                     ),
             );
     } else {
@@ -211,7 +232,7 @@ fn feed_screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             .find(|tp| tp.name.eq_ignore_ascii_case(topic_name) || tp.id == *topic_name)
     });
     let list = if let Some(topic) = active_topic_obj
-        && (s.net.is_none() || !s.extra_columns.is_empty())
+        && (s.net.is_none() || s.uses_deck())
     {
         feed.threads_in_topic(topic)
     } else {
@@ -238,7 +259,7 @@ fn feed_screen(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                     .role("button")
                     .label("Load more posts")
                     .focusable(!loading)
-                    .on_press(|s: &mut State| crate::link::load_more_posts(s))
+                    .on_press(State::load_more)
                     .child(
                         text(if loading { "Loading…" } else { "Load more" })
                             .font(t.ty.small_strong)
@@ -325,6 +346,11 @@ fn posts_in_space(
             let keys = rows.clone();
             let t = t.clone();
             let space = space_id.map(str::to_owned);
+            // Rune anchors virtual lists to the previous first row on prepend.
+            // At the top, reveal arrivals instead of scrolling past them.
+            if s.near_feed_top() {
+                out = out.no_scroll_anchor();
+            }
             return out
                 .key("feed/cards")
                 .virtual_rows(
@@ -866,12 +892,10 @@ fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
     }
 
     let mut sending = false;
-    if let Some(net) = &s.net {
-        for item in &net.submissions {
-            if item.error.is_none() && item.parent.as_deref() == Some(&root.id) {
-                list = list.child(submission(s, feed, item, t, phone));
-                sending = true;
-            }
+    for item in s.submissions() {
+        if item.error.is_none() && item.parent.as_deref() == Some(&root.id) {
+            list = list.child(submission(s, feed, item, t, phone));
+            sending = true;
         }
     }
     if replies.is_empty() {
@@ -973,11 +997,9 @@ fn reply_row(
             s, feed, reply, t, phone, !last,
         ));
     }
-    if let Some(net) = &s.net {
-        for item in &net.submissions {
-            if item.error.is_none() && item.parent.as_deref() == Some(&reply.id) {
-                reply_row = reply_row.child(submission(s, feed, item, t, phone));
-            }
+    for item in s.submissions() {
+        if item.error.is_none() && item.parent.as_deref() == Some(&reply.id) {
+            reply_row = reply_row.child(submission(s, feed, item, t, phone));
         }
     }
     if last {
@@ -2254,7 +2276,7 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                 .clip_rounded(14.0)
                 .border(1.0, t.line);
             for (idx, ws) in ready.iter().enumerate() {
-                let active = net.workspace.as_deref() == Some(ws.id.as_str());
+                let active = net.client.id() == Some(ws.id.as_str());
                 let wid = ws.id.clone();
                 if idx > 0 {
                     ws_list = ws_list.child(rule(t));
@@ -2295,6 +2317,42 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             }
             account_section = account_section.child(ws_list);
         }
+    }
+    if let Some(net) = &s.net {
+        let url = format!("{}/?setup=1&manage=1", net.server.origin);
+        let detail = match feed.protocol.version {
+            0 => "Legacy adapter".to_owned(),
+            version => format!(
+                "Protocol {version} · {} features",
+                feed.protocol.features.len()
+            ),
+        };
+        account_section = account_section.child(
+            row()
+                .key("settings/workspace-health")
+                .w_full()
+                .h(46.)
+                .center_y()
+                .gap(8.)
+                .role("button")
+                .focusable(true)
+                .label("Workspace health and updates")
+                .on_press_tx(move |_: &mut State, tx| {
+                    tx.open_url(&url).ok();
+                })
+                .child(
+                    text("Workspace health")
+                        .font(t.ty.small_strong)
+                        .color(t.link),
+                )
+                .child(
+                    text(detail)
+                        .font(t.ty.small)
+                        .color(t.muted)
+                        .shrink()
+                        .truncate(),
+                ),
+        );
     }
     page = page.child(account_section).child(rule(t));
 

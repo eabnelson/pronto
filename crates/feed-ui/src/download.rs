@@ -147,18 +147,9 @@ pub fn open_original(s: &mut State, raw_url: &str, tx: &mut Tx) {
     {
         let server = net.server.clone();
         let handle = net.handle.clone();
-        let req = feed_client::Request {
-            method: "GET",
-            path: format!("/api/studio/artifacts/{artifact_id}"),
-            body: None,
-        };
+        let req = feed_client::artifact_request(artifact_id);
         feed_client::send(&server, req, move |reply| {
-            let zo_url = reply
-                .ok()
-                .filter(|r| r.status == 200)
-                .and_then(|r| serde_json::from_str::<serde_json::Value>(&r.body).ok())
-                .and_then(|v| v.get("appUrl").and_then(|u| u.as_str()).map(str::to_owned))
-                .filter(|u| u.starts_with("https://"));
+            let zo_url = reply.as_ref().ok().and_then(feed_client::artifact_app_url);
             let target = zo_url.unwrap_or(fallback_url);
             handle.update(move |_, tx| {
                 tx.open_url(&target).ok();

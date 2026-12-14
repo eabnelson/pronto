@@ -8,7 +8,7 @@
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
-    feed_ui::run(feed_ui::Config {
+    client_views::run(feed_ui::Config {
         origin: origin(),
         share_dir: None,
         appearance: initial_appearance(),

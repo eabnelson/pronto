@@ -1,3 +1,4 @@
+import { ZO_INVOKE_PATH, zoInvocation } from "@zo-feed/contracts/zo";
 import { MIGRATION_TABLE, MIGRATIONS } from "./schema";
 
 /**
@@ -22,7 +23,7 @@ const WITH_WRITES = /^\s*with\b[\s\S]*\b(insert|update|delete)\b/i;
  * app, an agent calling the Function by itself, or the server on its own. The
  * apps watch the count and read again when it moves.
  */
-export function markChanges(db: Db, committed: (mark: string) => void): Db {
+export function markChanges(db: Db, committed: (mark: string) => void, column: "mark" | "typing_mark" = "mark"): Db {
   return {
     migrate: (statements) => db.migrate(statements),
     async run(statements) {
@@ -30,8 +31,8 @@ export function markChanges(db: Db, committed: (mark: string) => void): Db {
       const out = await db.run([
         ...statements,
         {
-          sql: `update feed_revision set mark = nextval('change_mark') where singleton
-              returning to_json(mark::text)::text as data`,
+          sql: `update feed_revision set ${column} = nextval('change_mark') where singleton
+              returning to_json(mark::text || ':' || typing_mark::text)::text as data`,
         },
       ]);
       const mark = out[statements.length];
@@ -86,11 +87,7 @@ export interface ZoClient {
 }
 
 export async function zoInvoke<T>(zo: ZoClient, action: string, input: unknown, query?: unknown): Promise<T> {
-  const answer = (await zo.request("POST", "/zo-system-api/v1/invoke", {
-    action,
-    input,
-    options: { version: 1, ...(query === undefined ? {} : { query }) },
-  })) as { result?: T };
+  const answer = (await zo.request("POST", ZO_INVOKE_PATH, zoInvocation(action, input, query))) as { result?: T };
   return answer.result as T;
 }
 

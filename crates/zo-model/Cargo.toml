@@ -1,0 +1,12 @@
+[package]
+name = "zo-model"
+description = "Workspace identities, tags, resource references and time utilities."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

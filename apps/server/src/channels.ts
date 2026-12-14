@@ -1,3 +1,4 @@
+import { replyGuide } from "./agent-reply";
 /**
  * Channel primitives for iMessage, WhatsApp, and Slack bridging on Pronto server:
  * - Tag matching (`@pronto`, `#pronto`, `pronto:`, or DM without tag)
@@ -292,7 +293,14 @@ export function buildChannelPrompt(input: {
   participantNames: string[];
   messageText: string;
   recentMessages: Array<{ sender: string; text: string; at?: string | undefined }>;
-  recentSpacePosts: Array<{ author: string; text: string; createdAt: string }>;
+  currentPostId: string;
+  recentSpacePosts: Array<{
+    author: string;
+    text: string;
+    createdAt: string;
+    root: string;
+    list?: { id: string; title: string; items: string[] } | null;
+  }>;
   spaceResources: Array<{ label: string; href: string | null; type: string; description: string | null }>;
   attachmentNames: string[];
   attachments?: Array<{ artifactId?: string | undefined; name: string; mimeType: string }> | undefined;
@@ -311,7 +319,7 @@ export function buildChannelPrompt(input: {
       `HARD BOUNDARY: You are strictly contained to the Space "${input.spaceName}" (${input.spaceId}).`,
       `- NEVER mention, query, or disclose private notes, files, databases, people, or Spaces from the rest of the owner's Zo workspace.`,
       `- You MAY freely use everything inside this Space (its pinned websites/resources, saved recaps, chat history, and any attachments from this chat).`,
-      `- You CAN edit/transform images attached in this chat (save output files to your out/ directory so they get sent right back into ${channelLabel}), answer general questions, or build & publish mini websites for this Space using pronto_space_site_publish.`,
+      `- You CAN edit/transform images attached in this chat (save output files to your out/ directory so they get sent right back into ${channelLabel}), answer general questions, or build & publish mini websites for this Space using ${input.delivery === "zo" ? "cloud.space.site.publish" : "pronto_space_site_publish"}.`,
       `- Keep your chat reply natural, concise, and ready to send directly in ${channelLabel}.`,
     );
   } else {
@@ -358,8 +366,15 @@ export function buildChannelPrompt(input: {
 
   if (input.recentSpacePosts.length) {
     lines.push(``, `Recent history & recaps saved in Space "${input.spaceName}":`);
-    for (const post of input.recentSpacePosts.slice(0, 8)) {
-      lines.push(`- [${post.author}]: ${post.text.slice(0, 400)}`);
+    const listed = new Set<string>();
+    for (const post of input.recentSpacePosts) {
+      lines.push(`- [${post.author}] root ${post.root}: ${post.text.slice(0, 400)}`);
+      if (post.list && !listed.has(post.list.id)) {
+        listed.add(post.list.id);
+        lines.push(
+          `Active shared list (widget id ${post.list.id}): ${JSON.stringify(post.list.title)} ${JSON.stringify(post.list.items).slice(0, 2000)}`,
+        );
+      }
     }
   }
 
@@ -370,16 +385,14 @@ export function buildChannelPrompt(input: {
     }
   }
 
-  const detailedAttachments: Array<{ name: string; mimeType: string; artifactId?: string | undefined }> =
-    input.attachments?.length
-      ? input.attachments
-      : input.attachmentNames.map((name) => ({ name, mimeType: "application/octet-stream" }));
+  const detailedAttachments: Array<{ name: string; mimeType: string; artifactId?: string | undefined }> = input
+    .attachments?.length
+    ? input.attachments
+    : input.attachmentNames.map((name) => ({ name, mimeType: "application/octet-stream" }));
   if (detailedAttachments.length) {
     lines.push(``, `Attachments in this message:`);
     for (const att of detailedAttachments) {
-      lines.push(
-        `- ${att.name} (${att.mimeType}${att.artifactId ? `, artifactId: ${att.artifactId}` : ""})`,
-      );
+      lines.push(`- ${att.name} (${att.mimeType}${att.artifactId ? `, artifactId: ${att.artifactId}` : ""})`);
     }
     if (detailedAttachments.some((a) => a.artifactId)) {
       lines.push(
@@ -390,13 +403,17 @@ export function buildChannelPrompt(input: {
 
   lines.push(
     ``,
+    replyGuide(true, input.guestMode),
+    `Current post id: ${input.currentPostId}. For a public static page use ${input.delivery === "zo" ? "Zo Function cloud.space.site.publish" : "pronto_space_site_publish"} with this parentId, spaceId ${input.spaceId}, title and html. Return the actual URL and keep private data out of public pages.`,
     `Current message from ${input.senderName}:`,
     input.messageText,
     ``,
     `Optional: If something important was decided, saved, or built in this turn, add a final line starting with "RECAP: " followed by a brief 1-sentence recap; it will be stripped from the ${channelLabel} reply and saved cleanly in Space "${input.spaceName}" for future context.`,
   );
 
-  return lines.join("\n");
+  // The relay may send earlier outgoing messages back as chat history. The
+  // model only needs the widget id and should never copy the access link.
+  return lines.join("\n").replace(/\/live-list#[0-9a-f-]{36}/giu, "/live-list");
 }
 
 /** Splits an agent's final output into the clean chat reply and an optional brief `RECAP:` line. */

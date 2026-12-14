@@ -44,7 +44,62 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
     };
     let wide_layout = width >= t.size.wide_from;
     let wide_top = top + DESKTOP_TOP_INSET;
-    let page = if wide_layout {
+    let layout = s.layout;
+    let page = if layout.navigation == crate::Navigation::Stack {
+        let mut frame = col()
+            .w_full()
+            .h_full()
+            .pt(wide_top)
+            .pb(keyboard.max(bottom));
+        if let Link::Offline(why) = &s.link {
+            frame = frame.child(offline_banner(why, t));
+        }
+        if s.route == Route::Feed && s.active_topic.is_none() {
+            frame.child((layout.home)(s, feed, t, width))
+        } else {
+            let title = match &s.route {
+                Route::Thread(_) => "Thread",
+                Route::Settings => "Settings",
+                Route::Search => "Search",
+                Route::Activity => "Activity",
+                Route::Contacts => "Contacts",
+                Route::Spaces => "Spaces",
+                _ => layout.name,
+            };
+            frame
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(8.0)
+                        .px(10.0)
+                        .h(54.0)
+                        .border_sides([0., 0., 1., 0.], t.line)
+                        .child(
+                            icon_button("client/back", &glyphs::BACK, "Back", t).on_press(
+                                |s: &mut State| {
+                                    if s.back.is_empty() {
+                                        s.select_topic(None);
+                                        s.go(Route::Feed)
+                                    } else {
+                                        s.go_back()
+                                    }
+                                },
+                            ),
+                        )
+                        .child(text(title).color(t.text).font(t.ty.title)),
+                )
+                .child(
+                    col()
+                        .key(format!("client/screen/{:?}", s.route))
+                        .w_full()
+                        .grow(1.)
+                        .min_h(0.)
+                        .scroll(ScrollSpec::default())
+                        .child(screens::screen(s, feed, t, width).pb(24.)),
+                )
+        }
+    } else if wide_layout {
         wide(s, feed, t, width, wide_top, keyboard)
     } else {
         phone(s, feed, t, width, height, top, bottom, keyboard)
@@ -86,6 +141,18 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
             frame = frame.child(add_column_popover(
                 s, feed, t, width, height, wide_top, col_idx, anchor,
             ));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if s.space_notif_open && s.modal.is_none() {
+        let bell = match s.route {
+            Route::Profile(_) => "space/notif-btn",
+            _ => "topic/notif-btn",
+        };
+        if let Some(anchor) = cx.window_layout(bell)
+            && let Some(list) = active_notif_list(s, feed, t)
+        {
+            frame = frame.child(notif_popover(list, t, width, height, anchor));
         }
     }
     if s.feed_menu_open && s.route == Route::Feed && s.modal.is_none() {
@@ -158,7 +225,7 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
                     .hit()
                     .wheel_scrolls("panel/scroll")
                     .child(header(s, feed, t, top))
-                    .child(panel(s, feed, t, keyboard, col_w)),
+                    .child(panel(s, feed, t, keyboard, col_w, width)),
             );
         let mut prev_scroll_key = "panel/scroll".to_owned();
         for (i, col_item) in s.extra_columns.iter().enumerate() {
@@ -229,7 +296,7 @@ fn wide(s: &State, feed: &FeedState, t: &Theme, width: f32, top: f32, keyboard: 
                     .w(column)
                     .h_full()
                     .child(header(s, feed, t, top))
-                    .child(panel(s, feed, t, keyboard, column)),
+                    .child(panel(s, feed, t, keyboard, column, width)),
             );
         if recent {
             single = single.child(col().h_full().child(recently_used(s, feed, t, top)));
@@ -615,7 +682,7 @@ fn extra_column(
 }
 
 /// The bordered, rounded panel the screens scroll in.
-fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32, container_w: f32) -> El {
+fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32, container_w: f32, width: f32) -> El {
     let mut panel = col()
         .key(format!("panel/{:?}", s.route))
         .w_full()
@@ -629,8 +696,9 @@ fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32, container_w: f32
     if let Link::Offline(why) = &s.link {
         panel = panel.child(offline_banner(why, t));
     }
-    if let Some(drawer) = active_notif_drawer(s, feed, t) {
-        panel = panel.child(drawer);
+    #[cfg(not(target_os = "macos"))]
+    if let Some(list) = active_notif_list(s, feed, t) {
+        panel = panel.child(list.border_sides([0.0, 0.0, 1.0, 0.0], t.line));
     }
     let scroll_y = s.feed_scroll_y.clone();
     let has_pending = !s.pending_new_posts.is_empty();
@@ -651,7 +719,7 @@ fn panel(s: &State, feed: &FeedState, t: &Theme, keyboard: f32, container_w: f32
                     h.update_if(|s, tx| s.flush_pending_new_posts(Some(tx), None));
                 }
             })
-            .child(screens::screen(s, feed, t, false).pb(40.0)),
+            .child(screens::screen(s, feed, t, width).pb(40.0)),
     );
     if let Some(pill) = new_posts_pill(s, container_w, "panel/scroll", t) {
         panel = panel.child(pill);
@@ -1234,13 +1302,43 @@ fn notif_header_button(
     btn
 }
 
-fn active_notif_drawer(s: &State, feed: &FeedState, t: &Theme) -> Option<El> {
+#[cfg(target_os = "macos")]
+fn notif_popover(list: El, t: &Theme, width: f32, height: f32, [ax, ay, aw, ah]: [f32; 4]) -> El {
+    let margin = 8.0;
+    let card_w = (width - 2.0 * margin).clamp(0.0, 400.0);
+    let x = (ax + aw - card_w).clamp(margin, (width - card_w - margin).max(margin));
+    let y = ay + ah + 6.0;
+    let card = list
+        .w(card_w)
+        .max_h((height - y - margin).clamp(0.0, 440.0))
+        .radius(16.0)
+        .continuous_corners()
+        .clip_rounded(16.0)
+        .border(1.0, t.line)
+        .shadow(
+            12.0,
+            32.0,
+            Color::BLACK.alpha(if t.dark { 0.36 } else { 0.14 }),
+        )
+        .on_press(|_: &mut State| {});
+    col()
+        .key("notif-popover/scrim")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .pt(y)
+        .pl(x)
+        .on_press(|s: &mut State| s.space_notif_open = false)
+        .child(card)
+}
+
+fn active_notif_list(s: &State, feed: &FeedState, t: &Theme) -> Option<El> {
     if !s.space_notif_open {
         return None;
     }
     match &s.route {
         Route::Profile(id) if feed.actor(id).is_some_and(|a| a.is_space()) => {
-            Some(space_notif_drawer(s, feed, id, t))
+            Some(space_notif_list(s, feed, id, t))
         }
         Route::Feed => {
             let topic = active_topic_for_feed(s, feed)?;
@@ -1248,14 +1346,14 @@ fn active_notif_drawer(s: &State, feed: &FeedState, t: &Theme) -> Option<El> {
             if notifs.is_empty() {
                 None
             } else {
-                Some(topic_notif_drawer(s, feed, &notifs, t))
+                Some(topic_notif_list(s, feed, &notifs, t))
             }
         }
         _ => None,
     }
 }
 
-fn topic_notif_drawer(
+fn topic_notif_list(
     s: &State,
     feed: &FeedState,
     notifs: &[&feed_model::ChannelNotificationSummary],
@@ -1269,13 +1367,12 @@ fn topic_notif_drawer(
         .px(16.0)
         .py(12.0)
         .fill(t.surface)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(screens::custom_notifications_section(
             feed, notifs, s.now_ms, t, false,
         ))
 }
 
-fn space_notif_drawer(s: &State, feed: &FeedState, space_id: &str, t: &Theme) -> El {
+fn space_notif_list(s: &State, feed: &FeedState, space_id: &str, t: &Theme) -> El {
     let current = s.space_notification_level(feed, space_id);
     let space_notifs = feed
         .actor(space_id)
@@ -1290,7 +1387,6 @@ fn space_notif_drawer(s: &State, feed: &FeedState, space_id: &str, t: &Theme) ->
         .py(10.0)
         .gap(2.0)
         .fill(t.surface)
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(
             text("Notify me about")
                 .font(t.ty.tiny)
@@ -2017,7 +2113,7 @@ fn workspace_popover(s: &State, t: &Theme, top: f32) -> El {
         )
         .on_press(|_: &mut State| {});
     for ws in sess.workspaces.iter().filter(|w| w.ready) {
-        let on = net.workspace.as_deref() == Some(ws.id.as_str());
+        let on = net.client.id() == Some(ws.id.as_str());
         let wid = ws.id.clone();
         card = card.child(
             row()
@@ -2568,7 +2664,7 @@ fn phone(
                 format!("Space notifications ({} custom)", space_notifs.len())
             };
             notif_header_button(
-                "phone/space-notif",
+                "space/notif-btn",
                 44.0,
                 glyph,
                 if level == "all" || any_custom_active {
@@ -2592,7 +2688,7 @@ fn phone(
                 .unwrap_or_default();
             let any_enabled = notifs.iter().any(|n| n.enabled);
             notif_header_button(
-                "phone/topic-notif",
+                "topic/notif-btn",
                 44.0,
                 &glyphs::BELL,
                 if any_enabled { t.link } else { t.text },
@@ -2656,8 +2752,9 @@ fn phone(
     if let Link::Offline(why) = &s.link {
         body = body.child(offline_banner(why, t));
     }
-    if let Some(drawer) = active_notif_drawer(s, feed, t) {
-        body = body.child(drawer);
+    #[cfg(not(target_os = "macos"))]
+    if let Some(list) = active_notif_list(s, feed, t) {
+        body = body.child(list.border_sides([0.0, 0.0, 1.0, 0.0], t.line));
     }
     let scroll_y = s.feed_scroll_y.clone();
     let has_pending = !s.pending_new_posts.is_empty();
@@ -2685,7 +2782,7 @@ fn phone(
                             h.update_if(|s, tx| s.flush_pending_new_posts(Some(tx), None));
                         }
                     })
-                    .child(screens::screen(s, feed, t, true).pb(scroll_pad_bottom)),
+                    .child(screens::screen(s, feed, t, width).pb(scroll_pad_bottom)),
             ),
     );
     if let Some(pill) = new_posts_pill(s, width, "page/scroll", t) {
@@ -2908,7 +3005,7 @@ fn phone_sidebar(
         .child(header);
 
     if s.workspace_menu_open && workspaces.len() > 1 {
-        let current = s.net.as_ref().and_then(|n| n.workspace.as_deref());
+        let current = s.net.as_ref().and_then(|n| n.client.id());
         let mut ws_rows = Vec::new();
         for ws in workspaces {
             let active = current == Some(ws.id.as_str());
@@ -3366,7 +3463,7 @@ fn phone_sidebar(
         .child(right_dismiss)
 }
 
-/// Floating frosted-glass pill bottom bar hovering over the live scrolling feed.
+/// Fade the scrolling content behind the controls and the home indicator.
 fn floating_tab_bar(s: &State, feed: &FeedState, t: &Theme, height: f32, bar_bottom: f32) -> El {
     let unread = s.unread_notifications(feed);
     let active_pill_fill = if t.dark {
@@ -3436,12 +3533,25 @@ fn floating_tab_bar(s: &State, feed: &FeedState, t: &Theme, height: f32, bar_bot
         Color::BLACK.alpha(0.08)
     };
     let pill_h = 62.0;
+    let fade_h = 28.0;
+    let bottom_h = fade_h + pill_h + bar_bottom;
 
     row()
         .key("phone/tabs-wrap")
         .w_full()
+        .h(bottom_h)
+        .pt(fade_h)
         .px(16.0)
-        .absolute(0.0, (height - pill_h - bar_bottom).max(0.0))
+        .absolute(0.0, (height - bottom_h).max(0.0))
+        .linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0.0, t.canvas.alpha(0.0)),
+                (fade_h / bottom_h, t.canvas.alpha(0.85)),
+                (0.5, t.canvas),
+                (1.0, t.canvas),
+            ],
+        )
         .child(
             row()
                 .key("tabs")

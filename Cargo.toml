@@ -2,7 +2,12 @@
 # The Hono web host (apps/web) and the workspace server (apps/server) stay TypeScript.
 [workspace]
 resolver = "3"
-members = ["crates/feed-client", "crates/feed-model", "crates/feed-ui", "apps/mac", "apps/canvas", "apps/ios"]
+members = [
+    "apps/canvas", "apps/ios", "apps/mac",
+    "crates/zo-model", "crates/zo-client", "crates/zo-sync",
+    "crates/feed-model", "crates/feed-widgets", "crates/feed-client", "crates/feed-core",
+    "crates/ui-kit", "crates/feed-ui", "crates/client-views",
+]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +15,13 @@ license = "MIT"
 version = "0.1.0"
 
 [workspace.dependencies]
+client-views = { path = "crates/client-views" }
+feed-core = { path = "crates/feed-core" }
+ui-kit = { path = "crates/ui-kit" }
+zo-sync = { path = "crates/zo-sync" }
+zo-client = { path = "crates/zo-client" }
+feed-widgets = { path = "crates/feed-widgets" }
+zo-model = { path = "crates/zo-model" }
 # Rune and rune-kit at one revision: the one OpenCode's Rune app ships with
 # (github.com/anomalyco/opencode-rune). Every [patch.crates-io] entry below stays at the same one
 # (scripts/check-rune-pin.sh checks it). Before moving it, run the iOS app in the Simulator: the

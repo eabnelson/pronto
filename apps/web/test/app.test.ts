@@ -78,7 +78,9 @@ describe("Hono web host routes", () => {
       expect(before.headers.get("location")).toBe("https://downloads.pronto.ooo/mac/Pronto.dmg");
       const after = await app.request("/download");
       expect(after.status).toBe(307);
-      expect(after.headers.get("location")).toBe(String(check.mock.calls[1]?.[0]));
+      const latest = "https://github.com/eabnelson/pronto/releases/latest/download/Pronto.dmg";
+      expect(after.headers.get("location")).toBe(latest);
+      expect(check.mock.calls[1]?.[0]).toBe(latest);
       expect(check.mock.calls[1]?.[1]?.method).toBe("HEAD");
       const feed = await app.request("/download/appcast.xml");
       expect(feed.headers.get("location")).toBe("https://downloads.pronto.ooo/mac/appcast.xml");

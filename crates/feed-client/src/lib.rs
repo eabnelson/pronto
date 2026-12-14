@@ -18,198 +18,9 @@ use feed_model::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub mod live;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod sign_in;
+pub use zo_client::*;
+pub use zo_sync as live;
 pub mod snapshot;
-mod transport;
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use transport::{fetch_bytes, fetch_bytes_with_server};
-pub use transport::{put_bytes, send};
-
-/// The header the web app answers with when it renewed the app's token.
-pub const TOKEN_HEADER: &str = "x-zo-feed-token";
-
-/// Where the web app is (`https://…`, no trailing slash; empty in the browser, for the page's
-/// own origin) and how to say who is asking.
-#[derive(Clone, Debug, Default)]
-pub struct Server {
-    pub origin: String,
-    /// The Mac or iPhone app's token; none in the browser, which sends its cookie.
-    pub token: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Request {
-    pub method: &'static str,
-    pub path: String,
-    pub body: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Reply {
-    pub status: u16,
-    pub body: String,
-    /// A renewed token, to keep in place of the one sent.
-    pub token: Option<String>,
-}
-
-/// Why a request got no usable answer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Problem {
-    /// No answer: offline, the web app is down, or it sent something that isn't its JSON.
-    Unreachable(String),
-    /// The sign-in ended or was never made.
-    SignedOut,
-    /// The workspace's server refused, with its message.
-    Refused(String),
-}
-
-impl std::fmt::Display for Problem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Problem::Unreachable(why) => write!(f, "Pronto can't be reached ({why})."),
-            Problem::SignedOut => f.write_str("Sign in with Zo again."),
-            Problem::Refused(message) => f.write_str(message),
-        }
-    }
-}
-
-/// Who is signed in and which of their workspaces have Zo Feed.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Session {
-    pub signed_in: bool,
-    #[serde(default)]
-    pub person: Option<Person>,
-    #[serde(default)]
-    pub workspaces: Vec<Workspace>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Person {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Workspace {
-    pub id: String,
-    pub name: String,
-    /// Zo Feed is set up there.
-    #[serde(default)]
-    pub ready: bool,
-    /// The person owns it, so can set Zo Feed up.
-    #[serde(default)]
-    pub owner: bool,
-}
-
-pub fn session_request() -> Request {
-    Request {
-        method: "GET",
-        path: "/api/session".into(),
-        body: None,
-    }
-}
-
-pub fn parse_session(reply: &Reply) -> Result<Session, Problem> {
-    if reply.status == 401 {
-        return Err(Problem::SignedOut);
-    }
-    serde_json::from_str(&reply.body)
-        .map_err(|_| Problem::Unreachable(format!("HTTP {}", reply.status)))
-}
-
-/// One action in a workspace, as the web app's screens send it.
-pub fn action_request(
-    workspace: &str,
-    action: &str,
-    input: Value,
-    known_digest: Option<&str>,
-) -> Request {
-    request_with_versions(workspace, action, input, known_digest, None)
-}
-
-fn request_with_versions(
-    workspace: &str,
-    action: &str,
-    input: Value,
-    known_digest: Option<&str>,
-    versions: Option<&[Value]>,
-) -> Request {
-    let mut body = json!({ "studioId": workspace, "actionId": action, "input": input });
-    if let Some(versions) = versions {
-        body["knownPosts"] = json!(versions);
-    }
-    if let Some(digest) = known_digest {
-        body["knownDigest"] = json!(digest);
-    }
-    Request {
-        method: "POST",
-        path: "/api/studio/actions".into(),
-        body: Some(body.to_string()),
-    }
-}
-
-/// An action's answer: its data, and the digest that lets the next read say "unchanged".
-#[derive(Clone, Debug, PartialEq)]
-pub enum Answer {
-    Data { data: Value, digest: Option<String> },
-    Unchanged { digest: Option<String> },
-}
-
-pub fn parse_answer(reply: &Reply) -> Result<Answer, Problem> {
-    #[derive(Deserialize)]
-    struct Envelope {
-        #[serde(default)]
-        ok: bool,
-        #[serde(default)]
-        unchanged: bool,
-        digest: Option<String>,
-        value: Option<Value>,
-        error: Option<Value>,
-        message: Option<String>,
-    }
-    let Ok(envelope) = serde_json::from_str::<Envelope>(&reply.body) else {
-        return Err(Problem::Unreachable(format!("HTTP {}", reply.status)));
-    };
-    if reply.status == 401 {
-        return Err(Problem::SignedOut);
-    }
-    if !envelope.ok {
-        let message = match envelope.error {
-            Some(Value::String(s)) => Some(s),
-            Some(Value::Object(o)) => o
-                .get("message")
-                .or_else(|| o.get("code"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            _ => None,
-        };
-        let message = message
-            .or(envelope.message)
-            .unwrap_or_else(|| "That didn't work.".into());
-        return Err(if message.contains("Sign in") {
-            Problem::SignedOut
-        } else {
-            Problem::Refused(message)
-        });
-    }
-    if envelope.unchanged {
-        return Ok(Answer::Unchanged {
-            digest: envelope.digest,
-        });
-    }
-    let data = envelope
-        .value
-        .and_then(|mut v| v.get_mut("data").map(Value::take))
-        .unwrap_or(Value::Null);
-    Ok(Answer::Data {
-        data,
-        digest: envelope.digest,
-    })
-}
 
 /// What the feed screens read: everything, newest first, as the web app's Latest feed asks.
 pub fn feed_request(workspace: &str, known_digest: Option<&str>) -> Request {
@@ -233,19 +44,63 @@ pub fn page_request(
     known_digest: Option<&str>,
     versions: Option<&[Value]>,
 ) -> Request {
+    let scope = topic.map_or(Scope::Latest, |id| Scope::Topic(id.to_owned()));
+    scoped_page_request(workspace, &scope, before, known_digest, versions)
+}
+
+/// A signed-in reader's live page. A Space query requests roots so a long
+/// conversation cannot crowd the other messages out of the first page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    Latest,
+    Roots,
+    Topic(String),
+    Space(String),
+}
+
+pub fn scoped_page_request(
+    workspace: &str,
+    scope: &Scope,
+    before: Option<&str>,
+    known_digest: Option<&str>,
+    versions: Option<&[Value]>,
+) -> Request {
+    window_request(workspace, scope, before, known_digest, versions, None, None)
+}
+
+pub fn window_request(
+    workspace: &str,
+    scope: &Scope,
+    before: Option<&str>,
+    known_digest: Option<&str>,
+    versions: Option<&[Value]>,
+    directory: Option<&str>,
+    window: Option<usize>,
+) -> Request {
     let mut input = json!({ "mode": "latest", "postFilter": "all", "includeDeleted": true });
-    if let Some(topic) = topic {
-        input["topic"] = json!(topic);
+    match scope {
+        Scope::Latest => {}
+        Scope::Roots => input["postFilter"] = json!("posts"),
+        Scope::Topic(id) => input["topic"] = json!(id),
+        Scope::Space(id) => {
+            input["scopeId"] = json!(id);
+            input["postFilter"] = json!("posts");
+        }
     }
     if let Some(before) = before {
         input["before"] = json!(before);
     }
-    request_with_versions(
+    if let Some(limit) = window {
+        input["historyWindow"] = json!(limit);
+    }
+    zo_client::page_request(
         workspace,
         "studio.state.read",
         input,
         known_digest,
         versions,
+        directory,
     )
 }
 
@@ -265,11 +120,21 @@ pub fn parse_feed(reply: &Reply) -> Result<(Option<FeedState>, Option<String>), 
 
 /// Read one Post with its entire conversation thread.
 pub fn thread_request(workspace: &str, post_id: &str, known_digest: Option<&str>) -> Request {
-    action_request(
+    thread_request_with_versions(workspace, post_id, known_digest, None)
+}
+
+pub fn thread_request_with_versions(
+    workspace: &str,
+    post_id: &str,
+    known_digest: Option<&str>,
+    versions: Option<&[Value]>,
+) -> Request {
+    request_with_versions(
         workspace,
         "studio.post.thread.read",
         json!({ "postId": post_id }),
         known_digest,
+        versions,
     )
 }
 
@@ -311,6 +176,27 @@ pub fn create_post_request(
         input["widgets"] = json!(widgets);
     }
     action_request(workspace, "studio.post.create", input, None)
+}
+
+/// Look up the original file in the workspace.
+pub fn artifact_request(artifact_id: &str) -> Request {
+    Request {
+        method: "GET",
+        path: format!("/api/studio/artifacts/{artifact_id}"),
+        body: None,
+    }
+}
+
+pub fn artifact_app_url(reply: &Reply) -> Option<String> {
+    if reply.status != 200 {
+        return None;
+    }
+    let payload: Value = serde_json::from_str(&reply.body).ok()?;
+    payload
+        .get("appUrl")?
+        .as_str()
+        .filter(|url| url.starts_with("https://"))
+        .map(str::to_owned)
 }
 
 /// Reserve an upload slot for one file headed to a Space.

@@ -1,5 +1,5 @@
 /**
- * Writes crates/feed-ui/src/glyphs.rs from the web's icon map
+ * Writes crates/ui-kit/src/glyphs.rs from the web's icon map
  * (apps/web/src/components/studio/glyphs.ts), so the Rune clients draw the
  * same Hugeicons the web does. Run it after changing that map:
  *
@@ -80,6 +80,6 @@ out += `\n/// A glyph by the web's name for it ("rocket"), as an avatar names it
   .map((name) => `        "${name}" => &${constName(name)},`)
   .join("\n")}\n        _ => return None,\n    })\n}\n`;
 
-const target = resolve(import.meta.dir, "../crates/feed-ui/src/glyphs.rs");
+const target = resolve(import.meta.dir, "../crates/ui-kit/src/glyphs.rs");
 writeFileSync(target, out);
 console.log(`Wrote ${Object.keys(glyphs).length} glyphs to ${target}`);

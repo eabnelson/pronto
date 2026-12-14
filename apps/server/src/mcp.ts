@@ -110,6 +110,21 @@ export const MCP_TOOLS = [
             additionalProperties: false,
           },
         },
+        references: {
+          type: "array",
+          description: "Zo resource cards, separate from @mentions. Use actual Zo IDs and labels.",
+          items: {
+            type: "object",
+            required: ["kind", "id", "resourceType", "label"],
+            properties: {
+              kind: { type: "string", enum: ["resource"] },
+              id: { type: "string" },
+              resourceType: { type: "string" },
+              label: { type: "string" },
+              href: { type: "string" },
+            },
+          },
+        },
         widgets: {
           type: "array",
           description: "Optional interactive widgets (poll, checklist, event, approval, schedule, form).",
@@ -121,13 +136,18 @@ export const MCP_TOOLS = [
   },
   {
     name: "pronto_widget_respond",
-    description: "Respond to an interactive widget in a Post (vote in a poll, tick a checklist, RSVP, decide an approval).",
+    description:
+      "Respond to an interactive widget in a Post (vote in a poll, tick a checklist, RSVP, decide an approval).",
     inputSchema: {
       type: "object",
       required: ["widgetId", "action"],
       properties: {
         widgetId: { type: "string", description: "The widget id." },
-        action: { type: "string", description: "Widget response action (e.g. vote, toggle, rsvp, decide, submit)." },
+        action: {
+          type: "string",
+          description:
+            "Widget operation (vote, check, add, rsvp, decide, submit). For check pass itemId and completed in payload.",
+        },
         payload: { type: "object", description: "Action-specific fields." },
       },
       additionalProperties: false,
@@ -178,11 +198,12 @@ export const MCP_TOOLS = [
   {
     name: "pronto_space_site_publish",
     description:
-      "Publish a self-contained static HTML/CSS/JS mini website for a Space (safe even in guest-contained channel turns) and return its live public URL.",
+      "Publish a self-contained static HTML/CSS/JS mini website for a Space (safe even in guest-contained channel turns) and return its public URL. Pass parentId to stay in the conversation. For collaborative checklists use the FEED reply format to get a synced website automatically.",
     inputSchema: {
       type: "object",
       required: ["title", "html"],
       properties: {
+        parentId: { type: "string", description: "Current post id for the website card." },
         title: { type: "string", description: "Short title for the website." },
         html: { type: "string", description: "Complete self-contained HTML document." },
         slug: { type: "string", description: "Optional lowercase slug (letters, digits, hyphens)." },
@@ -419,6 +440,7 @@ export async function handleMcpRequest(
           ...(destinationId ? { destinationId } : {}),
           ...(parentId ? { parentId } : {}),
           ...(artifactIds.length ? { artifactIds } : {}),
+          ...(!boundSpaceId && Array.isArray(args.references) ? { references: args.references } : {}),
           ...(Array.isArray(args.widgets) ? { widgets: args.widgets } : {}),
         });
         break;
@@ -426,8 +448,10 @@ export async function handleMcpRequest(
       case "pronto_widget_respond":
         data = await server.handle(caller, "cloud.widget.respond", {
           widgetId: String(args.widgetId ?? ""),
-          action: String(args.action ?? ""),
-          ...(args.payload && typeof args.payload === "object" ? (args.payload as Record<string, unknown>) : {}),
+          mutation: {
+            ...(args.payload && typeof args.payload === "object" ? args.payload : {}),
+            operation: String(args.action ?? ""),
+          },
         });
         break;
       case "pronto_search":

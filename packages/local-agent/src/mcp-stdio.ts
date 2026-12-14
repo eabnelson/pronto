@@ -5,6 +5,7 @@
  *    whenever `zoToken` + `workspaceId` are configured, giving local agents full Zo workspace context.
  */
 import { createInterface } from "node:readline";
+import { ZO_INVOKE_PATH, zoInvocation } from "@zo-feed/contracts/zo";
 import type { AgentConfig } from "./config";
 
 type JsonRpc = {
@@ -121,20 +122,21 @@ const ZO_TOOLS = [
 
 const ZO_TOOL_NAMES = new Set<string>(ZO_TOOLS.map((t) => t.name));
 
-async function zoInvoke(config: AgentConfig, action: string, input: Record<string, unknown>, query?: Record<string, unknown>) {
+async function zoInvoke(
+  config: AgentConfig,
+  action: string,
+  input: Record<string, unknown>,
+  query?: Record<string, unknown>,
+) {
   const origin = (config.zoApiOrigin || "https://api.zo.computer").replace(/\/+$/u, "");
-  const response = await fetch(`${origin}/zo-system-api/v1/invoke`, {
+  const response = await fetch(`${origin}${ZO_INVOKE_PATH}`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${config.zoToken}`,
       "zo-workspace-id": config.workspaceId,
       "content-type": "application/json",
     },
-    body: JSON.stringify({
-      action,
-      input,
-      options: { version: 1, ...(query ? { query } : {}) },
-    }),
+    body: JSON.stringify(zoInvocation(action, input, query)),
   });
   const body = (await response.json().catch(() => ({}))) as { result?: unknown; error?: { message?: string } };
   if (!response.ok) throw new Error(body.error?.message || `Zo API ${response.status} on ${action}`);
@@ -425,9 +427,9 @@ export function createStdioMcpSession(
           return;
         }
         try {
-          const args = (req.params?.arguments && typeof req.params.arguments === "object"
-            ? req.params.arguments
-            : {}) as Record<string, unknown>;
+          const args = (
+            req.params?.arguments && typeof req.params.arguments === "object" ? req.params.arguments : {}
+          ) as Record<string, unknown>;
           const data = await callZoTool(config, name, args);
           options.write({
             jsonrpc: "2.0",

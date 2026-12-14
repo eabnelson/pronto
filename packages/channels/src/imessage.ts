@@ -323,6 +323,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
   }
   const contacts = new MacContactsIndex();
   const db = new Database(CHAT_DB_PATH, { readonly: true });
+  const hasThreads = db.query("select 1 from pragma_table_info('message') where name = 'thread_originator_guid'").get();
 
   // Start from the latest message ROWID so we never replay old history on startup.
   let lastRowId =
@@ -417,6 +418,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           {
             rowid: number;
             guid: string;
+            threadGuid: string | null;
             text: string | null;
             attributedBody: Uint8Array | null;
             msgDate: number | null;
@@ -434,6 +436,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           `select
              m.ROWID as rowid,
              m.guid as guid,
+             ${hasThreads ? "m.thread_originator_guid" : "null"} as threadGuid,
              m.text as text,
              m.attributedBody as attributedBody,
              m.date as msgDate,
@@ -619,6 +622,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           chatTitle,
           isGroup,
           externalMessageId: row.guid,
+          ...(row.threadGuid ? { replyToExternalId: row.threadGuid } : {}),
           text,
           sender,
           participants,

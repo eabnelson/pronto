@@ -70,7 +70,13 @@ export function renderSetupHtml(): string {
     await Promise.all(ready.map(async (w) => {
       try {
         const check = await fetch("/api/setup?workspace=" + encodeURIComponent(w.id), { cache: "no-store" });
-        if (check.ok) w.update = (await check.json()).update === true;
+        if (check.ok) {
+          const info = await check.json();
+          w.update = info.update === true;
+          w.checkFailed = info.reachable === false;
+          w.needsOwner = info.current === false && !w.update;
+          w.details = info.reachable ? "Adapter " + (info.version || "unknown") + " · " + (info.protocol ? "Protocol " + info.protocol : "Legacy protocol") : "";
+        }
         else w.checkFailed = true;
       } catch {
         w.checkFailed = true;
@@ -92,8 +98,8 @@ export function renderSetupHtml(): string {
       const action = canInstall
         ? "<button data-setup='" + esc(w.id) + "'>" + (resume ? "Resume" : w.ready || w.installed ? "Update" : "Set up") + "</button>"
         : w.ready ? "" : "<span class='ws-sub'>Ask a workspace owner to set up</span>";
-      const status = resume ? "Setup unfinished" : w.checkFailed ? "Couldn’t check for updates" : w.update ? "Update available" : w.ready ? "Ready" : w.installed ? "Needs update" : "Not installed";
-      return "<div class='ws'><div><div class='ws-name'>" + esc(w.name) + "</div><div class='ws-sub'>" + status + "</div></div>" + action + "</div>";
+      const status = resume ? "Setup unfinished" : w.checkFailed ? "Couldn’t check for updates" : w.update ? "Update available" : w.needsOwner ? "Owner update needed" : w.ready ? "Ready" : w.installed ? "Needs update" : "Not installed";
+      return "<div class='ws'><div><div class='ws-name'>" + esc(w.name) + "</div><div class='ws-sub'>" + status + "</div>" + (w.details ? "<div class='ws-sub'>" + esc(w.details) + "</div>" : "") + "</div>" + action + "</div>";
     }).join("");
     root.innerHTML = "<p>Choose a Zo workspace to install or update Pronto.</p><p>Updating imports Space roles from Zo groups. Pause sharing changes until it finishes, then manage access in Pronto. Existing groups are kept.</p>" + items + "<div class='foot'><button id='refresh' class='ghost'>Refresh</button><button id='signout' class='ghost'>Sign out</button></div>";
     root.querySelectorAll("[data-setup]").forEach((btn) => {

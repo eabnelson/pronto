@@ -6,6 +6,8 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+zo-model.workspace = true
+feed-widgets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

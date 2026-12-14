@@ -79,6 +79,19 @@ ZO_FEED_LOCAL=1 bun run dev
 ZO_FEED_URL=http://127.0.0.1:3000 cargo run -p zo-feed-mac
 ```
 
+### Build and maintain a client
+
+Pronto opens the social feed on web, macOS and iOS. For a separate app, generate a developer template and select it at compile time.
+
+```sh
+bun run create-client my-chat
+ZO_FEED_STANDALONE=my-chat ZO_FEED_SAMPLE=1 cargo run -p zo-feed-mac
+```
+
+Choose a Chat, Board or Inbox starter and build any registered view on its own. See the [generator and async SDK guide](docs/rust-clients.md) and [portable workspace model](docs/workspace-protocol.md).
+
+Run `cargo run -p zo-feed-mac --example inbox` for a [standalone client](apps/mac/examples/inbox.rs) using the sample workspace. The [maintenance guide](docs/maintaining-clients.md) explains where to change the client, how to update the workspace adapter, and how to roll out a Zo API change while older clients and installations stay usable.
+
 ### Other targets
 
 | Target | Command |
@@ -90,7 +103,7 @@ ZO_FEED_URL=http://127.0.0.1:3000 cargo run -p zo-feed-mac
 
 ## Architecture
 
-One Rust + Rune UI (`crates/feed-ui`) drives macOS, iOS/iPadOS, and the WebGPU canvas, talking to a workspace-owned backend (`apps/server`) inside your Zo workspace. Full details live in [ARCHITECTURE.md](ARCHITECTURE.md).
+The Rust workspace shares one client core and a Rune host across macOS, iOS/iPadOS, and the WebGPU canvas, talking to a workspace-owned backend (`apps/server`) inside your Zo workspace. Full details live in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 <p align="center">
   <picture>
@@ -102,19 +115,24 @@ One Rust + Rune UI (`crates/feed-ui`) drives macOS, iOS/iPadOS, and the WebGPU c
 
 | Layer | Path | Purpose |
 | --- | --- | --- |
-| **Clients** | `apps/mac`, `apps/ios`, `apps/canvas`, `apps/web` | Thin native Metal shells (macOS & iOS + Share Extension), `wasm32`/WebGPU canvas, and lightweight Hono web/OAuth/docs host |
-| **Shared Rust UI & Client** | `crates/feed-ui`, `crates/feed-client`, `crates/feed-model` | Responsive screens, themes, modals, composer, interactive widgets, PKCE auth, and feed data model |
+| **Clients** | `apps/mac`, `apps/ios`, `apps/canvas` | Native Metal shells and the WebGPU canvas |
+| **Web host** | `apps/web` | Sign-in, workspace selection, authenticated forwarding, resource access and installer |
+| **Zo access** | `crates/zo-model`, `crates/zo-client`, `crates/zo-sync` | Identities, resources, tags, transport, sign-in and live updates |
+| **Headless feed** | `crates/feed-core`, `crates/feed-client`, `crates/feed-model`, `crates/feed-widgets` | Workspace reads, pending writes, threads, widgets and API requests |
+| **Rune UI** | `crates/ui-kit`, `crates/feed-ui`, `crates/client-views` | Theme, resource cards, shared screens, social feed and developer templates |
 | **Local Relays** | `packages/channels`, `packages/local-agent` | Optional local bridges for iMessage / WhatsApp / Slack (`pronto-channel`) and local CLI agent harnesses (`pronto-agent`) |
 | **Workspace Backend** | `apps/server` | Workspace-owned Zo Function + Zo Database + Streamable HTTP `/mcp` server |
 
 ## Checks
 
+Run `bun run zo:check` to compare Pronto with Zo's public API and changelog. The [Zo compatibility guide](docs/zo-compatibility.md) covers the daily check, previewing hostagent changes and reviewing a new snapshot.
+
 ```sh
-scripts/check-rune-pin.sh
-cargo test --workspace
-bun test --cwd apps/web
-bun test --cwd apps/server
-bun run typecheck
+bun run check:client       # Rune pin and Rust workspace tests
+bun run check:adapter      # Offline Zo catalog, TypeScript, tests and web build
+bun run check:integration  # Rust clients against a temporary local workspace
+bun run check:previous     # Current Rust clients against the pinned legacy adapter
+bun run bench:feed         # Compare live update payloads and local latency
 ```
 
 ## Contributing

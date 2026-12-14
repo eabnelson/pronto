@@ -1,3 +1,5 @@
+import { workspaceProtocol } from "@zo-feed/contracts/feed";
+import { liveListPage } from "./live-list";
 /**
  * The workspace server as a Zo Function (Node 22).
  *
@@ -212,6 +214,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
       return reply(200, {
         service: "zo-feed",
         version: CONFIG.version,
+        protocol: workspaceProtocol,
         serves: url.searchParams.get("workspace") === CONFIG.workspaceId,
         // The sign-in clients this server takes tokens from. An app that is not among them asks an owner to add it.
         clients: CONFIG.clientIds,
@@ -358,6 +361,13 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const result = await server.handle(caller, "cloud.channel.notify", body);
       return reply(200, result);
+    }
+    if (path === "/live-list") {
+      if (request.method === "GET") return liveListPage();
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const server = await serverFor(origin);
+      const result = await server.liveList(await request.json().catch(() => null));
+      return result ? reply(200, result) : reply(404, { ok: false });
     }
     if (request.method === "GET" && path.includes("/sites/")) {
       const slug = path.slice(path.lastIndexOf("/sites/") + 7).replace(/[^a-z0-9-]/giu, "");

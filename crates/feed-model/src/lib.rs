@@ -4,29 +4,33 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, HashSet};
+use serde::Deserialize;
+use std::collections::HashSet;
+use zo_model::{default_true, null_default};
 
-use serde::{Deserialize, Deserializer, Serialize};
+pub mod protocol;
+pub use feed_widgets::*;
+pub use zo_model::{
+    Actor, ActorKind, Reference, ResourceStatus, SpaceResource, WorkspaceTag, calendar_badge,
+    format_event_time, parse_iso_ms, relative_time,
+};
 
-/// Treats an explicit JSON `null` the same as an omitted field (`T::default()`).
-/// Older or newer workspace servers often emit `null` for empty maps, arrays or strings.
-fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Typing {
+    pub space_id: String,
+    pub names: Vec<String>,
 }
-
-mod time;
-
-pub use time::{calendar_badge, format_event_time, parse_iso_ms, relative_time};
 
 /// What `cloud.bootstrap` / `studio.state.read` answers: who is signed in, the Spaces, people,
 /// Agents and Topics they can see, and the newest Posts.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedState {
+    #[serde(default)]
+    pub protocol: protocol::Protocol,
+    #[serde(default)]
+    pub typing: Option<Typing>,
     pub studio_id: String,
     pub studio_name: String,
     #[serde(default, deserialize_with = "null_default")]
@@ -201,17 +205,6 @@ pub struct Topic {
     pub tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceTag {
-    pub id: String,
-    pub name: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub token: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub posts: u32,
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotificationSettings {
@@ -237,108 +230,6 @@ pub struct NotificationKindSetting {
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ActorKind {
-    Person,
-    Agent,
-    Space,
-    App,
-    #[serde(other)]
-    Other,
-}
-
-/// A Zo resource referenced by a Space's Posts.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpaceResource {
-    pub id: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub resource_type: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub label: String,
-    #[serde(default)]
-    pub href: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub detail: Option<String>,
-}
-
-/// A person, an Agent, an App or a Space: anything with a name, a handle and a picture.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Actor {
-    pub id: String,
-    pub kind: ActorKind,
-    pub name: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub handle: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub bio: String,
-    #[serde(default)]
-    pub avatar_url: Option<String>,
-    /// A Space's emoji.
-    #[serde(default)]
-    pub emoji: Option<String>,
-    /// The Space a Post goes to when no other is chosen.
-    #[serde(default, deserialize_with = "null_default")]
-    pub home: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub archived: bool,
-    /// A Space inside another Space.
-    #[serde(default)]
-    pub parent_id: Option<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub can_post: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub can_manage: bool,
-    #[serde(default)]
-    pub owner_id: Option<String>,
-    /// Zo vouches for who this is: a person's account, an agent their workspace runs.
-    #[serde(default, deserialize_with = "null_default")]
-    pub verified: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub links: Vec<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub resources: Vec<SpaceResource>,
-    #[serde(default)]
-    pub agent_runtime: Option<String>,
-    #[serde(default)]
-    pub agent_location: Option<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub connected_now: bool,
-}
-
-impl Actor {
-    pub fn is_space(&self) -> bool {
-        self.kind == ActorKind::Space
-    }
-
-    pub fn is_agent(&self) -> bool {
-        self.kind == ActorKind::Agent
-    }
-
-    pub fn is_app(&self) -> bool {
-        self.kind == ActorKind::App
-    }
-
-    /// One or two letters for an avatar with no picture.
-    pub fn initials(&self) -> String {
-        let mut words = self
-            .name
-            .split_whitespace()
-            .filter_map(|w| w.chars().next());
-        let first = words.next();
-        let last = words.next_back();
-        [first, last]
-            .into_iter()
-            .flatten()
-            .flat_map(char::to_uppercase)
-            .collect()
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PostCan {
     #[serde(default)]
@@ -347,43 +238,6 @@ pub struct PostCan {
     pub delete: bool,
     #[serde(default)]
     pub r#move: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResourceStatus {
-    pub label: String,
-    #[serde(default)]
-    pub tone: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Reference {
-    pub kind: String,
-    pub id: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub label: String,
-    #[serde(default)]
-    pub resource_type: Option<String>,
-    #[serde(default)]
-    pub href: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub detail: Option<String>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub items: Vec<String>,
-    #[serde(default)]
-    pub status: Option<ResourceStatus>,
-    #[serde(default)]
-    pub mime_type: Option<String>,
-    #[serde(default = "default_true")]
-    pub available: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -510,9 +364,7 @@ impl Post {
     /// If this Post originated from an external messaging channel (`imessage`, `whatsapp`, `slack`).
     pub fn channel_kind(&self) -> Option<&'static str> {
         let via = self.via.as_ref()?;
-        if via.kind != "channel"
-            && via.kind != "channel_recap"
-            && !via.kind.starts_with("channel:")
+        if via.kind != "channel" && via.kind != "channel_recap" && !via.kind.starts_with("channel:")
         {
             return None;
         }
@@ -608,308 +460,6 @@ impl Artifact {
             .and_then(|p| p.height)
             .or(self.height)?;
         (w > 0.0 && h > 0.0).then_some((w, h))
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApprovalDecision {
-    /// "approved" or "declined".
-    pub value: String,
-    pub by: Participant,
-    #[serde(default)]
-    pub note: String,
-    #[serde(default)]
-    pub at: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FormResponse {
-    pub principal_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub avatar_url: Option<String>,
-    #[serde(default)]
-    pub answers: BTreeMap<String, String>,
-}
-
-/// A poll, list, event, approval, find-a-time or set of questions, as the reader sees it.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Widget {
-    pub artifact_id: String,
-    #[serde(default, deserialize_with = "null_default")]
-    pub version_id: String,
-    #[serde(default)]
-    pub viewer_principal_id: Option<String>,
-    pub definition: WidgetDefinition,
-    #[serde(default, deserialize_with = "null_default")]
-    pub can_participate: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub can_edit: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub can_add: bool,
-    #[serde(default, deserialize_with = "null_default")]
-    pub can_decide: bool,
-    /// The reader's own answer, shaped by the widget's type.
-    #[serde(default)]
-    pub own_response: serde_json::Value,
-    /// Multiple picks (multi-select poll or find-a-time).
-    #[serde(default, deserialize_with = "null_default")]
-    pub own_responses: Vec<String>,
-    /// Answers per choice or item (`None` when hidden until voting).
-    #[serde(default)]
-    pub counts: Option<BTreeMap<String, u32>>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub response_count: u32,
-    #[serde(default, deserialize_with = "null_default")]
-    pub participants: Vec<Participant>,
-    /// Checklist ticks.
-    #[serde(default, deserialize_with = "null_default")]
-    pub completed: BTreeMap<String, bool>,
-    #[serde(default, deserialize_with = "null_default")]
-    pub completed_by: BTreeMap<String, Participant>,
-    /// Approval state.
-    #[serde(default, deserialize_with = "null_default")]
-    pub approvers: Vec<Participant>,
-    #[serde(default)]
-    pub decision: Option<ApprovalDecision>,
-    /// Form state.
-    #[serde(default, deserialize_with = "null_default")]
-    pub own_answers: BTreeMap<String, String>,
-    #[serde(default)]
-    pub responses: Option<Vec<FormResponse>>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Participant {
-    pub principal_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub avatar_url: Option<String>,
-    #[serde(default)]
-    pub response: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Choice {
-    pub id: String,
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChecklistItem {
-    pub id: String,
-    pub label: String,
-    #[serde(default)]
-    pub archived: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub added_by: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleSlot {
-    pub id: String,
-    pub starts_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ends_at: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FormField {
-    pub id: String,
-    pub label: String,
-    /// "short" or "long".
-    #[serde(default = "default_short")]
-    pub kind: String,
-    #[serde(default)]
-    pub required: bool,
-}
-
-fn default_short() -> String {
-    "short".into()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum WidgetDefinition {
-    #[serde(rename_all = "camelCase")]
-    Poll {
-        #[serde(default, deserialize_with = "null_default")]
-        title: String,
-        #[serde(default, deserialize_with = "null_default")]
-        choices: Vec<Choice>,
-        #[serde(default, deserialize_with = "null_default")]
-        multiple: bool,
-        #[serde(default, deserialize_with = "null_default")]
-        closed: bool,
-        #[serde(default)]
-        closes_at: Option<String>,
-        /// "always" or "after_voting".
-        #[serde(default, deserialize_with = "null_default")]
-        results: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        voters: Option<String>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Checklist {
-        #[serde(default, deserialize_with = "null_default")]
-        title: String,
-        /// "shared" or "personal".
-        #[serde(default, deserialize_with = "null_default")]
-        mode: String,
-        /// "author" or "anyone".
-        #[serde(default, deserialize_with = "null_default")]
-        adding: String,
-        #[serde(default, deserialize_with = "null_default")]
-        items: Vec<ChecklistItem>,
-    },
-    #[serde(rename_all = "camelCase")]
-    Event {
-        #[serde(default, deserialize_with = "null_default")]
-        title: String,
-        #[serde(default, deserialize_with = "null_default")]
-        description: String,
-        starts_at: String,
-        #[serde(default, deserialize_with = "null_default")]
-        time_zone: String,
-        #[serde(default)]
-        ends_at: Option<String>,
-        #[serde(default, deserialize_with = "null_default")]
-        location: String,
-        #[serde(default)]
-        link: Option<String>,
-        #[serde(default, deserialize_with = "null_default")]
-        canceled: bool,
-        #[serde(default, deserialize_with = "null_default")]
-        closed: bool,
-        #[serde(default, deserialize_with = "null_default")]
-        guest_list: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    Approval {
-        #[serde(default, deserialize_with = "null_default")]
-        title: String,
-        #[serde(default, deserialize_with = "null_default")]
-        details: String,
-        #[serde(default)]
-        closes_at: Option<String>,
-        #[serde(default, deserialize_with = "null_default")]
-        closed: bool,
-    },
-    #[serde(rename_all = "camelCase")]
-    Schedule {
-        #[serde(default, deserialize_with = "null_default")]
-        title: String,
-        #[serde(default, deserialize_with = "null_default")]
-        time_zone: String,
-        #[serde(default, deserialize_with = "null_default")]
-        slots: Vec<ScheduleSlot>,
-        #[serde(default)]
-        chosen: Option<String>,
-        #[serde(default)]
-        closes_at: Option<String>,
-        #[serde(default, deserialize_with = "null_default")]
-        closed: bool,
-        #[serde(default, deserialize_with = "null_default")]
-        voters: String,
-    },
-    #[serde(rename_all = "camelCase")]
-    Form {
-        #[serde(default, deserialize_with = "null_default")]
-        title: String,
-        #[serde(default, deserialize_with = "null_default")]
-        fields: Vec<FormField>,
-        /// "everyone" or "author".
-        #[serde(default, deserialize_with = "null_default")]
-        answers: String,
-        #[serde(default)]
-        closes_at: Option<String>,
-        #[serde(default, deserialize_with = "null_default")]
-        closed: bool,
-    },
-    /// A kind this client doesn't draw yet.
-    #[serde(other)]
-    Other,
-}
-
-impl WidgetDefinition {
-    pub fn default_title(&self) -> &str {
-        match self {
-            WidgetDefinition::Poll { title, .. } if !title.is_empty() => title,
-            WidgetDefinition::Poll { .. } => "Poll",
-            WidgetDefinition::Checklist { title, .. } if !title.is_empty() => title,
-            WidgetDefinition::Checklist { .. } => "List",
-            WidgetDefinition::Event { title, .. } if !title.is_empty() => title,
-            WidgetDefinition::Event { .. } => "Event",
-            WidgetDefinition::Approval { title, .. } if !title.is_empty() => title,
-            WidgetDefinition::Approval { .. } => "Approval",
-            WidgetDefinition::Schedule { title, .. } if !title.is_empty() => title,
-            WidgetDefinition::Schedule { .. } => "Find a time",
-            WidgetDefinition::Form { title, .. } if !title.is_empty() => title,
-            WidgetDefinition::Form { .. } => "Questions",
-            WidgetDefinition::Other => "Widget",
-        }
-    }
-
-    pub fn is_closed(&self, now_ms: i64) -> bool {
-        let deadline_passed = |at: &Option<String>| {
-            at.as_deref()
-                .and_then(parse_iso_ms)
-                .is_some_and(|ms| ms <= now_ms)
-        };
-        match self {
-            WidgetDefinition::Poll {
-                closed, closes_at, ..
-            } => *closed || deadline_passed(closes_at),
-            WidgetDefinition::Checklist { .. } => false,
-            WidgetDefinition::Event {
-                canceled, closed, ..
-            } => *canceled || *closed,
-            WidgetDefinition::Approval {
-                closed, closes_at, ..
-            } => *closed || deadline_passed(closes_at),
-            WidgetDefinition::Schedule {
-                chosen,
-                closed,
-                closes_at,
-                ..
-            } => chosen.is_some() || *closed || deadline_passed(closes_at),
-            WidgetDefinition::Form {
-                closed, closes_at, ..
-            } => *closed || deadline_passed(closes_at),
-            WidgetDefinition::Other => false,
-        }
-    }
-
-    pub fn closes_at(&self) -> Option<&str> {
-        match self {
-            WidgetDefinition::Poll { closes_at, .. }
-            | WidgetDefinition::Approval { closes_at, .. }
-            | WidgetDefinition::Schedule { closes_at, .. }
-            | WidgetDefinition::Form { closes_at, .. } => closes_at.as_deref(),
-            _ => None,
-        }
-    }
-
-    pub fn with_closed(&self) -> Option<WidgetDefinition> {
-        let mut next = self.clone();
-        match &mut next {
-            WidgetDefinition::Poll { closed, .. }
-            | WidgetDefinition::Event { closed, .. }
-            | WidgetDefinition::Approval { closed, .. }
-            | WidgetDefinition::Schedule { closed, .. }
-            | WidgetDefinition::Form { closed, .. } => {
-                *closed = true;
-                Some(next)
-            }
-            WidgetDefinition::Checklist { .. } | WidgetDefinition::Other => None,
-        }
     }
 }
 

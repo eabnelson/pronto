@@ -18,7 +18,7 @@ These are individual runs on the same development machine. Use `/usr/bin/time -l
 - [Server tests](../apps/server/test/workspace.ts) share one in-memory Postgres instance. Each workspace runs its own migrations in a separate schema. The migration tests still open two workspaces at once.
 - [Feed reads](../apps/server/src/core.ts) fetch independent inputs concurrently, index external grants by Space, and request the page and notifications in one database transaction. Runner polling records the heartbeat and claims the oldest eligible work in the same transaction.
 - [Resource previews](../apps/web/src/server/resources.ts) share one six-second deadline across the whole reply. A simulated stall with 120 uncached resources started 12 requests, aborted all 12 at the deadline and skipped the remaining 108. A subsequent successful lookup recovered. Repeated failures no longer extend the ten-minute cache lifetime.
-- [The Rust model](../crates/feed-model/src/lib.rs) indexes visible roots once per filtered list. [Native transport](../crates/feed-client/src/transport.rs) reuses connections with per-request credentials. Image handling uses the existing Base64 library.
+- [The Rust model](../crates/feed-model/src/lib.rs) indexes visible roots once per filtered list. [Native transport](../crates/zo-client/src/transport.rs) reuses connections with per-request credentials. Image handling uses the existing Base64 library.
 - [The Function template](../apps/server/scripts/template.ts) builds in memory and uses a [smaller contracts entry point](../packages/contracts/src/feed.ts). The public contracts entry point still works.
 - Removed a test for the retired Base64 decoder, a call that silently swallowed an unsupported action, and assertions tied to landing copy, CSS names and JavaScript symbols. Retained checks for escaped session data, permissions, file handling and setup. Added the existing channel tests to CI.
 
@@ -30,7 +30,7 @@ These are individual runs on the same development machine. Use `/usr/bin/time -l
 
 ## Live updates
 
-The [shared UI](../crates/feed-ui/src/link.rs) now subscribes to the [event stream](../crates/feed-client/src/live.rs) for the selected workspace. A hint triggers authenticated reads of the feed and the open thread. Changes arriving within 120 ms share a refresh, and hints during a read trigger a follow-up. Each read can use its own digest to avoid transferring unchanged content.
+The [shared UI](../crates/feed-ui/src/link.rs) now subscribes to the [event stream](../crates/zo-sync/src/lib.rs) for the selected workspace. A hint triggers authenticated reads of the feed and the open thread. Changes arriving within 120 ms share a refresh, and hints during a read trigger a follow-up. Each read can use its own digest to avoid transferring unchanged content.
 
 The [web host](../apps/web/src/server/live.ts) sends hints immediately for writes through the same process. For other writes, listeners in one process share a workspace change check every two to eight seconds. The interval grows during idle periods. Separate web processes each run their own check. This costs a stream per open app and extra lightweight change checks. A connected, idle app checks the full feed every minute. If the stream drops, it retries the connection and falls back to 15-second reads. A visible post waiting for an agent triggers checks every three seconds because reads collect completed Zo replies.
 

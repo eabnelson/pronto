@@ -1,0 +1,33 @@
+name: Zo compatibility
+
+on:
+  schedule:
+    - cron: "23 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Compare the public Zo API and changelog
+        env:
+          ZO_UPGRADE_REPORT: ${{ runner.temp }}/zo-upgrade.md
+        run: bun run zo:check
+      - name: Save the proposed upgrade checklist
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zo-upgrade
+          path: ${{ runner.temp }}/zo-upgrade.md
+          if-no-files-found: ignore

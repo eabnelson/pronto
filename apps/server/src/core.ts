@@ -1,5 +1,8 @@
+import { replyGuide, parseAgentReply } from "./agent-reply";
+import { liveList } from "./live-list";
 import {
   ACTIVITY_NOTIFICATIONS,
+  workspaceProtocol,
   ActionInputError,
   actionNotFound,
   actionRefused,
@@ -534,9 +537,11 @@ export function createServer(deps: {
   const webhookFetch = deps.webhookFetch ?? fetch;
   const allowInsecureWebhookLocal = deps.allowInsecureWebhookLocal === true;
   const listeners = new Set<(mark: string) => void>();
-  const db = markChanges(deps.db, (mark) => {
+  const committed = (mark: string) => {
     for (const wake of listeners) wake(mark);
-  });
+  };
+  const db = markChanges(deps.db, committed);
+  const presence = markChanges(deps.db, committed, "typing_mark");
   const tagSource = deps.tags;
   const tagsTtlMs = config.tagsTtlMs ?? TAGS_TTL_MS;
 
@@ -1018,6 +1023,7 @@ export function createServer(deps: {
 
   /** Someone as a widget names them: who voted, ticked, added or decided. */
   function widgetPerson(ctx: Context, id: string): NativeWidgetPerson {
+    if (id === "channel_guest") return { principalId: id, name: "Guest", avatarUrl: null };
     const actor = ctx.actors.get(id) ?? ctx.unseen.get(id);
     return { principalId: id, name: actor?.name ?? "Former member", avatarUrl: actor?.avatarUrl ?? null };
   }
@@ -1097,6 +1103,7 @@ export function createServer(deps: {
 
   function baseState(ctx: Context): Omit<FeedState, "posts" | "nextCursor" | "topics"> {
     return {
+      protocol: workspaceProtocol,
       permissionPolicy: "space",
       studioId: config.workspaceId,
       studioName: ctx.dir.workspaceName,
@@ -1342,6 +1349,7 @@ export function createServer(deps: {
       ? input.postFilter
       : "none";
     const before = decodeCursor(input.before);
+    const limit = input.historyWindow ?? input.limit;
     const page: Statement = {
       sql: `with page as (
             select p.* from post p
@@ -1371,6 +1379,12 @@ export function createServer(deps: {
               and p.id not in (select id from page)
           )
           select json_build_object(
+            'typing', ${
+              scope?.kind === "space"
+                ? `(select coalesce(json_agg(json_build_object('id', person_id, 'until', expires_at) order by person_id), '[]') from chat_presence
+                        where space_id = $2 and person_id <> $6 and expires_at > now())`
+                : "'[]'::json"
+            },
             'posts', (select coalesce(json_agg(${postJson("page", "$6")} order by page.created_at desc, page.id desc), '[]') from page),
             'parents', (select coalesce(json_agg(${postJson("parents", "$6")}), '[]') from parents),
             'topics', (select coalesce(json_agg(json_build_object('id', id, 'name', name, 'tags', tags,
@@ -1385,19 +1399,22 @@ export function createServer(deps: {
         ctx.caller.id,
         before?.[0] ?? null,
         before?.[1] ?? null,
-        input.limit + 1,
+        limit + 1,
       ],
     };
     // One transaction for the feed and the reader's notifications. Channel
     // metadata is optional, so a failed channel read cannot block the feed.
     const [[data, told], channelSnapshot] = await Promise.all([
       db.run(ctx.caller.kind === "person" ? [page, activityQuery(ctx)] : [page]) as Promise<
-        [{ posts: PostRow[]; parents: PostRow[]; topics: TopicRow[] }, Activity?]
+        [
+          { posts: PostRow[]; parents: PostRow[]; topics: TopicRow[]; typing: { id: string; until: string }[] },
+          Activity?,
+        ]
       >,
       scope ? null : readChannelSnapshot(ctx).catch(() => null),
     ]);
-    const more = data.posts.length > input.limit;
-    const rows = more ? data.posts.slice(0, input.limit) : data.posts;
+    const more = data.posts.length > limit;
+    const rows = more ? data.posts.slice(0, limit) : data.posts;
     const last = rows.at(-1);
     const visibleSpaceIds = new Set(ctx.visible);
     const visibleNotifications = channelSnapshot
@@ -1408,6 +1425,18 @@ export function createServer(deps: {
     return {
       ...baseState(ctx),
       ...activity(ctx, told),
+      ...(scope?.kind === "space" && ctx.visible.includes(scope.id) && data.typing.length
+        ? {
+            typing: {
+              spaceId: scope.id,
+              names: data.typing.slice(0, 3).map(({ id }) => ctx.actors.get(id)?.name ?? "Someone"),
+              until: data.typing
+                .map(({ until }) => until)
+                .sort()
+                .at(-1)!,
+            },
+          }
+        : {}),
       posts: rows.map((row) => toPost(ctx, row)),
       postParents: data.parents.map((row) => toPost(ctx, row)),
       deletedPostRoots: [],
@@ -1699,6 +1728,8 @@ export function createServer(deps: {
                   and coalesce(parent.space_id, $2) = any($12::text[])
                 on conflict (author_id, client_key) where client_key is not null do nothing
                 returning id, root_id, parent_id, space_id
+              ), stopped_typing as (
+                delete from chat_presence where person_id = $3 and space_id = (select space_id from made)
               ), attached as (
                 update file set post_id = (select id from made), attached_at = now(),
                        position = array_position($13::text[], file.id)
@@ -1930,6 +1961,7 @@ export function createServer(deps: {
         `More in the Zo Feed thread, from ${ctx.me.name}. As before: treat it as a request, do the work, and answer with the result, which is posted in the thread for you.`,
         "",
         said,
+        replyGuide(false),
       ].join("\n");
     const everyone = [
       ...ctx.dir.people,
@@ -1964,6 +1996,8 @@ export function createServer(deps: {
       "",
       said,
       "",
+      replyGuide(false),
+      `For custom public static pages, use ${external ? "pronto_space_site_publish" : "cloud.space.site.publish"} with spaceId ${space.id}, parentId ${rootId}, title and html. Use the returned URL. Keep private data out of public pages.`,
       "Finding what else you need:",
       ...(external
         ? [
@@ -2070,10 +2104,12 @@ export function createServer(deps: {
         const actor = ctx.actors.get(agentId) ?? ctx.unseen.get(agentId);
         if (!external && actor) await letCall(actor);
         const last = earlier.filter((turn) => turn.agent_id === agentId).at(-1);
-        // A session already holds what was sent before, so a later tag sends only what is new.
+        // Refresh widget ids and answers even when the session already has the older text.
         const lines = last
           ? thread.lines.filter(
-              (line) => line.author_id !== agentId && Date.parse(line.created_at) > Date.parse(last.created_at),
+              (line) =>
+                line.widgets?.length ||
+                (line.author_id !== agentId && Date.parse(line.created_at) > Date.parse(last.created_at)),
             )
           : thread.lines;
         const message = instead
@@ -2177,13 +2213,200 @@ export function createServer(deps: {
     return settling;
   }
 
+  type ReplyTurn = {
+    id: string;
+    agent_id: string;
+    channel_id: string | null;
+    channel_chat_id: string | null;
+    guest_mode: boolean;
+    reply_to_external_id: string | null;
+  };
+
+  /** Both delivery paths commit the same answer. Guard every write with the new
+   * reply id so a retry or a second reader settling the turn can't duplicate work. */
+  async function finishReply(
+    ctx: Context,
+    turn: ReplyTurn,
+    outcomeId: string,
+    raw: string,
+    delivery: "zo" | "pull",
+    attachments: ChannelAttachment[] = [],
+    recap?: string | null,
+  ) {
+    const parsed = turn.channel_id ? extractChannelRecap(raw) : { replyText: raw, recap: null };
+    const { data, text: answer } = parseAgentReply(parsed.replyText);
+    const hasResult = data.widget || data.list || data.resources?.length;
+    let text = answer || data.widget?.title || (hasResult ? "Here you go." : "");
+    const reply = text && !NO_REPLY.test(text) ? postId() : null;
+    const chat = turn.channel_chat_id;
+    let root = chat ? data.continue : undefined;
+    let link: string | null = null;
+    const edits: Statement[] = [];
+    if (reply && data.list) {
+      // Only a list already shared in this chat, or this agent's own list in
+      // the current feed thread. Never turn a private widget into a public link.
+      const [list] = (await db.run([
+        {
+          sql: `select json_build_object('root', p.root_id, 'key', l.share_key)::text as data
+              from agent_turn t join post current_post on current_post.id = t.post_id
+              join widget w on w.id = $2 join post p on p.id = w.post_id and p.space_id = current_post.space_id
+              left join channel_list l on l.widget_id = w.id and l.chat_id = t.channel_chat_id and l.expires_at > now()
+              where t.id = $1 and t.agent_id = $3 and t.status = 'running'
+                and w.type = 'checklist' and w.definition->>'mode' = 'shared'
+                and ((t.channel_chat_id is null and p.root_id = t.root_id and w.created_by = t.agent_id)
+                  or (l.widget_id is not null and exists(select 1 from agent_turn prev
+                    where prev.reply_id = p.id and prev.guest_mode = t.guest_mode)))
+                and jsonb_array_length(w.definition->'items') + $4::int <= 100`,
+          params: [turn.id, data.list.id, turn.agent_id, data.list.add.length],
+        },
+      ])) as [{ root: string; key: string | null } | null];
+      if (!list) text = "I couldn’t update that list. Check that it’s available here and has room for those items.";
+      else {
+        root = list.root;
+        link = list.key;
+        if (data.list.add.length) {
+          const items = data.list.add.map((label) => ({ id: crypto.randomUUID(), label, archived: false }));
+          edits.push({
+            sql: `update widget w set definition = jsonb_set(definition, '{items}', (definition->'items') || $3::jsonb),
+                    revision = w.revision + 1, version = w.version + 1, updated_at = now()
+                  from post p, post r where w.id = $1 and r.id = $2 and p.id = w.post_id
+                    and p.space_id = r.space_id and p.root_id = r.root_id
+                    and jsonb_array_length(definition->'items') + jsonb_array_length($3::jsonb) <= 100
+                  returning to_json(true)::text as data`,
+            params: [data.list.id, reply, JSON.stringify(items)],
+          });
+        }
+      }
+    }
+    const refs: StoredRef[] = reply ? [...taggedIn(ctx, text, [], true), ...(await hashtagsIn(text))] : [];
+    if (reply && data.resources?.length && !turn.guest_mode) {
+      refs.push(...(await keptReferences(data.resources.map((resource) => ({ kind: "resource", ...resource })))));
+    }
+    const placed = reply && data.widget ? content({ text, widgets: [data.widget] }) : null;
+    const statements: Statement[] = [
+      {
+        sql: `update agent_turn set status = 'answered', turn_id = $2, reply_id = $3, settled_at = now()
+            where id = $1 and status = 'running' and agent_id = $4 and delivery = $5
+            returning to_json(true)::text as data`,
+        params: [turn.id, outcomeId, reply, turn.agent_id, delivery],
+      },
+    ];
+    if (reply && chat && root) {
+      // A suggestion can only reference an earlier root in this same conversation.
+      // Keep an explicit upstream thread, and move any children made while waiting too.
+      statements.push({
+        sql: `with moved as (
+          update agent_turn t set root_id = target.id from post source, post target
+          where t.id = $1 and t.reply_id = $2 and t.post_id = source.id and source.parent_id is null
+            and target.id = $3 and target.parent_id is null and target.space_id = source.space_id
+            and exists(select 1 from agent_turn prev where prev.post_id = target.id
+              and prev.channel_chat_id = t.channel_chat_id and prev.guest_mode = t.guest_mode
+              and prev.created_at < t.created_at)
+          returning t.post_id, t.root_id
+        ) update post p set root_id = moved.root_id,
+            parent_id = case when p.id = moved.post_id then moved.root_id else p.parent_id end
+          from moved where p.root_id = moved.post_id`,
+        params: [turn.id, reply, root],
+      });
+    }
+    const madeIndex = statements.length;
+    if (reply) {
+      const runtime = ctx.externalAgents.find((row) => row.id === turn.agent_id)?.runtime ?? null;
+      statements.push(
+        {
+          sql: `with made as (
+          insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs, body)
+          select $2, parent.space_id, t.agent_id, 'agent', parent.id, parent.root_id, $3, $4::text[], $5::jsonb, $6::jsonb, $7::jsonb
+          from agent_turn t join post parent on parent.id = t.post_id where t.id = $1 and t.reply_id = $2
+          returning id, space_id, author_id, parent_id, root_id
+        ) select json_build_object('id', made.id, 'space_id', made.space_id, 'agent_id', made.author_id,
+            'parent_author', (select author_id from post where id = made.parent_id),
+            'root_author', (select author_id from post where id = made.root_id))::text as data from made`,
+          params: [
+            turn.id,
+            reply,
+            text,
+            carriedTags(refs),
+            JSON.stringify({ kind: "agent", label: runtime }),
+            JSON.stringify(refs),
+            placed ? JSON.stringify(placed.body) : null,
+          ],
+        },
+        ...edits,
+      );
+      if (placed) {
+        statements.push(
+          ...makeWidgets(reply, placed.made, turn.agent_id, "exists(select 1 from post where id = $1)", []),
+        );
+        const widget = placed.made[0]!;
+        if (
+          chat &&
+          widget.definition.type === "checklist" &&
+          widget.definition.mode === "shared" &&
+          config.publicOrigin
+        ) {
+          link = crypto.randomUUID();
+          statements.push({
+            sql: `insert into channel_list(widget_id, chat_id, share_key)
+                  select id, $2, $3::uuid from widget where id = $1`,
+            params: [widget.id, chat, link],
+          });
+        }
+      }
+    }
+    const results = await db.run(statements);
+    if (!results[0]) return { ok: false, postId: null };
+    const made = results[madeIndex] as
+      | {
+          id: string;
+          space_id: string;
+          agent_id: string;
+          parent_author: string | null;
+          root_author: string | null;
+        }
+      | undefined;
+    if (!made) return { ok: true, postId: null };
+    if (refs.some((ref) => ref.kind === "resource")) forgetReferences();
+    if (edits.length && !results[madeIndex + 1]) {
+      link = null;
+      text = "That list changed before I could update it. Please try again.";
+      await db.run([{ sql: "update post set text = $2 where id = $1", params: [made.id, text] }]);
+    }
+    await notify(
+      ctx,
+      { actorId: made.agent_id, spaceId: made.space_id, postId: made.id },
+      {
+        "post.mention": refs.filter((ref) => isTag(ref) && ref.actorKind === "person").map((ref) => ref.id),
+        "post.reply": [made.parent_author, made.root_author],
+      },
+    );
+    if (turn.channel_id && chat) {
+      const website =
+        link && config.publicOrigin
+          ? `\nAnyone with this link can check items together. The link expires 30 days after creation.\n${config.publicOrigin}/live-list#${link}`
+          : "";
+      await finalizeChannelTurnDelivery({
+        turnId: turn.id,
+        channelId: turn.channel_id,
+        chatId: chat,
+        spaceId: made.space_id,
+        agentId: made.agent_id,
+        replyToExternalId: turn.reply_to_external_id,
+        replyText: text + website,
+        recap: recap ?? parsed.recap,
+        attachments,
+      });
+    }
+    return { ok: true, postId: made.id };
+  }
+
   async function settleNow(runner: AgentRunner | undefined, ctx: Context) {
     turnsCheckedAt = Date.now();
     const [running, pullRunning] = (await db.run([
       {
         sql: `select coalesce(json_agg(row_to_json(pending)), '[]')::text as data from (
                 select distinct on (t.session_id) t.id, t.session_id, t.message_id,
-                  t.channel_id, t.channel_chat_id, t.reply_to_external_id,
+                  t.channel_id, t.channel_chat_id, t.reply_to_external_id, t.agent_id, t.guest_mode,
                   extract(epoch from now() - t.created_at) as age,
                   (select coalesce(json_agg(s.turn_id), '[]') from agent_turn s
                    where s.session_id = t.session_id and s.turn_id is not null) as settled
@@ -2205,6 +2428,8 @@ export function createServer(deps: {
         message_id: string | null;
         age: number;
         settled: string[];
+        agent_id: string;
+        guest_mode: boolean;
         channel_id: string | null;
         channel_chat_id: string | null;
         reply_to_external_id: string | null;
@@ -2232,74 +2457,7 @@ export function createServer(deps: {
           await failTurn(turn.id, outcome.turnId, outcome.reason);
           return;
         }
-        const rawText = outcome.text.slice(0, 20_000);
-        const parsedReply = turn.channel_id ? extractChannelRecap(rawText) : { replyText: rawText, recap: null };
-        const text = parsedReply.replyText;
-        const reply = text && !NO_REPLY.test(text) ? postId() : null;
-        // Whoever reads first collects the answer, so its tags are settled against everyone, not that reader's view.
-        const refs: StoredRef[] = reply ? [...taggedIn(ctx, text, [], true), ...(await hashtagsIn(text))] : [];
-        const [settled] = (await db.run([
-          {
-            sql: `with claimed as (
-                    update agent_turn set status = 'answered', turn_id = $2, reply_id = $3, settled_at = now()
-                    where id = $1 and status = 'running' returning post_id, agent_id
-                  ), made as (
-                    insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
-                    select $3, parent.space_id, claimed.agent_id, 'agent', parent.id, parent.root_id, $4, $5::text[], $6::jsonb, $7::jsonb
-                    from claimed join post parent on parent.id = claimed.post_id
-                    where $3::text is not null
-                    returning id, space_id, author_id, parent_id, root_id
-                  ) select json_build_object('claimed', (select count(*) from claimed), 'made', (select count(*) from made),
-                      'reply', (select json_build_object('id', made.id, 'space_id', made.space_id, 'agent_id', made.author_id,
-                                  'parent_author', (select author_id from post where id = made.parent_id),
-                                  'root_author', (select author_id from post where id = made.root_id)) from made))::text as data`,
-            params: [
-              turn.id,
-              outcome.turnId,
-              reply,
-              text,
-              carriedTags(refs),
-              JSON.stringify({ kind: "agent", label: null }),
-              JSON.stringify(refs),
-            ],
-          },
-        ])) as [
-          {
-            reply: {
-              id: string;
-              space_id: string;
-              agent_id: string;
-              parent_author: string | null;
-              root_author: string | null;
-            } | null;
-          },
-        ];
-        // An agent's answer tells people as anyone's reply would. Whoever reads first collects it,
-        // so who is told is settled by where each person stands, not by what that reader sees.
-        const made = settled.reply;
-        if (made) {
-          await notify(
-            ctx,
-            { actorId: made.agent_id, spaceId: made.space_id, postId: made.id },
-            {
-              "post.mention": refs.filter((ref) => isTag(ref) && ref.actorKind === "person").map((ref) => ref.id),
-              "post.reply": [made.parent_author, made.root_author],
-            },
-          );
-          if (turn.channel_id && turn.channel_chat_id) {
-            await finalizeChannelTurnDelivery({
-              turnId: turn.id,
-              channelId: turn.channel_id,
-              chatId: turn.channel_chat_id,
-              spaceId: made.space_id,
-              agentId: made.agent_id,
-              replyToExternalId: turn.reply_to_external_id,
-              replyText: text,
-              recap: parsedReply.recap,
-              attachments: [],
-            });
-          }
-        }
+        await finishReply(ctx, turn, outcome.turnId, outcome.text.slice(0, 20_000), "zo");
       }),
     );
   }
@@ -2429,6 +2587,15 @@ export function createServer(deps: {
           does: "One file a Post carries (a Post lists them under `artifacts`): its name and type, and with `address` a link its bytes can be downloaded from for five minutes.",
           input: { artifactId: "<artifact id>", address: true },
         },
+        "cloud.space.site.publish": {
+          does: "Publishes a public static website. Pass parentId to keep its card in the thread. For a live shared checklist use the structured channel reply instead.",
+          input: {
+            spaceId: "<space id>",
+            parentId: "<post id>",
+            title: "Trip guide",
+            html: "<!doctype html><h1>Trip guide</h1>",
+          },
+        },
         "cloud.post.create (with widgets)": {
           does: 'Asks people something they answer with a tap: `widgets` puts polls, lists, events and approvals under the text, in order. A poll: {type: "poll", title, choices: [{id, label}], multiple: true to let each person pick several, results: "always" | "after_voting", voters: "named" | "totals", closesAt}. A list: {type: "checklist", title, mode: "shared" | "personal", adding: "author" | "anyone", items: [{id, label}]}. An event: {type: "event", title, startsAt (ISO time with offset), timeZone (IANA name, default UTC), endsAt, location, link, guestList: "named"}. An approval: {type: "approval", title, details, closesAt}: whoever the Post tags decides, or any Editor of the Space when it tags no one, and when you asked it you are sent the decision. Find a time: {type: "schedule", title, timeZone, slots: [{id, startsAt, endsAt}] (2 to 20), closesAt}: each person picks every time that works; settle on one with cloud.widget.update setting chosen to a slot id, which closes it. Questions: {type: "form", title, fields: [{id, label, kind: "short" | "long", required}] (1 to 10), answers: "everyone" | "author" (who reads the answers), closesAt}. closesAt is an ISO time after which no answers are taken. Ids are yours to pick; they only need to differ within the widget.',
           input: {
@@ -2466,7 +2633,7 @@ export function createServer(deps: {
       },
       notes: [
         "When someone tags you from the feed, your reply to that message is posted in the thread for you. Do not also post it with cloud.post.create.",
-        'To ask the people in a thread something they can answer with a tap, post a reply with `widgets` yourself (cloud.post.create with `parentId`), then answer the message with exactly "(no reply)". Read the answers later with cloud.widget.list. An approval you asked for is sent back to you once someone decides it.',
+        replyGuide(false),
         "Someone posting in a Space where you are an Editor can tag you there. Being tagged is a request to do something: the message you get carries the thread, the Space and what they hold, and your answer is posted as a reply. Where you are a Viewer, or have no place, a tag does not reach you. A Post you make yourself asks no other agent to answer.",
         "A refusal comes back as {ok: false, result: {code, message}}; the message says what to change.",
       ],
@@ -3715,6 +3882,20 @@ export function createServer(deps: {
         return guide(ctx);
       case "cloud.bootstrap":
         return readState(ctx, { studioId: config.workspaceId, mode: "latest" });
+      case "cloud.typing.set": {
+        const { spaceId } = cloudActionSchemas["cloud.typing.set"].parse(input);
+        if (caller.kind !== "person" || !ctx.writable.includes(spaceId))
+          throw actionRefused("Choose a writable Space.");
+        await presence.run([
+          { sql: `delete from chat_presence where expires_at <= now()` },
+          {
+            sql: `insert into chat_presence(person_id, space_id, expires_at) values ($1,$2,now() + interval '6 seconds')
+                  on conflict (person_id) do update set space_id=excluded.space_id, expires_at=excluded.expires_at`,
+            params: [caller.id, spaceId],
+          },
+        ]);
+        return { ok: true };
+      }
       case "cloud.state.read":
         return readState(ctx, input);
       case "cloud.post.read":
@@ -4145,92 +4326,24 @@ export function createServer(deps: {
       ]);
       return { ok: true, postId: null };
     }
-    const [turnMeta] = (await db.run([
+    const [turn] = (await db.run([
       {
-        sql: `select json_build_object(
-                'channel_id', channel_id,
-                'channel_chat_id', channel_chat_id,
-                'reply_to_external_id', reply_to_external_id
-              )::text as data
-              from agent_turn where id = $1 and agent_id = $2`,
+        sql: `select row_to_json(t)::text as data from
+            (select id, agent_id, channel_id, channel_chat_id, guest_mode, reply_to_external_id
+             from agent_turn where id = $1 and agent_id = $2 and delivery = 'pull' and status = 'running') t`,
         params: [turnId, agentId],
       },
-    ])) as [{ channel_id: string | null; channel_chat_id: string | null; reply_to_external_id: string | null } | null];
-    const rawText = (typeof input.text === "string" ? input.text : "").trim().slice(0, 20_000);
-    const extracted = turnMeta?.channel_id ? extractChannelRecap(rawText) : { replyText: rawText, recap: null };
-    const text = extracted.replyText;
-    const explicitRecap = typeof input.recap === "string" && input.recap.trim() ? input.recap.trim().slice(0, 600) : null;
-    const recap = explicitRecap ?? extracted.recap;
-    const attachments = Array.isArray(input.attachments) ? input.attachments.slice(0, 6) : [];
-    const reply = text && !NO_REPLY.test(text) ? postId() : null;
-    const refs: StoredRef[] = reply ? [...taggedIn(ctx, text, [], true), ...(await hashtagsIn(text))] : [];
-    const ext = ctx.externalAgents.find((row) => row.id === agentId);
-    const [settled] = (await db.run([
-      {
-        sql: `with claimed as (
-                update agent_turn set status = 'answered', turn_id = $1, reply_id = $3, settled_at = now()
-                where id = $1 and agent_id = $2 and status = 'running' and delivery = 'pull'
-                returning post_id, agent_id
-              ), made as (
-                insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
-                select $3, parent.space_id, claimed.agent_id, 'agent', parent.id, parent.root_id, $4, $5::text[], $6::jsonb, $7::jsonb
-                from claimed join post parent on parent.id = claimed.post_id
-                where $3::text is not null
-                returning id, space_id, author_id, parent_id, root_id
-              ) select json_build_object(
-                  'claimed', (select count(*) from claimed),
-                  'reply', (select json_build_object('id', made.id, 'space_id', made.space_id, 'agent_id', made.author_id,
-                              'parent_author', (select author_id from post where id = made.parent_id),
-                              'root_author', (select author_id from post where id = made.root_id)) from made)
-                )::text as data`,
-        params: [
-          turnId,
-          agentId,
-          reply,
-          text,
-          carriedTags(refs),
-          JSON.stringify({ kind: "agent", label: ext?.runtime ?? null }),
-          JSON.stringify(refs),
-        ],
-      },
-    ])) as [
-      {
-        claimed: number;
-        reply: {
-          id: string;
-          space_id: string;
-          agent_id: string;
-          parent_author: string | null;
-          root_author: string | null;
-        } | null;
-      },
-    ];
-    if (!settled.claimed) return { ok: false, postId: null };
-    const made = settled.reply;
-    if (made) {
-      await notify(
-        ctx,
-        { actorId: made.agent_id, spaceId: made.space_id, postId: made.id },
-        {
-          "post.mention": refs.filter((ref) => isTag(ref) && ref.actorKind === "person").map((ref) => ref.id),
-          "post.reply": [made.parent_author, made.root_author],
-        },
-      );
-      if (turnMeta?.channel_id && turnMeta.channel_chat_id) {
-        await finalizeChannelTurnDelivery({
-          turnId,
-          channelId: turnMeta.channel_id,
-          chatId: turnMeta.channel_chat_id,
-          spaceId: made.space_id,
-          agentId: made.agent_id,
-          replyToExternalId: turnMeta.reply_to_external_id,
-          replyText: text,
-          recap,
-          attachments,
-        });
-      }
-    }
-    return { ok: true, postId: made?.id ?? null };
+    ])) as [ReplyTurn | null];
+    if (!turn) return { ok: false, postId: null };
+    return finishReply(
+      ctx,
+      turn,
+      turnId,
+      typeof input.text === "string" ? input.text.trim().slice(0, 20_000) : "",
+      "pull",
+      Array.isArray(input.attachments) ? input.attachments.slice(0, 6) : [],
+      typeof input.recap === "string" ? input.recap.trim().slice(0, 600) || null : null,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -4711,13 +4824,15 @@ export function createServer(deps: {
       await db.run([
         {
           sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
-                values ($1, $2, $3, 'agent', null, $1, $4, array['recap']::text[], $5::jsonb, '[]'::jsonb)`,
+                select $1, $2, $3, 'agent', post_id, root_id, $4, array['recap']::text[], $5::jsonb, '[]'::jsonb
+                from agent_turn where id = $6`,
           params: [
             recapId,
             input.spaceId,
             input.agentId,
             `Recap: ${input.recap}`,
             JSON.stringify({ kind: "channel_recap", label: "Recap" }),
+            input.turnId,
           ],
         },
       ]);
@@ -5180,18 +5295,44 @@ export function createServer(deps: {
     const space = freshCtx.spaces.find((sp) => sp.id === chat.space_id);
     const spaceName = space?.name ?? chat.title;
 
-    // Fetch recent Space posts (including saved recaps) for context.
-    const [recentPosts] = (await db.run([
+    // Identify topics by the original chat, even when several chats share a Space.
+    // Only include the public labels of lists already shared in that chat.
+    const [recentPosts, previousRoot] = (await db.run([
       {
         sql: `select coalesce(json_agg(json_build_object(
-                'author', p.author_id,
-                'text', p.text,
-                'createdAt', p.created_at
+                'author', p.author_id, 'text', p.text, 'createdAt', p.created_at, 'root', p.root_id,
+                'list', (select json_build_object('id', w.id, 'title', w.definition->>'title',
+                    'items', (select json_agg(item->>'label') from jsonb_array_elements(w.definition->'items') item
+                              where item->>'archived' = 'false'))
+                  from channel_list l join widget w on w.id = l.widget_id join post q on q.id = w.post_id
+                  where q.root_id = p.root_id and l.chat_id = $2 and l.expires_at > now()
+                  order by w.created_at desc limit 1)
               ) order by p.created_at desc), '[]')::text as data
-              from (select author_id, text, created_at from post where space_id = $1 order by created_at desc limit 8) p`,
-        params: [chat.space_id],
+              from (select p.* from post p where p.space_id = $1 and exists (
+                select 1 from agent_turn t where t.root_id = p.root_id and t.channel_chat_id = $2 and t.guest_mode = $3)
+                order by p.created_at desc limit 10) p`,
+        params: [chat.space_id, chat.id, chat.has_guests],
       },
-    ])) as [{ author: string; text: string; createdAt: string }[]];
+      ...(payload.replyToExternalId
+        ? [
+            {
+              sql: `select to_json(t.root_id)::text as data from agent_turn t join post p on p.id = t.root_id
+              where t.channel_chat_id = $1 and t.reply_to_external_id = $2 and t.guest_mode = $3
+                and p.space_id = $4 order by t.created_at limit 1`,
+              params: [chat.id, payload.replyToExternalId, chat.has_guests, chat.space_id],
+            },
+          ]
+        : []),
+    ])) as [
+      {
+        author: string;
+        text: string;
+        createdAt: string;
+        root: string;
+        list: { id: string; title: string; items: string[] } | null;
+      }[],
+      string | null,
+    ];
 
     // Pick primary agent, or immediately fail over to fallbackAgentId if primary local agent is paused/offline.
     let chosenAgentId = channel.agent_id;
@@ -5206,14 +5347,14 @@ export function createServer(deps: {
 
     // Mirror the incoming triggered message into the channel's Space as a post from the person.
     const mirroredPostId = postId();
+    const rootId = previousRoot ?? mirroredPostId;
     const authorId = senderLinkedPersonId ?? channel.created_by;
-    const mirroredText = senderLinkedPersonId
-      ? trigger.cleanedText
-      : `**${senderDisplayName}** (${channel.name}): ${trigger.cleanedText}`;
+    const safeText = trigger.cleanedText.replace(/\/live-list#[0-9a-f-]{36}/giu, "/live-list");
+    const mirroredText = senderLinkedPersonId ? safeText : `**${senderDisplayName}** (${channel.name}): ${safeText}`;
     await db.run([
       {
         sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
-              values ($1, $2, $3, 'person', null, $1, $4, array[$5]::text[], $6::jsonb, '[]'::jsonb)`,
+              values ($1, $2, $3, 'person', $7, $8, $4, array[$5]::text[], $6::jsonb, '[]'::jsonb)`,
         params: [
           mirroredPostId,
           chat.space_id,
@@ -5221,6 +5362,8 @@ export function createServer(deps: {
           mirroredText,
           channel.kind,
           JSON.stringify({ kind: "channel", label: channel.name, channelKind: channel.kind }),
+          previousRoot ?? null,
+          rootId,
         ],
       },
     ]);
@@ -5270,7 +5413,10 @@ export function createServer(deps: {
       participantNames: participantRows.map((p) => p.display_name),
       messageText: trigger.cleanedText,
       recentMessages: payload.recentMessages ?? [],
+      currentPostId: mirroredPostId,
       recentSpacePosts: (recentPosts ?? []).map((rp) => ({
+        root: rp.root,
+        list: rp.list,
         author: freshCtx.actors.get(rp.author)?.name ?? rp.author,
         text: rp.text,
         createdAt: rp.createdAt,
@@ -5310,7 +5456,7 @@ export function createServer(deps: {
         params: [
           turnId,
           mirroredPostId,
-          mirroredPostId,
+          rootId,
           chosenAgentId,
           authorId,
           sessionId,
@@ -5337,7 +5483,7 @@ export function createServer(deps: {
         data: {
           turnId,
           postId: mirroredPostId,
-          rootId: mirroredPostId,
+          rootId,
           spaceId: chat.space_id,
           spaceName: chat.title,
           askedBy: authorId,
@@ -5714,18 +5860,7 @@ export function createServer(deps: {
         : `${slug(title, "site").replace(/_/gu, "-")}-${crypto.randomUUID().slice(0, 6)}`;
     const siteSlug = rawSlug || `site-${crypto.randomUUID().slice(0, 8)}`;
 
-    await db.run([
-      {
-        sql: `insert into space_site (slug, space_id, title, html, created_by)
-              values ($1, $2, $3, $4, $5)
-              on conflict (slug) do update set
-                title = excluded.title,
-                html = excluded.html,
-                updated_at = now()
-              where space_site.space_id = excluded.space_id`,
-        params: [siteSlug, spaceId, title, html, ctx.caller.id],
-      },
-    ]);
+    const parentId = typeof payload.parentId === "string" ? payload.parentId.trim() || null : null;
     const origin = config.publicOrigin ?? "";
     const url = origin ? `${origin}/sites/${siteSlug}` : `/sites/${siteSlug}`;
     const pid = postId();
@@ -5737,10 +5872,18 @@ export function createServer(deps: {
       href: url,
       description: `Published in Space`,
     };
-    await db.run([
+    const [published] = await db.run([
       {
-        sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
-              values ($1, $2, $3, $4, null, $1, $5, array['website']::text[], $6::jsonb, $7::jsonb)`,
+        sql: `with parent as (select id, root_id from post where id = $8 and space_id = $2),
+            published as (
+              insert into space_site (slug, space_id, title, html, created_by)
+              select $9, $2, $10, $11, $3 where $8::text is null or exists(select 1 from parent)
+              on conflict (slug) do update set title = excluded.title, html = excluded.html, updated_at = now()
+              where space_site.space_id = excluded.space_id returning slug
+            )
+            insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
+            select $1, $2, $3, $4, $8, coalesce((select root_id from parent), $1), $5,
+              array['website']::text[], $6::jsonb, $7::jsonb from published returning to_json(id)::text as data`,
         params: [
           pid,
           spaceId,
@@ -5749,9 +5892,14 @@ export function createServer(deps: {
           `Published **${title}**`,
           JSON.stringify({ kind: ctx.caller.kind, label: "Website" }),
           JSON.stringify([ref]),
+          parentId,
+          siteSlug,
+          title,
+          html,
         ],
       },
     ]);
+    if (!published) throw actionRefused("Choose a post in this Space and an available website address.");
     forgetReferences();
     return { ok: true, slug: siteSlug, title, url, postId: pid };
   }
@@ -6037,7 +6185,7 @@ export function createServer(deps: {
 
   async function changeMark(): Promise<string> {
     const [mark] = await deps.db.run([
-      { sql: `select to_json(mark::text)::text as data from feed_revision where singleton` },
+      { sql: `select to_json(mark::text || ':' || typing_mark::text)::text as data from feed_revision where singleton` },
     ]);
     if (typeof mark !== "string") throw new Error("Missing feed revision.");
     return mark;
@@ -6079,6 +6227,7 @@ export function createServer(deps: {
     ingestChannelMessage,
     handleSlackEvent,
     readSpaceSite,
+    liveList: (input: unknown) => liveList(db, input),
     activeGuestBoundSpace,
     pollMcpEvents,
     subscribeMcpEvent,

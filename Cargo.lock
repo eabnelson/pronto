@@ -590,6 +590,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
+name = "client-views"
+version = "0.1.0"
+dependencies = [
+ "feed-core",
+ "feed-ui",
+ "rune",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -924,27 +933,40 @@ dependencies = [
 name = "feed-client"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
  "feed-model",
  "getrandom 0.4.3",
- "js-sys",
  "ring",
  "serde",
  "serde_json",
  "sha2",
  "ureq",
  "uuid",
- "wasm-bindgen",
- "wasm-bindgen-futures",
  "web-sys",
+ "zo-client",
+ "zo-sync",
+]
+
+[[package]]
+name = "feed-core"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "feed-client",
+ "feed-model",
+ "js-sys",
+ "pollster",
+ "serde_json",
+ "zo-sync",
 ]
 
 [[package]]
 name = "feed-model"
 version = "0.1.0"
 dependencies = [
+ "feed-widgets",
  "serde",
  "serde_json",
+ "zo-model",
 ]
 
 [[package]]
@@ -953,13 +975,25 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "feed-client",
+ "feed-core",
  "feed-model",
  "js-sys",
+ "pulldown-cmark",
  "qrcode",
  "rune",
  "rune-kit",
  "serde_json",
+ "ui-kit",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "feed-widgets"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zo-model",
 ]
 
 [[package]]
@@ -3588,6 +3622,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-kit"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "rune-kit",
+ "zo-model",
+]
+
+[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4775,9 +4818,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
+name = "zo-client"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "zo-feed-canvas"
 version = "0.1.0"
 dependencies = [
+ "client-views",
  "feed-ui",
  "rune",
  "wasm-bindgen",
@@ -4789,6 +4849,7 @@ name = "zo-feed-ios"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "client-views",
  "feed-ui",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -4800,10 +4861,28 @@ name = "zo-feed-mac"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "client-views",
  "feed-ui",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "rune",
+]
+
+[[package]]
+name = "zo-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "zo-sync"
+version = "0.1.0"
+dependencies = [
+ "ureq",
+ "wasm-bindgen",
+ "web-sys",
+ "zo-client",
 ]
 
 [[package]]

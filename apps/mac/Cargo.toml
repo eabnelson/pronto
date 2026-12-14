@@ -10,6 +10,7 @@ name = "zo-feed"
 path = "src/main.rs"
 
 [dependencies]
+client-views.workspace = true
 feed-ui.workspace = true
 rune = { workspace = true, features = ["accessibility", "embedded-fonts", "metal-backend", "png", "tooling"] }
 

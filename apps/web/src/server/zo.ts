@@ -1,3 +1,5 @@
+import { ZO_INVOKE_PATH, ZO_SESSION_PATH, zoInvocation } from "@zo-feed/contracts/zo";
+
 /** Zo's sign-in and API, as the web app's own server routes call them. Nothing here logs a token. */
 export const ZO_AUTH = "https://auth.zo.computer";
 export const ZO_API = "https://api.zo.computer";
@@ -97,7 +99,7 @@ export type ZoSession = {
 };
 
 export async function zoSession(accessToken: string): Promise<ZoSession> {
-  const response = await fetch(`${ZO_API}/zo-system-api/v1/session`, {
+  const response = await fetch(`${ZO_API}${ZO_SESSION_PATH}`, {
     headers: { authorization: `Bearer ${accessToken}` },
     cache: "no-store",
   });
@@ -114,7 +116,7 @@ export async function zoInvoke<T>(
   query?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
-  const response = await fetch(`${ZO_API}/zo-system-api/v1/invoke`, {
+  const response = await fetch(`${ZO_API}${ZO_INVOKE_PATH}`, {
     method: "POST",
     signal: signal ?? null,
     headers: {
@@ -122,7 +124,7 @@ export async function zoInvoke<T>(
       "zo-workspace-id": workspaceId,
       "content-type": "application/json",
     },
-    body: JSON.stringify({ action, input, options: { version: 1, ...(query === undefined ? {} : { query }) } }),
+    body: JSON.stringify(zoInvocation(action, input, query)),
     cache: "no-store",
   });
   const body = (await response.json().catch(() => ({}))) as {

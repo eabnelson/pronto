@@ -1,0 +1,14 @@
+[package]
+name = "feed-widgets"
+description = "Portable interactive widget definitions and response snapshots."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+zo-model.workspace = true
+
+[lints]
+workspace = true

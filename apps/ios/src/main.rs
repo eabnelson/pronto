@@ -41,7 +41,10 @@ fn main() {
     retina::install_scale_sync();
     scene::install_scene_delegate();
     video::install_ios_video();
-    let origin = if std::env::var_os("ZO_FEED_SAMPLE").is_some() {
+    let sample = std::env::var_os("ZO_FEED_SAMPLE").is_some()
+        || (cfg!(all(debug_assertions, target_abi = "sim"))
+            && std::env::args().any(|arg| arg == "--sample"));
+    let origin = if sample {
         None
     } else {
         std::env::var("ZO_FEED_URL")
@@ -55,7 +58,7 @@ fn main() {
             })
             .or_else(|| Some("https://pronto.ooo".to_owned()))
     };
-    feed_ui::run(feed_ui::Config {
+    client_views::run(feed_ui::Config {
         origin,
         share_dir: app_group_share_dir(),
         ..Default::default()
