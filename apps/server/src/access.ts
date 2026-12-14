@@ -3,7 +3,7 @@ import type { Directory } from "./directory";
 
 export type Members = { editors: Set<string>; viewers: Set<string> };
 type Legacy = { id: string; editors: string | null; viewers: string | null };
-type Access = { pending: Legacy[]; roles: [string, string, "editor" | "viewer"][] };
+export type Access = { pending: Legacy[]; roles: [string, string, "editor" | "viewer"][] };
 
 // Read permissions afresh on every action. A revocation on another
 // Function instance must take effect on the next request. External agents retain their FK.
@@ -17,13 +17,13 @@ const PENDING_SQL = `with legacy as (
 select coalesce(json_agg(l), '[]') from legacy l
 where not exists (select 1 from space_access_import i where i.space_id=l.id)`;
 
-export const ACCESS_SQL = `select json_build_object(
+export const ACCESS_JSON = `json_build_object(
   'pending', (${PENDING_SQL}),
   'roles', coalesce((select json_agg(json_build_array(space_id, actor_id, role)) from (
     select space_id, actor_id, role from space_access
     union all select space_id, agent_id, role from external_agent_access
   ) grants), '[]')
-)::text as data`;
+)`;
 
 async function snapshot(directory: Directory, scope: Legacy) {
   const read = async (group: string | null) => {
@@ -72,11 +72,11 @@ export async function migrateAccess(db: Db, directory: Directory, deadline: numb
   return importGroups(db, directory, pending, deadline);
 }
 
-export async function memberships(db: Db, directory: Directory, initial: unknown): Promise<Map<string, Members>> {
-  let access = initial as Access;
+export async function memberships(db: Db, directory: Directory, initial: Access): Promise<Map<string, Members>> {
+  let access = initial;
   if (access.pending.length) {
     await importGroups(db, directory, access.pending);
-    [access] = (await db.run([{ sql: ACCESS_SQL }])) as [Access];
+    [access] = (await db.run([{ sql: `select ${ACCESS_JSON}::text as data` }])) as [Access];
     if (access.pending.length) throw new Error("Space membership import is incomplete.");
   }
   const bySpace = new Map<string, Members>();

@@ -32,6 +32,7 @@ import {
 import type { AgentRunner } from "./agents";
 import {
   buildChannelPrompt,
+  CHANNEL_ONLINE_MS,
   channelStatus,
   extractChannelRecap,
   fetchSlackUserContact,
@@ -59,7 +60,8 @@ import {
 } from "./channels";
 import { z } from "zod";
 import { markChanges, SqlError, type Db, type Statement } from "./db";
-import { ACCESS_SQL, memberships, type Members } from "./access";
+import { digestOf } from "./digest";
+import { ACCESS_JSON, memberships, type Access, type Members } from "./access";
 import type { AgentInfo, Directory, DirectoryState, GroupAdmin, Person } from "./directory";
 import { MAX_FILE_BYTES, UploadNotFinished, type FileStore } from "./files";
 import {
@@ -353,8 +355,8 @@ const fileMediaSchema = z
   .strict();
 /** How long an agent has to answer before its turn is given up on. */
 const TURN_DEADLINE_SECONDS = 10 * 60;
-/** How often a read looks for unanswered turns when this instance knows of none. */
-const TURN_CHECK_MS = 30_000;
+/** Cover the connected client's one-minute reconciliation interval, including network time. */
+const PAGE_DIGEST_TTL_MS = 90_000;
 /** How long the workspace's tags are remembered. */
 const TAGS_TTL_MS = 60_000;
 /** How soon Zo is asked again for a word that is no tag yet: someone may have just made it. */
@@ -445,12 +447,28 @@ const EXTERNAL_AGENTS_SQL = `select coalesce(json_agg(json_build_object(
     'model', model, 'avatar', avatar, 'machine_name', machine_name, 'cwd', cwd,
     'access_mode', access_mode, 'paused', paused, 'created_by', created_by,
     'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
-  ) order by lower(display_name), id), '[]')::text as data from external_agent`;
+  ) order by lower(display_name), id), '[]') from external_agent`;
 
 const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'id', id, 'name', name, 'handle', handle, 'description', description, 'avatar', avatar, 'emoji', emoji,
   'links', links, 'home', home, 'archived', archived, 'created_by', created_by
-) order by home desc, lower(name)), '[]')::text as data from space`;
+) order by home desc, lower(name)), '[]') from space`;
+
+// A relay can change its status without posting. Only the unscoped feed shows
+// channels. Read their heartbeats without fetching their contacts or messages.
+type RelayState = { heartbeats: [string, string | null][]; hasContacts: boolean };
+const RELAY_STATE_SQL = `'relays', json_build_object(
+  'heartbeats', coalesce((select json_agg(json_build_array(id, last_seen_at) order by id) from channel), '[]'),
+  'hasContacts', exists(select 1 from channel_contact)
+),`;
+const contextSql = (channels: boolean) => `select json_build_object(
+  ${channels ? RELAY_STATE_SQL : ""}
+  'revision', (select mark::text || ':' || typing_mark::text from feed_revision where singleton),
+  'turnsPending', exists(select 1 from agent_turn where status = 'running'),
+  'access', ${ACCESS_JSON},
+  'spaces', (${SPACES_SQL}),
+  'agents', (${EXTERNAL_AGENTS_SQL})
+)::text as data`;
 
 // Scan the partial resource index once, including for feeds with many empty Spaces.
 const REFERENCES_SQL = `with latest as (
@@ -537,7 +555,9 @@ export function createServer(deps: {
   const webhookFetch = deps.webhookFetch ?? fetch;
   const allowInsecureWebhookLocal = deps.allowInsecureWebhookLocal === true;
   const listeners = new Set<(mark: string) => void>();
+  const pageDigests = new Map<string, { digest: string; expires: number }>();
   const committed = (mark: string) => {
+    pageDigests.clear();
     for (const wake of listeners) wake(mark);
   };
   const db = markChanges(deps.db, committed);
@@ -579,17 +599,30 @@ export function createServer(deps: {
   const forgetReferences = () => {
     references = null;
   };
-  async function readSpaces() {
+  async function readSpaces(channels = false) {
     const cached = references && Date.now() - references.at < REFERENCE_TTL_MS ? references.rows : null;
-    const [access, spaces, agents, refs] = (await db.run([
-      { sql: ACCESS_SQL },
-      { sql: SPACES_SQL },
-      { sql: EXTERNAL_AGENTS_SQL },
-      ...(cached ? [] : [{ sql: REFERENCES_SQL }]),
-    ])) as [unknown, Omit<SpaceRow, "resources">[], ExternalAgentRow[], Record<string, ReferencedRow[]>];
+    const query = (includeChannels: boolean) =>
+      db.run([{ sql: contextSql(includeChannels) }, ...(cached ? [] : [{ sql: REFERENCES_SQL }])]);
+    const [{ revision, turnsPending, relays, access, spaces, agents }, refs] = (await query(channels).catch((error) => {
+      if (!channels || !(error instanceof SqlError)) throw error;
+      return query(false); // Optional relay data should never block the feed.
+    })) as [
+      {
+        revision: string;
+        turnsPending: boolean;
+        relays?: RelayState;
+        access: Access;
+        spaces: Omit<SpaceRow, "resources">[];
+        agents: ExternalAgentRow[];
+      },
+      Record<string, ReferencedRow[]>,
+    ];
     const index = cached ?? refs;
     if (!cached) references = { at: Date.now(), rows: index };
     return {
+      revision: channels && !relays ? null : revision,
+      turnsPending,
+      relays,
       spaces: spaces.map((space) => withReferenced({ ...space, referenced: index[space.id] ?? [] })),
       accessBySpace: await memberships(db, directory, access),
       externalAgents: agents,
@@ -609,6 +642,9 @@ export function createServer(deps: {
   }
 
   type Context = {
+    revision: string | null;
+    turnsPending: boolean;
+    relays: RelayState | undefined;
     caller: Caller;
     dir: DirectoryState;
     externalAgents: ExternalAgentRow[];
@@ -641,8 +677,8 @@ export function createServer(deps: {
     tags: Vocabulary;
   };
 
-  async function context(given: Caller): Promise<Context> {
-    const [dir, initialSpaces, tags] = await Promise.all([directory.load(), readSpaces(), readTags()]);
+  async function context(given: Caller, channels = false): Promise<Context> {
+    const [dir, initialSpaces, tags] = await Promise.all([directory.load(), readSpaces(channels), readTags()]);
     // A person's default agent acts with that person's own Zo permissions, so in the feed it acts as them.
     const behind = given.kind === "agent" ? dir.people.find((p) => p.defaultAgentId === given.id) : undefined;
     const caller: Caller = behind
@@ -803,6 +839,9 @@ export function createServer(deps: {
     }
     const writable = spaces.filter((s) => roles.get(s.id) === "editor" && !s.archived).map((s) => s.id);
     return {
+      revision: initialSpaces.revision,
+      turnsPending: initialSpaces.turnsPending,
+      relays: initialSpaces.relays,
       tags: tags.vocabulary,
       caller,
       dir,
@@ -914,6 +953,9 @@ export function createServer(deps: {
   }
 
   function toPost(ctx: Context, row: PostRow): CloudPost {
+    // Failed turn notices age out and timed widgets close without a write.
+    if (row.turns?.length || row.widgets?.some(({ definition: d }) => "closesAt" in d && d.closesAt))
+      ctx.revision = null;
     const author =
       ctx.actors.get(row.author_id) ?? ctx.unseen.get(row.author_id) ?? former(row.author_id, row.author_kind);
     const destination = ctx.actors.get(row.space_id)!;
@@ -1411,8 +1453,10 @@ export function createServer(deps: {
           Activity?,
         ]
       >,
-      scope ? null : readChannelSnapshot(ctx).catch(() => null),
+      scope ? null : feedChannels(ctx),
     ]);
+    // Presence expires without a write. Retry failed optional reads on the next request.
+    if (data.typing.length || (!scope && !channelSnapshot)) ctx.revision = null;
     const more = data.posts.length > limit;
     const rows = more ? data.posts.slice(0, limit) : data.posts;
     const last = rows.at(-1);
@@ -2191,11 +2235,8 @@ export function createServer(deps: {
         ]);
       }),
     );
-    turnsPending = true;
   }
 
-  let turnsPending = true;
-  let turnsCheckedAt = 0;
   let settling: Promise<void> | null = null;
 
   /**
@@ -2204,7 +2245,8 @@ export function createServer(deps: {
    * by the runner or MCP client, and timed out here if abandoned.
    */
   function settleTurns(ctx: Context): Promise<void> {
-    if (!turnsPending && Date.now() - turnsCheckedAt < TURN_CHECK_MS) return Promise.resolve();
+    // The indexed existence check in the access snapshot sees other instances' turns too.
+    if (!ctx.turnsPending) return Promise.resolve();
     settling ??= settleNow(agents, ctx)
       .catch((error) => console.error("agent turns not settled", error instanceof Error ? error.message : error))
       .finally(() => {
@@ -2401,7 +2443,6 @@ export function createServer(deps: {
   }
 
   async function settleNow(runner: AgentRunner | undefined, ctx: Context) {
-    turnsCheckedAt = Date.now();
     const [running, pullRunning] = (await db.run([
       {
         sql: `select coalesce(json_agg(row_to_json(pending)), '[]')::text as data from (
@@ -2436,7 +2477,6 @@ export function createServer(deps: {
       }[],
       { id: string; agent_id: string; runtime: ExternalAgentRuntime | null; age: number }[],
     ];
-    turnsPending = running.length > 0 || pullRunning.length > 0;
     for (const turn of pullRunning) {
       if (!turn.runtime) {
         await failTurn(turn.id, null, "agent_removed");
@@ -3870,6 +3910,45 @@ export function createServer(deps: {
     "cloud.draft.file.prepare": () => ({ exists: true, url: "", requiredHeaders: {} }),
   };
 
+  // Keep only digests. Rebuild the caller's access and directory on every read.
+  // The revision comes from the same SQL snapshot as the grants, before loading
+  // the page, so a concurrent write cannot stamp an old page with a new revision.
+  async function readPage(
+    caller: Caller,
+    action: "cloud.state.read" | "cloud.post.thread.read",
+    raw: Record<string, unknown>,
+    knownDigest: unknown,
+  ) {
+    const ctx = await context(caller, action === "cloud.state.read" && !raw.scopeId);
+    await settleTurns(ctx);
+    const input = { ...raw, studioId: config.workspaceId };
+    const key = digestOf([
+      action,
+      input,
+      ctx.revision,
+      ctx.caller.kind,
+      ctx.caller.id,
+      ctx.isOwner,
+      ctx.dir.workspaceName,
+      [...ctx.roles],
+      [...ctx.actors.values()],
+      [...ctx.unseen.values()],
+      ctx.tags.tags,
+      ctx.isOwner &&
+        ctx.relays?.heartbeats.map(([id, at]) => [id, at, at && Date.now() - Date.parse(at) < CHANNEL_ONLINE_MS]),
+    ]);
+    const last = pageDigests.get(key);
+    if (ctx.revision && last && last.digest === knownDigest && last.expires > Date.now())
+      return { digest: last.digest };
+    const data = action === "cloud.state.read" ? await readState(ctx, input) : await readThread(ctx, input, false);
+    const digest = digestOf(data);
+    if (ctx.revision) {
+      if (pageDigests.size >= 256) pageDigests.delete(pageDigests.keys().next().value!);
+      pageDigests.set(key, { digest, expires: Date.now() + PAGE_DIGEST_TTL_MS });
+    }
+    return { data, digest };
+  }
+
   async function handle(caller: Caller, actionId: string, raw: Record<string, unknown> = {}): Promise<unknown> {
     const action = actionId.replace(/^studio\./, "cloud.");
     const input = { ...raw, studioId: config.workspaceId };
@@ -4349,6 +4428,13 @@ export function createServer(deps: {
   // -------------------------------------------------------------------------
   // Channels (iMessage, WhatsApp, Slack), Contacts, Guest Containment & Sites
   // -------------------------------------------------------------------------
+
+  function feedChannels(ctx: Context) {
+    // Chats and notifications require a channel. Imported contacts can outlive one.
+    if (ctx.relays && !ctx.relays.heartbeats.length && (!ctx.isOwner || !ctx.relays.hasContacts))
+      return { channels: [], chats: [], contacts: [], notifications: [] };
+    return readChannelSnapshot(ctx).catch(() => null);
+  }
 
   async function readChannelSnapshot(ctx: Context): Promise<{
     channels: ChannelSummary[];
@@ -4975,7 +5061,6 @@ export function createServer(deps: {
         ],
       },
     ]);
-    turnsPending = true;
     return true;
   }
 
@@ -5474,7 +5559,6 @@ export function createServer(deps: {
         ],
       },
     ]);
-    turnsPending = true;
     if (delivery === "pull") {
       await emitMcpEvent({
         name: "pronto.mention",
@@ -6215,6 +6299,7 @@ export function createServer(deps: {
 
   return {
     handle,
+    readPage,
     changeMark,
     watchChanges,
     createDirectAttachment,

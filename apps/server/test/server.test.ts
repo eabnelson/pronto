@@ -775,17 +775,72 @@ describe("the envelope", () => {
     expect(removed.postVersions).toEqual([liked.postVersions[1]!]);
   });
 
-  test("a read answers unchanged when nothing changed", async () => {
-    const first = await answer(server, alex, { actionId: "studio.state.read", input: { mode: "latest" } }, "w");
-    expect(first.ok).toBe(true);
-    const digest = (first as { digest: string }).digest;
-    const second = await answer(
-      server,
-      alex,
-      { actionId: "studio.state.read", input: { mode: "latest" }, knownDigest: digest },
-      "w",
-    );
-    expect(second).toEqual({ ok: true, unchanged: true, digest });
+  test("quiet reads skip page queries but recheck grants, visibility and writes from another instance", async () => {
+    const { db, server: writer } = await createLocalServer({ everywhere: EVERYONE });
+    const { id } = (await writer.handle(alex, "cloud.post.create", { text: "A new project" })) as { id: string };
+    let transactions = 0;
+    const reader = createServer({
+      db: {
+        ...db,
+        run: (statements) => {
+          transactions++;
+          return db.run(statements);
+        },
+      },
+      directory: localDirectory(),
+      config: { workspaceId: LOCAL_WORKSPACE_ID },
+    });
+    for (const request of [
+      { actionId: "studio.state.read", input: { scopeId: "home" } },
+      { actionId: "studio.post.thread.read", input: { postId: id } },
+    ]) {
+      const read = (knownDigest?: string, caller = sam) => answer(reader, caller, { ...request, knownDigest }, "w");
+      const first = await read();
+      if (!first.ok || !first.digest) throw Error("Expected an initial digest");
+      transactions = 0;
+      expect(await read(first.digest)).toEqual({ ok: true, unchanged: true, digest: first.digest });
+      expect(transactions).toBe(1);
+      expect(await read(first.digest, alex)).toHaveProperty("value");
+      await writer.handle(alex, "cloud.post.react", {
+        postId: id,
+        kind: "like",
+        active: request.actionId === "studio.state.read",
+      });
+      const changed = await read(first.digest);
+      if (!changed.ok || !changed.digest || !("value" in changed)) throw Error("Missed a reaction");
+      await writer.handle(alex, "cloud.access.everywhere.set", { actorId: sam.id, role: null });
+      expect(await read(changed.digest)).toMatchObject({ ok: false, status: 404 });
+      await writer.handle(alex, "cloud.access.everywhere.set", { actorId: sam.id, role: "editor" });
+    }
+  });
+
+  test("an unchanged revision cannot hide expired typing, changed agent visibility or a relay heartbeat", async () => {
+    const { server: local, db } = await createLocalServer({ everywhere: EVERYONE });
+    const read = (input: object, knownDigest?: string, caller = alex) =>
+      answer(local, caller, { actionId: "studio.state.read", input, knownDigest }, "w");
+    await local.handle(sam, "studio.typing.set", { spaceId: "home" });
+    const scope = { scopeId: "home" };
+    const typing = await read(scope);
+    if (!typing.ok || !typing.digest) throw Error("Expected typing");
+    await db.run([{ sql: "update chat_presence set expires_at=now() - interval '1 second'" }]);
+    const quiet = await read(scope, typing.digest);
+    if (!quiet.ok || !quiet.digest || !("value" in quiet)) throw Error("Expected expired typing");
+    expect(await read(scope, quiet.digest, { ...alex, agents: new Set() })).toHaveProperty("value");
+
+    // Contacts can exist before a relay is configured or after it has been removed.
+    await local.handle(alex, "cloud.channel.contact.upsert", { handle: "guest@example.test", displayName: "Taylor" });
+    expect(await read({})).toMatchObject({ value: { data: { channelContacts: [{ displayName: "Taylor" }] } } });
+    const { channel } = (await local.handle(alex, "cloud.channel.create", {
+      kind: "imessage",
+      name: "Messages",
+      agentId: scout.id,
+    })) as { channel: { id: string } };
+    const before = await read({});
+    if (!before.ok || !before.digest) throw Error("Expected channel metadata");
+    const revision = await local.changeMark();
+    await local.pollChannel(channel.id);
+    expect(await local.changeMark()).toBe(revision);
+    expect(await read({}, before.digest)).toMatchObject({ value: { data: { channels: [{ connectedNow: true }] } } });
   });
   test("a bad input names the field and never throws", async () => {
     const bad = await answer(server, alex, { actionId: "cloud.post.create", input: { text: 5 } }, "w");
@@ -879,6 +934,24 @@ describe("agents", () => {
       "Noted.",
       "Tacos. #food",
     ]);
+  });
+
+  test("the next refresh collects an answer started on another Function instance", async () => {
+    const agents = localAgents(() => "The answer.");
+    const { db, server: writer } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const reader = createServer({
+      db,
+      directory: localDirectory(),
+      agents,
+      config: { workspaceId: LOCAL_WORKSPACE_ID },
+    });
+    const refresh = (knownDigest?: string) => answer(reader, alex, { actionId: "studio.state.read", knownDigest }, "w");
+    const before = await refresh();
+    if (!before.ok || !before.digest) throw Error("Expected a feed");
+    const asked = await say(writer, alex, "@scout a question");
+    const after = await refresh(before.digest);
+    if (!after.ok || !("value" in after)) throw Error("Expected a reply");
+    expect((after.value.data as FeedState).posts.find((p) => p.parentId === asked.id)?.text).toBe("The answer.");
   });
 
   test("while an agent writes, a Post shows nothing and the apps keep checking", async () => {

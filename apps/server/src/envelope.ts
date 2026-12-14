@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { digestOf } from "./digest";
 import {
   historyLimit,
   ActionInputError,
@@ -17,10 +17,6 @@ export type ActionEnvelope =
   | { ok: false; error: ActionError | { code: string; message: string }; message: string; status: number };
 
 const READ = /\.(read|list|search|get|bootstrap|people)$/;
-
-function digestOf(value: unknown): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
-}
 
 /** Runs one action and wraps what happened. A refusal is an answer, never a throw. */
 export async function answer(
@@ -44,11 +40,16 @@ export async function answer(
       ? (request.input as Record<string, unknown>)
       : {};
   try {
-    const data = await server.handle(caller, actionId, input);
+    const action = actionId.replace(/^studio\./, "cloud.");
+    const page =
+      action === "cloud.state.read" || action === "cloud.post.thread.read"
+        ? await server.readPage(caller, action, input, request.knownDigest)
+        : null;
+    const data = page ? page.data : await server.handle(caller, actionId, input);
     // A finished upload answers as the file it made, which is how the screens learn its id.
     const made = actionId === "artifact.upload.complete" ? (data as { artifactId?: string } | null)?.artifactId : null;
     if (!READ.test(actionId)) return { ok: true, value: { resourceId: made ?? resourceId, status: "completed", data } };
-    const digest = digestOf(data);
+    const digest = page?.digest ?? digestOf(data);
     if (request.knownDigest === digest) return { ok: true, unchanged: true, digest };
     if (/^(studio|cloud)\.post\.thread\.read$/.test(actionId) && Array.isArray(request.knownPosts)) {
       const thread = data as { replies: FeedState["posts"] };

@@ -21,6 +21,10 @@ Use **Settings → Workspace health** to check the connected adapter. The browse
 
 Run `bun run bench:feed` to compare full, post-only and directory-aware response sizes after one new post in a 30-post local fixture. The timing covers in-process requests, including the in-memory database and response parsing. It excludes production network and rendering costs.
 
+Run `bun run bench:refresh` for repeated unchanged reads of 30 posts, 240 posts and a 500-message thread, plus a 30-post feed with one new post. This measures the adapter and in-memory Postgres, excluding the gateway, network and client. Compare the same fixture and runtime across revisions.
+
+On a quiet refresh the Function checks fresh Space grants, pending agent turns and the committed feed revision together. It can reuse a matching digest for up to 90 seconds on the same instance. Keep feed mutations on the revision-tracked database. When adding fields that change independently of a write, include their current state in the check or skip digest reuse for those pages. Typing, timed widgets and agent notices already use the full read path.
+
 ## Follow a request
 
 1. A Rune view renders a `FeedState` and calls methods on `State`. [The shared host](../crates/feed-ui/src/link.rs) drives timers, transport and redraws. [Workspace](../crates/feed-core/src/lib.rs) owns read scopes, stale response handling and queued submissions. Retry the original client ID.

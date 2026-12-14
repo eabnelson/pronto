@@ -19,6 +19,7 @@
     "create-client": "bun scripts/create-client.ts",
     "generate:contract": "bun scripts/client-contract.ts",
     "bench:feed": "bun run --cwd apps/web prepare:gen && bun --no-env-file apps/web/scripts/bench-feed.ts",
+    "bench:refresh": "bun --no-env-file apps/server/scripts/bench-refresh.ts",
     "check:client": "scripts/check-rune-pin.sh && cargo test --workspace --locked",
     "check:adapter": "scripts/check-adapter.sh",
     "check:previous": "scripts/check-previous.sh",
