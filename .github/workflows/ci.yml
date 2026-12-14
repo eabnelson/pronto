@@ -95,9 +95,11 @@ jobs:
 
       - name: Build Pronto.app and smoke-render
         run: |
-          scripts/mac-app
-          test -x target/mac/Pronto.app/Contents/Helpers/pronto-channel
-          ZO_FEED_SAMPLE=1 target/mac/Pronto.app/Contents/MacOS/Pronto \
+          # The Rust cache can restore an incomplete app bundle under target/.
+          scripts/mac-app --out "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/Pronto.app"
+          test -x "$app/Contents/Helpers/pronto-channel"
+          ZO_FEED_SAMPLE=1 "$app/Contents/MacOS/Pronto" \
             --snap "$RUNNER_TEMP/pronto-smoke.png" --scene dark --settle
           test -s "$RUNNER_TEMP/pronto-smoke.png"
 
