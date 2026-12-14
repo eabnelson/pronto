@@ -206,8 +206,11 @@ ${renderOgMeta({ title, description, path: doc.href, pageOrigin: site.origin })}
     .nav-sub { display:none; }
   }
   @media (max-width: 460px) {
-    .top-in { flex-wrap:wrap; gap:4px 16px; }
-    .top-links { flex-wrap:wrap; }
+    .top-in { flex-wrap:wrap; gap:4px 8px; }
+    .top-links { flex-wrap:wrap; gap:10px; font-size:13px; }
+  }
+  @media (max-width: 374px) {
+    .top-in { flex-direction:column; align-items:flex-start; }
     article h2, article h3 { scroll-margin-top:96px; }
   }
 </style>
