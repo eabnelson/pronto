@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { replyGuide, parseAgentReply } from "./agent-reply";
 import { liveList } from "./live-list";
 import {
@@ -32,7 +33,6 @@ import {
 import type { AgentRunner } from "./agents";
 import {
   buildChannelPrompt,
-  CHANNEL_ONLINE_MS,
   channelStatus,
   extractChannelRecap,
   fetchSlackUserContact,
@@ -42,6 +42,7 @@ import {
   normalizeContactHandle,
   normalizeTriggerTag,
   pickDisplayName,
+  recentHeartbeat,
   sendSlackReply,
   VALID_CHANNEL_KINDS,
   verifySlackSignature,
@@ -449,16 +450,27 @@ const EXTERNAL_AGENTS_SQL = `select coalesce(json_agg(json_build_object(
     'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
   ) order by lower(display_name), id), '[]') from external_agent`;
 
+// Only omit bytes when this exact Space's image is already on this Function
+// instance. Null still means removal. The viewer's grants are always read fresh.
+type SpaceSnapshot = Omit<SpaceRow, "resources" | "avatar"> & { avatar: string | null | false };
 const SPACES_SQL = `select coalesce(json_agg(json_build_object(
-  'id', id, 'name', name, 'handle', handle, 'description', description, 'avatar', avatar, 'emoji', emoji,
+  'id', id, 'name', name, 'handle', handle, 'description', description, 'emoji', emoji,
+  'avatar', case when $1::jsonb ? id and $1::jsonb->>id = encode(sha256(convert_to(avatar, 'UTF8')), 'hex')
+                 then 'false'::json else to_json(avatar) end,
   'links', links, 'home', home, 'archived', archived, 'created_by', created_by
 ) order by home desc, lower(name)), '[]') from space`;
 
 // A relay can change its status without posting. Only the unscoped feed shows
 // channels. Read their heartbeats without fetching their contacts or messages.
-type RelayState = { heartbeats: [string, string | null][]; hasContacts: boolean };
+type RelayState = {
+  heartbeats: [id: string, seen: string | null, host: string | null, settings: string][];
+  hasContacts: boolean;
+};
 const RELAY_STATE_SQL = `'relays', json_build_object(
-  'heartbeats', coalesce((select json_agg(json_build_array(id, last_seen_at) order by id) from channel), '[]'),
+  'heartbeats', coalesce((select json_agg(json_build_array(
+    id, case when not paused and kind <> 'slack' then last_seen_at end, host_name,
+    md5(json_build_array(config->'teamName', config->'whatsappQr')::text)
+  ) order by id) from channel), '[]'),
   'hasContacts', exists(select 1 from channel_contact)
 ),`;
 const contextSql = (channels: boolean) => `select json_build_object(
@@ -593,16 +605,20 @@ export function createServer(deps: {
       ? readTags(Math.min(TAGS_FRESH_MS, tagsTtlMs))
       : known;
   };
-  // Only the resource index is cached. Access, Space metadata and agent state are a single
-  // database trip, including when a different Function instance just changed them.
+  // Keep at most one bounded set of large images per workspace. A concurrent
+  // request must restore from exactly the set of hashes it sent to Postgres.
+  type Avatar = { value: string; hash: string };
+  let avatars = new Map<string, Avatar>();
   let references: { at: number; rows: Record<string, ReferencedRow[]> } | null = null;
   const forgetReferences = () => {
     references = null;
   };
   async function readSpaces(channels = false) {
+    const held = avatars;
+    const hashes = JSON.stringify(Object.fromEntries([...held].map(([id, image]) => [id, image.hash])));
     const cached = references && Date.now() - references.at < REFERENCE_TTL_MS ? references.rows : null;
     const query = (includeChannels: boolean) =>
-      db.run([{ sql: contextSql(includeChannels) }, ...(cached ? [] : [{ sql: REFERENCES_SQL }])]);
+      db.run([{ sql: contextSql(includeChannels), params: [hashes] }, ...(cached ? [] : [{ sql: REFERENCES_SQL }])]);
     const [{ revision, turnsPending, relays, access, spaces, agents }, refs] = (await query(channels).catch((error) => {
       if (!channels || !(error instanceof SqlError)) throw error;
       return query(false); // Optional relay data should never block the feed.
@@ -612,18 +628,30 @@ export function createServer(deps: {
         turnsPending: boolean;
         relays?: RelayState;
         access: Access;
-        spaces: Omit<SpaceRow, "resources">[];
+        spaces: SpaceSnapshot[];
         agents: ExternalAgentRow[];
       },
       Record<string, ReferencedRow[]>,
     ];
     const index = cached ?? refs;
     if (!cached) references = { at: Date.now(), rows: index };
+    const next = new Map<string, Avatar>();
+    let remaining = 2 * 1024 * 1024;
+    const restored = spaces.map((space) => {
+      const hit = space.avatar === false ? held.get(space.id) : undefined;
+      const avatar = space.avatar === false ? hit!.value : space.avatar;
+      if (avatar && avatar.length >= 1024 && avatar.length <= remaining) {
+        remaining -= avatar.length;
+        next.set(space.id, hit ?? { value: avatar, hash: createHash("sha256").update(avatar).digest("hex") });
+      }
+      return withReferenced({ ...space, avatar, referenced: index[space.id] ?? [] });
+    });
+    avatars = next;
     return {
       revision: channels && !relays ? null : revision,
       turnsPending,
       relays,
-      spaces: spaces.map((space) => withReferenced({ ...space, referenced: index[space.id] ?? [] })),
+      spaces: restored,
       accessBySpace: await memberships(db, directory, access),
       externalAgents: agents,
     };
@@ -906,6 +934,7 @@ export function createServer(deps: {
   }
   function externalAgentActor(agent: ExternalAgentRow, handle: string): CloudActor {
     const label = agent.model?.trim() || RUNTIME_LABELS[agent.runtime];
+    const connectedNow = isOnlineExternal(agent);
     return {
       id: agent.id,
       kind: "agent",
@@ -919,8 +948,10 @@ export function createServer(deps: {
       contactId: agent.id,
       verified: true,
       connected: !agent.paused,
-      connectedNow: isOnlineExternal(agent),
-      lastConnectedAt: agent.last_seen_at,
+      connectedNow,
+      // Actors are embedded in posts, notifications and the directory. A heartbeat
+      // changes none of those while the agent is still online.
+      ...(!connectedNow && !agent.paused ? { lastConnectedAt: agent.last_seen_at } : {}),
       canPost: !agent.paused,
       messageable: false,
       agentRuntime: agent.runtime,
@@ -1488,7 +1519,9 @@ export function createServer(deps: {
       topics: data.topics.map((row) => toTopic(ctx.tags, row)),
       ...(channelSnapshot && ctx.isOwner
         ? {
-            channels: channelSnapshot.channels,
+            channels: channelSnapshot.channels.map((channel) =>
+              channel.status === "offline" ? channel : { ...channel, lastSeenAt: null },
+            ),
             channelChats: channelSnapshot.chats,
             channelContacts: channelSnapshot.contacts,
             channelNotifications: visibleNotifications,
@@ -3935,7 +3968,12 @@ export function createServer(deps: {
       [...ctx.unseen.values()],
       ctx.tags.tags,
       ctx.isOwner &&
-        ctx.relays?.heartbeats.map(([id, at]) => [id, at, at && Date.now() - Date.parse(at) < CHANNEL_ONLINE_MS]),
+        ctx.relays?.heartbeats.map(([id, at, host, settings]) => [
+          id,
+          recentHeartbeat(at) ? "online" : at,
+          host,
+          settings,
+        ]),
     ]);
     const last = pageDigests.get(key);
     if (ctx.revision && last && last.digest === knownDigest && last.expires > Date.now())
@@ -4749,10 +4787,22 @@ export function createServer(deps: {
     return { deleted: true, channelId };
   }
 
-  async function upsertChannelContactRow(kind: ChannelKind, input: ChannelContactInput): Promise<ChannelContactRow> {
+  function contactFields(kind: ChannelKind, input: ChannelContactInput) {
     const handle = normalizeContactHandle(kind, input.handle);
     if (!handle) throw actionRefused("Missing contact handle.");
-    const displayName = pickDisplayName(input, handle);
+    return {
+      handle,
+      display_name: pickDisplayName(input, handle),
+      first_name: input.firstName?.trim() || null,
+      last_name: input.lastName?.trim() || null,
+      phone: input.phone?.trim() || null,
+      email: input.email?.trim() || null,
+      avatar_url: input.avatarUrl?.trim() || null,
+    };
+  }
+
+  async function upsertChannelContactRow(kind: ChannelKind, input: ChannelContactInput): Promise<ChannelContactRow> {
+    const fields = contactFields(kind, input);
     const id = `cct_${crypto.randomUUID()}`;
     const [row] = (await db.run([
       {
@@ -4776,13 +4826,13 @@ export function createServer(deps: {
         params: [
           id,
           kind,
-          handle,
-          displayName,
-          input.firstName?.trim() || null,
-          input.lastName?.trim() || null,
-          input.phone?.trim() || null,
-          input.email?.trim() || null,
-          input.avatarUrl?.trim() || null,
+          fields.handle,
+          fields.display_name,
+          fields.first_name,
+          fields.last_name,
+          fields.phone,
+          fields.email,
+          fields.avatar_url,
           input.linkedPersonId?.trim() || null,
         ],
       },
@@ -5084,7 +5134,7 @@ export function createServer(deps: {
   }
 
   async function pollChannel(
-    channelId: string,
+    { id: channelId, kind }: Pick<ChannelRow, "id" | "kind">,
     report: {
       hostName?: string | null;
       whatsappQr?: string | null;
@@ -5097,7 +5147,19 @@ export function createServer(deps: {
     const configPatch: Record<string, unknown> = {};
     if (report.whatsappQr !== undefined) configPatch.whatsappQr = report.whatsappQr;
     if (typeof report.teamName === "string" && report.teamName.trim()) configPatch.teamName = report.teamName.trim();
-    const [channel] = (await deps.db.run([
+    // Relays may repeat the same owner details on every poll. Check only the
+    // fields an upsert would replace, in the same trip as the heartbeat and outbox.
+    const owners = Array.isArray(report.ownerHandles) ? report.ownerHandles.slice(0, 12) : [];
+    const patches = owners.map((owner) => {
+      try {
+        if (isSyntheticOwnerHandle(owner.handle)) return null;
+        const fields = contactFields(kind, owner);
+        return { ...fields, display_name: fields.display_name === fields.handle ? null : fields.display_name };
+      } catch {
+        return null;
+      }
+    });
+    const [channel, items, matches] = (await deps.db.run([
       {
         sql: `update channel
               set last_seen_at = now(),
@@ -5113,39 +5175,6 @@ export function createServer(deps: {
               )::text as data`,
         params: [channelId, hostName, JSON.stringify(configPatch)],
       },
-    ])) as [ChannelRow | null];
-    if (!channel) return null;
-    if (Array.isArray(report.ownerHandles) && report.ownerHandles.length > 0) {
-      const syncedIds: string[] = [];
-      for (const rawOwner of report.ownerHandles.slice(0, 12)) {
-        if (!rawOwner?.handle || isSyntheticOwnerHandle(rawOwner.handle)) continue;
-        try {
-          const up = await upsertChannelContactRow(channel.kind, {
-            ...rawOwner,
-            linkedPersonId: channel.created_by,
-          });
-          syncedIds.push(up.id);
-        } catch {
-          // Ignore malformed owner handle entries.
-        }
-      }
-      if (syncedIds.length > 0) {
-        await db.run(
-          syncedIds.map((cid) => ({
-            sql: `update channel_chat cc
-                  set has_guests = exists (
-                    select 1 from jsonb_array_elements_text(cc.participants) pid
-                    left join channel_contact c on c.id = pid
-                    where c.linked_person_id is null
-                  ), updated_at = now()
-                  where cc.participants ? $1`,
-            params: [cid],
-          })),
-        );
-      }
-    }
-    if (channel.paused) return { channel, outbox: [] };
-    const [items] = (await deps.db.run([
       {
         sql: `select coalesce(json_agg(json_build_object(
                 'id', o.id,
@@ -5162,8 +5191,48 @@ export function createServer(deps: {
               where o.channel_id = $1 and o.status = 'pending'`,
         params: [channelId],
       },
-    ])) as [ChannelOutboxItem[]];
-    return { channel, outbox: items ?? [] };
+      ...(owners.length
+        ? [
+            {
+              sql: `select coalesce(json_agg(i - 1), '[]')::text as data
+                  from jsonb_array_elements($2::jsonb) with ordinality as p(patch, i)
+                  join channel ch on ch.id = $1
+                  join channel_contact c on c.channel_kind = ch.kind and c.handle = patch->>'handle'
+                  where c.linked_person_id = ch.created_by and to_jsonb(c) @> jsonb_strip_nulls(patch)`,
+              params: [channelId, JSON.stringify(patches)],
+            },
+          ]
+        : []),
+    ])) as [ChannelRow | null, ChannelOutboxItem[], number[]?];
+    if (!channel) return null;
+    const syncedIds: string[] = [];
+    for (const [i, rawOwner] of owners.entries()) {
+      if (!patches[i] || matches?.includes(i)) continue;
+      try {
+        const up = await upsertChannelContactRow(channel.kind, {
+          ...rawOwner,
+          linkedPersonId: channel.created_by,
+        });
+        syncedIds.push(up.id);
+      } catch {
+        // Ignore malformed owner handle entries.
+      }
+    }
+    if (syncedIds.length > 0) {
+      await db.run(
+        syncedIds.map((cid) => ({
+          sql: `update channel_chat cc
+                set has_guests = exists (
+                  select 1 from jsonb_array_elements_text(cc.participants) pid
+                  left join channel_contact c on c.id = pid
+                  where c.linked_person_id is null
+                ), updated_at = now()
+                where cc.participants ? $1`,
+          params: [cid],
+        })),
+      );
+    }
+    return { channel, outbox: channel.paused ? [] : (items ?? []) };
   }
 
   async function ackChannelOutbox(

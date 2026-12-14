@@ -834,13 +834,101 @@ describe("the envelope", () => {
       kind: "imessage",
       name: "Messages",
       agentId: scout.id,
-    })) as { channel: { id: string } };
+    })) as { channel: { id: string; kind: "imessage" } };
     const before = await read({});
     if (!before.ok || !before.digest) throw Error("Expected channel metadata");
     const revision = await local.changeMark();
-    await local.pollChannel(channel.id);
+    await local.pollChannel(channel);
     expect(await local.changeMark()).toBe(revision);
-    expect(await read({}, before.digest)).toMatchObject({ value: { data: { channels: [{ connectedNow: true }] } } });
+    const live = await read({}, before.digest);
+    if (!live.ok || !live.digest) throw Error("Expected a connected relay");
+    expect(live).toMatchObject({ value: { data: { channels: [{ connectedNow: true }] } } });
+    await local.pollChannel(channel);
+    expect(await read({}, live.digest)).toMatchObject({ unchanged: true });
+    await local.pollChannel(channel, { hostName: "Laptop" });
+    const renamed = await read({}, live.digest);
+    if (!renamed.ok || !renamed.digest) throw Error("Expected a new host");
+    expect(renamed).toMatchObject({ value: { data: { channels: [{ hostName: "Laptop" }] } } });
+    await db.run([{ sql: "update channel set last_seen_at=now() - interval '2 minutes'" }]);
+    expect(await read({}, renamed.digest)).toMatchObject({
+      value: { data: { channels: [{ connectedNow: false, lastSeenAt: expect.any(String) }] } },
+    });
+  });
+
+  test("repeating owner details on a relay poll does not wake feed readers", async () => {
+    const { server: local } = await createLocalServer({ everywhere: EVERYONE });
+    const { channel } = (await local.handle(alex, "cloud.channel.create", {
+      kind: "whatsapp",
+      name: "Messages",
+      agentId: scout.id,
+    })) as { channel: { id: string; kind: "whatsapp" } };
+    const owner = { handle: "12125550123", displayName: "Alex" };
+    const before = await local.changeMark();
+    await local.pollChannel(channel, { ownerHandles: [owner] });
+    const synced = await local.changeMark();
+    expect(synced).not.toBe(before);
+    await local.pollChannel(channel, { ownerHandles: [owner, { handle: "me" }] });
+    await local.pollChannel(channel, { ownerHandles: [{ handle: "+12125550123" }] });
+    expect(await local.changeMark()).toBe(synced);
+    await local.pollChannel(channel, { ownerHandles: [{ ...owner, displayName: "Alex Rivera" }] });
+    expect(await local.changeMark()).not.toBe(synced);
+  });
+
+  test("agent heartbeats leave the directory stable until a disconnect or reconnect", async () => {
+    const { server: local, db } = await createLocalServer();
+    const { agent } = (await local.handle(alex, "cloud.local_agent.create", {
+      name: "Helper",
+      runtime: "claude",
+    })) as { agent: { id: string } };
+    const read = (knownDigest?: string) => answer(local, alex, { actionId: "studio.state.read", knownDigest }, "w");
+    await local.pollExternalAgent(agent.id, { claim: false });
+    const live = await read();
+    if (!live.ok || !live.digest) throw Error("Expected an agent");
+    await local.pollExternalAgent(agent.id, { claim: false });
+    expect(await read(live.digest)).toMatchObject({ unchanged: true });
+    // Even a full rebuild should produce the same digest.
+    expect(await read()).toHaveProperty("digest", live.digest);
+    await db.run([{ sql: "update external_agent set last_seen_at=now() - interval '2 minutes'" }]);
+    const offline = await read(live.digest);
+    if (!offline.ok || !offline.digest) throw Error("Expected an offline agent");
+    expect(offline).toMatchObject({
+      value: {
+        data: {
+          agents: expect.arrayContaining([
+            expect.objectContaining({ id: agent.id, connectedNow: false, lastConnectedAt: expect.any(String) }),
+          ]),
+        },
+      },
+    });
+    await local.pollExternalAgent(agent.id, { claim: false });
+    expect(await read(offline.digest)).toMatchObject({ digest: live.digest, value: expect.anything() });
+  });
+
+  test("the database skips unchanged Space images and sends replacements and removals", async () => {
+    const { server: writer, db } = await createLocalServer();
+    await writer.handle(alex, "cloud.bootstrap");
+    const snapshots: unknown[] = [];
+    const reader = createServer({
+      db: {
+        ...db,
+        async run(statements) {
+          const results = await db.run(statements);
+          const row = results[0] as { spaces?: { home: boolean; avatar: unknown }[] } | null;
+          if (row?.spaces) snapshots.push(row.spaces.find((space) => space.home)?.avatar);
+          return results;
+        },
+      },
+      directory: localDirectory(),
+      config: { workspaceId: LOCAL_WORKSPACE_ID },
+    });
+    const first = "data:image/png;base64," + "a".repeat(2048);
+    const second = "data:image/png;base64," + "b".repeat(2048);
+    for (const avatar of [first, first, second, null]) {
+      await db.run([{ sql: "update space set avatar=$1 where home", params: [avatar] }]);
+      const page = (await reader.handle(alex, "cloud.state.read")) as FeedState;
+      expect(page.actors.find((a) => a.id === page.homeId)?.avatarUrl ?? null).toBe(avatar);
+    }
+    expect(snapshots).toEqual([first, false, second, null]);
   });
   test("a bad input names the field and never throws", async () => {
     const bad = await answer(server, alex, { actionId: "cloud.post.create", input: { text: 5 } }, "w");
@@ -2428,7 +2516,7 @@ describe("local and external MCP agents", () => {
       triggerTag: "@helper",
       agentId: agent.id,
       dmWithoutTag: false,
-    })) as { channel: { id: string } };
+    })) as { channel: { id: string; kind: "imessage" } };
     const ask = async (message: string, text: string, chat = "camp", replyToExternalId?: string) => {
       const guest = { handle: "guest@example.test", displayName: "Taylor" };
       await s.ingestChannelMessage(channel.id, {
@@ -2459,7 +2547,7 @@ describe("local and external MCP agents", () => {
     const listPost = firstThread.replies.find((p) => p.id === reply.postId)!;
     expect(listPost.text).toBe("Ready.");
     const id = listPost.artifacts[0]!.id;
-    const delivered = (await s.pollChannel(channel.id))!.outbox[0]!.text;
+    const delivered = (await s.pollChannel(channel))!.outbox[0]!.text;
     const key = delivered.split("https://feed.example.test/live-list#")[1];
     expect(Boolean(key)).toBe(true);
     expect(delivered.includes("FEED:") || delivered.includes("RECAP:")).toBe(false);
@@ -2489,7 +2577,7 @@ describe("local and external MCP agents", () => {
     expect((await answer(second.turnId, add)).ok).toBe(false);
     expect((await thread(second.postId)).root.id).toBe(first.rootId);
     expect(second.prompt.includes(key!)).toBe(false);
-    expect((await s.pollChannel(channel.id))!.outbox.at(-1)!.text.endsWith("#" + key)).toBe(true);
+    expect((await s.pollChannel(channel))!.outbox.at(-1)!.text.endsWith("#" + key)).toBe(true);
     expect(await s.liveList({ key })).toMatchObject({
       items: [{ checked: true }, { checked: true }, { label: "Soap", checked: false }],
     });
@@ -2505,7 +2593,7 @@ describe("local and external MCP agents", () => {
     const other = await ask("six", "Change the list", "another");
     await answer(other.turnId, add);
     expect((await thread(other.postId)).root.id).toBe(other.postId);
-    expect((await s.pollChannel(channel.id))!.outbox.at(-1)!.text.includes("/live-list")).toBe(false);
+    expect((await s.pollChannel(channel))!.outbox.at(-1)!.text.includes("/live-list")).toBe(false);
     expect(await s.liveList({ key, check: { itemId: "a", completed: false } })).toMatchObject({
       items: [{ checked: false }, { checked: true }, { checked: false }],
     });

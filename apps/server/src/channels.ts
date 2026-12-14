@@ -186,14 +186,17 @@ export const VALID_CHANNEL_KINDS = new Set<ChannelKind>(["imessage", "whatsapp",
 
 export const CHANNEL_ONLINE_MS = 45_000;
 
+export function recentHeartbeat(at: string | null): boolean {
+  return !!at && Date.now() - Date.parse(at) < CHANNEL_ONLINE_MS;
+}
+
 export function isChannelOnline(row: ChannelRow): boolean {
   if (row.paused) return false;
   if (row.kind === "slack") {
     const token = typeof row.config?.botToken === "string" ? row.config.botToken.trim() : "";
     return token.length > 0;
   }
-  if (!row.last_seen_at) return false;
-  return Date.now() - Date.parse(row.last_seen_at) < CHANNEL_ONLINE_MS;
+  return recentHeartbeat(row.last_seen_at);
 }
 
 export function channelStatus(row: ChannelRow): ChannelSummary["status"] {

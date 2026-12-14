@@ -299,7 +299,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
           avatarUrl?: string | null;
         }>;
       };
-      const polled = await server.pollChannel(channel.id, body);
+      const polled = await server.pollChannel(channel, body);
       if (!polled) return reply(404, { ok: false, message: "Channel no longer exists." });
       return reply(200, {
         ok: true,

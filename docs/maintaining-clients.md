@@ -25,6 +25,10 @@ Run `bun run bench:refresh` for repeated unchanged reads of 30 posts, 240 posts 
 
 On a quiet refresh the Function checks fresh Space grants, pending agent turns and the committed feed revision together. It can reuse a matching digest for up to 90 seconds on the same instance. Keep feed mutations on the revision-tracked database. When adding fields that change independently of a write, include their current state in the check or skip digest reuse for those pages. Typing, timed widgets and agent notices already use the full read path.
 
+Live agents and relays report online status in the feed. Routine heartbeats do not change post or directory versions. Use the management actions for precise timestamps. An idle relay poll reads its outbox and checks any owner details in the same transaction. Only changed contacts should wake readers.
+
+Each Function instance keeps up to 2 MiB of inline Space images. Postgres omits a cached image only when its content hash matches for that Space. Keep access checks independent of this cache. When profiling production, measure repeated reads with `knownDigest`, `knownPosts` and `knownDirectory` while relays and agents are connected. Record first load separately.
+
 ## Follow a request
 
 1. A Rune view renders a `FeedState` and calls methods on `State`. [The shared host](../crates/feed-ui/src/link.rs) drives timers, transport and redraws. [Workspace](../crates/feed-core/src/lib.rs) owns read scopes, stale response handling and queued submissions. Retry the original client ID.

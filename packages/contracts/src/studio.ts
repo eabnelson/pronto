@@ -1070,7 +1070,7 @@ export interface CloudActor {
   topic?: SpaceTopic | null;
   /** Present when the Space is a channel conversation: who is in it, besides the owner. */
   conversation?: CloudConversationSpace | null;
-  /** When an Agent last connected with its Agent credential; null if never (ADR 0053). */
+  /** Last connection when offline, null if never connected. Live feeds may omit it while connected or paused. */
   lastConnectedAt?: string | null;
   /** The Agent holds a connection to its listener now (ticket 26); absent from older servers. */
   connectedNow?: boolean;
