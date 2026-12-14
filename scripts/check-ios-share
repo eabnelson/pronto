@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Exercise the actual Swift requests against the in-memory Zo adapter on macOS.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cat > "$work/Check.swift" <<'SWIFT'
+import Foundation
+
+@main struct Check {
+    static func main() async throws {
+        let context = try JSONDecoder().decode(ShareContext.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let gateway = ShareGateway(context: context, token: "local")
+        let space = context.spaces[0].id
+        let id = UUID().uuidString
+        let file = try await gateway.upload(space: space, name: "sample.txt", mime: "text/plain",
+                                            data: Data(repeating: 65, count: 3 * 1024 * 1024 + 1))
+        for _ in 0..<2 {
+            try await gateway.post(space: space, text: "Shared note", artifacts: [file], clientId: id)
+        }
+        try await gateway.post(space: space, text: "https://example.test/", artifacts: [], clientId: UUID().uuidString)
+    }
+}
+SWIFT
+xcrun swiftc clients/pronto/ios/ShareExtension/ShareGateway.swift "$work/Check.swift" -o "$work/check"
+cd adapter/web
+ZO_FEED_LOCAL=1 CHECK_BIN="$work/check" bun --no-env-file -e '
+import app from "./src/server-app";
+import assert from "node:assert/strict";
+const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
+const studioId = (await (await app.request("/api/session")).json()).workspaces[0].id;
+async function read() {
+  const res = await app.request("/api/studio/actions", {
+    method: "POST", headers: { "x-studio-four-content": "1", "content-type": "application/json" },
+    body: JSON.stringify({ studioId, actionId: "studio.state.read", input: {} }),
+  });
+  return (await res.json()).value.data;
+}
+const state = await read();
+const input = JSON.stringify({ origin: server.url.origin, workspaceId: studioId,
+    workspaceName: state.studioName, spaces: state.actors.filter(a => a.id === state.homeId) });
+const proc = Bun.spawn([process.env.CHECK_BIN], { stdin: new Blob([input]), stderr: "inherit" });
+assert.equal(await proc.exited, 0);
+const { posts } = await read();
+const shared = posts.filter(p => p.text === "Shared note");
+assert.equal(shared.length, 1);
+assert.equal(shared[0].artifacts[0].name, "sample.txt");
+assert(posts.some(p => p.text === "https://example.test/"));
+console.log("Share sheet link, chunked attachment and duplicate retry passed");
+process.exit(0);
+'

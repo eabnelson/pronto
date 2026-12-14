@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Inline native iOS Share Extension for Zo Feed.
@@ -9,35 +10,6 @@ import UniformTypeIdentifiers
 /// and post without ever leaving the current app.
 @objc(ShareViewController)
 final class ShareViewController: UIViewController, UITextViewDelegate {
-
-    // MARK: - Shared App Group Contract
-
-    private struct ShareSpace: Codable {
-        let id: String
-        let name: String
-        let emoji: String?
-    }
-
-    private struct ShareContext: Codable {
-        let origin: String?
-        var token: String?
-        let workspaceId: String?
-        let workspaceName: String?
-        let defaultSpaceId: String?
-        let spaces: [ShareSpace]
-    }
-
-    private struct OutboxFileEntry: Encodable {
-        let file: String
-        let name: String
-        let mimeType: String
-    }
-
-    private struct OutboxPost: Encodable {
-        let spaceId: String
-        let text: String
-        let files: [OutboxFileEntry]
-    }
 
     private struct ExtractedFile {
         let id: UUID = UUID()
@@ -49,13 +21,10 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
 
     // MARK: - State
 
-    private var spaces: [ShareSpace] = [
-        ShareSpace(id: "home", name: "Home", emoji: "🏠"),
-        ShareSpace(id: "design", name: "Design", emoji: "📈"),
-        ShareSpace(id: "launch", name: "Launch", emoji: "🧪"),
-    ]
-    private var context: ShareContext?
-    private var selectedSpaceId: String = "home"
+    private let context = ShareContext.current()
+    private var spaces: [ShareContext.Space] { context?.spaces ?? [] }
+    private var selectedSpaceId = ""
+    private var submission = UUID().uuidString
     private var sharedTitle: String?
     private var sharedURL: URL?
     private var sharedFiles: [ExtractedFile] = []
@@ -97,55 +66,22 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         view.backgroundColor = .systemBackground
         preferredContentSize = CGSize(width: 0, height: 480)
 
-        loadShareContext()
         buildUI()
+        guard let context, context.token != nil, let first = spaces.first else {
+            showError("Open Pronto and sign in to a workspace with a Space you can post to, then share again.")
+            return
+        }
+        spaceHeading.text = "Post to \(context.workspaceName)"
+        let last = UserDefaults.standard.string(forKey: Self.lastSpaceDefaultsKey)
+        selectedSpaceId = spaces.first(where: { $0.id == last })?.id ?? context.defaultSpaceId ?? first.id
         rebuildSpaceChips()
         extractSharedItems()
     }
 
-    // MARK: - Context Loading
-
-    private func appGroupIdentifier() -> String? {
-        guard let extId = Bundle.main.bundleIdentifier else { return nil }
-        if extId.hasSuffix(".share") {
-            return "group.\(extId.dropLast(".share".count))"
-        }
-        return "group.\(extId)"
-    }
-
-    private func shareDirectoryURL() -> URL? {
-        guard let groupId = appGroupIdentifier(),
-              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupId) else {
-            return nil
-        }
-        return container.appendingPathComponent("Library/Application Support/ZoFeedShare", isDirectory: true)
-    }
-
-    private func loadShareContext() {
-        if let dir = shareDirectoryURL() {
-            let file = dir.appendingPathComponent("context.json")
-            if let data = try? Data(contentsOf: file),
-               let loaded = try? JSONDecoder().decode(ShareContext.self, from: data),
-               !loaded.spaces.isEmpty {
-                context = loaded
-                spaces = loaded.spaces
-            }
-        }
-        let defaults = appGroupIdentifier().flatMap { UserDefaults(suiteName: $0) }
-        let savedLast = defaults?.string(forKey: Self.lastSpaceDefaultsKey)
-        if let savedLast, spaces.contains(where: { $0.id == savedLast }) {
-            selectedSpaceId = savedLast
-        } else if let def = context?.defaultSpaceId, spaces.contains(where: { $0.id == def }) {
-            selectedSpaceId = def
-        } else if let first = spaces.first {
-            selectedSpaceId = first.id
-        }
-    }
-
-    private func saveLastSpace(_ id: String) {
-        if let groupId = appGroupIdentifier() {
-            UserDefaults(suiteName: groupId)?.set(id, forKey: Self.lastSpaceDefaultsKey)
-        }
+    private func showError(_ message: String) {
+        statusLabel.text = message
+        statusLabel.isHidden = false
+        updatePostButtonState()
     }
 
     // MARK: - UI Construction
@@ -280,7 +216,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         statusLabel.textColor = .systemRed
         statusLabel.numberOfLines = 0
         statusLabel.isHidden = true
-        contentStack.addArrangedSubview(statusLabel)
+        contentStack.insertArrangedSubview(statusLabel, at: 1)
 
         // Confirmation toast
         toastView.translatesAutoresizingMaskIntoConstraints = false
@@ -480,7 +416,11 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     private func updatePostButtonState() {
         let hasText = !noteView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasContent = hasText || sharedURL != nil || !sharedFiles.isEmpty
-        let enabled = !isPosting && !isExtracting && hasContent
+        let enabled = !isPosting && !isExtracting && hasContent && !selectedSpaceId.isEmpty
+        spaceChipStack.isUserInteractionEnabled = !isPosting
+        noteView.isEditable = !isPosting
+        cancelButton.isEnabled = !isPosting
+        isModalInPresentation = isPosting
         postButton.isEnabled = enabled
         postButton.alpha = isPosting ? 0.0 : (enabled ? 1.0 : 0.45)
         if isPosting {
@@ -492,6 +432,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        submission = UUID().uuidString
         updatePostButtonState()
     }
 
@@ -500,7 +441,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     @objc private func spaceChipTapped(_ sender: UIButton) {
         guard sender.tag >= 0, sender.tag < spaces.count else { return }
         selectedSpaceId = spaces[sender.tag].id
-        saveLastSpace(selectedSpaceId)
+        submission = UUID().uuidString
         rebuildSpaceChips()
     }
 
@@ -509,33 +450,36 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     }
 
     @objc private func postTapped() {
-        guard !isPosting else { return }
+        guard postButton.isEnabled, let context, let token = context.token,
+              ShareContext.current() == context else {
+            showError("Your workspace changed. Close this sheet and share again.")
+            return
+        }
+        let gateway = ShareGateway(context: context, token: token)
+        let text = composeFinalText()
+        let space = selectedSpaceId
+        let spaceName = spaces.first(where: { $0.id == space })?.name ?? context.workspaceName
         isPosting = true
         statusLabel.isHidden = true
         updatePostButtonState()
         noteView.resignFirstResponder()
 
-        let finalText = composeFinalText()
-        let spaceId = selectedSpaceId
-        let spaceName = spaces.first(where: { $0.id == spaceId })?.name ?? "Pronto"
-        let files = sharedFiles
-
-        if let ctx = context,
-           let origin = ctx.origin, !origin.isEmpty,
-           let token = ctx.token, !token.isEmpty,
-           let workspaceId = ctx.workspaceId, !workspaceId.isEmpty {
-            publishLive(
-                origin: origin,
-                token: token,
-                workspaceId: workspaceId,
-                spaceId: spaceId,
-                spaceName: spaceName,
-                text: finalText,
-                files: files
-            )
-        } else {
-            saveToOutbox(spaceId: spaceId, text: finalText, files: files)
-            finishWithConfirmation("Posted to \(spaceName) ✓")
+        Task {
+            do {
+                var ids: [String] = []
+                for file in sharedFiles {
+                    ids.append(try await gateway.upload(space: space, name: file.name, mime: file.mimeType, data: file.data))
+                }
+                guard ShareContext.current() == context else { throw URLError(.userAuthenticationRequired) }
+                try await gateway.post(space: space, text: text, artifacts: ids, clientId: submission)
+                UserDefaults.standard.set(space, forKey: Self.lastSpaceDefaultsKey)
+                finishWithConfirmation("Posted to \(spaceName) ✓")
+            } catch {
+                isPosting = false
+                showError((error as? URLError)?.code == .userAuthenticationRequired
+                    ? "Reopen Pronto to check your sign-in and workspace, then share again."
+                    : "Couldn't confirm the post. Check your connection and tap Post to retry.")
+            }
         }
     }
 
@@ -562,210 +506,6 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         }
     }
 
-    // MARK: - Live Upload & Post (without leaving the current app)
-
-    private func publishLive(
-        origin: String,
-        token: String,
-        workspaceId: String,
-        spaceId: String,
-        spaceName: String,
-        text: String,
-        files: [ExtractedFile]
-    ) {
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                var currentToken = token
-                var artifactIds: [String] = []
-                for file in files {
-                    let (artId, nextToken) = try await self.uploadFile(
-                        origin: origin,
-                        token: currentToken,
-                        workspaceId: workspaceId,
-                        spaceId: spaceId,
-                        file: file
-                    )
-                    if let nextToken { currentToken = nextToken }
-                    artifactIds.append(artId)
-                }
-                let (_, nextToken) = try await self.callAction(
-                    origin: origin,
-                    token: currentToken,
-                    action: "studio.post.create",
-                    input: [
-                        "studioId": workspaceId,
-                        "destinationId": spaceId,
-                        "text": text,
-                        "artifactIds": artifactIds,
-                    ]
-                )
-                if let nextToken { currentToken = nextToken }
-                self.persistUpdatedToken(currentToken)
-                await MainActor.run {
-                    self.finishWithConfirmation("Posted to \(spaceName) ✓")
-                }
-            } catch {
-                // Offline or transient error: queue safely in outbox so the user never loses a share.
-                self.saveToOutbox(spaceId: spaceId, text: text, files: files)
-                await MainActor.run {
-                    self.finishWithConfirmation("Queued for \(spaceName) ✓")
-                }
-            }
-        }
-    }
-
-    private func uploadFile(
-        origin: String,
-        token: String,
-        workspaceId: String,
-        spaceId: String,
-        file: ExtractedFile
-    ) async throws -> (String, String?) {
-        let (prepData, tok1) = try await callAction(
-            origin: origin,
-            token: token,
-            action: "studio.upload.prepare",
-            input: [
-                "studioId": workspaceId,
-                "spaceId": spaceId,
-                "size": file.data.count,
-                "mimeType": file.mimeType,
-            ]
-        )
-        let activeToken = tok1 ?? token
-        guard let prep = prepData as? [String: Any],
-              let intentId = prep["uploadIntentId"] as? String,
-              let uploadPath = prep["uploadUrl"] as? String,
-              let putURL = resolveURL(origin: origin, path: uploadPath) else {
-            throw NSError(domain: "ZoFeedShare", code: 1, userInfo: [NSLocalizedDescriptionKey: "Upload prepare failed."])
-        }
-
-        let chunkThreshold = 3 * 1024 * 1024
-        let chunkSize = 256 * 1024
-        var tok2 = activeToken
-
-        if file.data.count <= chunkThreshold {
-            var req = URLRequest(url: putURL)
-            req.httpMethod = "PUT"
-            req.httpBody = file.data
-            req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-            req.setValue("Bearer \(tok2)", forHTTPHeaderField: "Authorization")
-            let (_, resp) = try await URLSession.shared.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw NSError(domain: "ZoFeedShare", code: 2, userInfo: [NSLocalizedDescriptionKey: "Upload failed."])
-            }
-            if let renewed = http.value(forHTTPHeaderField: "x-zo-feed-token"), !renewed.isEmpty {
-                tok2 = renewed
-            }
-        } else {
-            var offset = 0
-            while offset < file.data.count {
-                let end = min(offset + chunkSize, file.data.count)
-                let slice = file.data.subdata(in: offset..<end)
-                var req = URLRequest(url: putURL)
-                req.httpMethod = "PUT"
-                req.httpBody = slice
-                req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                req.setValue("Bearer \(tok2)", forHTTPHeaderField: "Authorization")
-                req.setValue("bytes \(offset)-\(end - 1)/\(file.data.count)", forHTTPHeaderField: "x-upload-range")
-                let (_, resp) = try await URLSession.shared.data(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    throw NSError(domain: "ZoFeedShare", code: 3, userInfo: [NSLocalizedDescriptionKey: "Chunk upload failed."])
-                }
-                if let renewed = http.value(forHTTPHeaderField: "x-zo-feed-token"), !renewed.isEmpty {
-                    tok2 = renewed
-                }
-                offset = end
-            }
-        }
-
-        let (doneData, tok3) = try await callAction(
-            origin: origin,
-            token: tok2,
-            action: "studio.upload.complete",
-            input: [
-                "studioId": workspaceId,
-                "spaceId": spaceId,
-                "uploadIntentId": intentId,
-                "name": file.name,
-            ]
-        )
-        guard let done = doneData as? [String: Any],
-              let artifactId = done["artifactId"] as? String else {
-            throw NSError(domain: "ZoFeedShare", code: 4, userInfo: [NSLocalizedDescriptionKey: "Upload complete failed."])
-        }
-        return (artifactId, tok3 ?? tok2)
-    }
-
-    private func callAction(
-        origin: String,
-        token: String,
-        action: String,
-        input: [String: Any]
-    ) async throws -> (Any?, String?) {
-        guard let url = resolveURL(origin: origin, path: "/api/studio/actions") else {
-            throw NSError(domain: "ZoFeedShare", code: 5, userInfo: [NSLocalizedDescriptionKey: "Invalid origin."])
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["action": action, "input": input])
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw NSError(domain: "ZoFeedShare", code: 6, userInfo: [NSLocalizedDescriptionKey: "Request failed."])
-        }
-        let renewed = http.value(forHTTPHeaderField: "x-zo-feed-token").flatMap { $0.isEmpty ? nil : $0 }
-        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        if let ok = json?["ok"] as? Bool, !ok {
-            let msg = (json?["error"] as? String) ?? "Action refused."
-            throw NSError(domain: "ZoFeedShare", code: 7, userInfo: [NSLocalizedDescriptionKey: msg])
-        }
-        return (json?["data"], renewed)
-    }
-
-    private func resolveURL(origin: String, path: String) -> URL? {
-        if path.hasPrefix("https://") || path.hasPrefix("http://") {
-            return URL(string: path)
-        }
-        let cleanOrigin = origin.hasSuffix("/") ? String(origin.dropLast()) : origin
-        return URL(string: "\(cleanOrigin)\(path)")
-    }
-
-    private func persistUpdatedToken(_ token: String) {
-        guard var ctx = context, ctx.token != token, let dir = shareDirectoryURL() else { return }
-        ctx.token = token
-        context = ctx
-        if let encoded = try? JSONEncoder().encode(ctx) {
-            try? encoded.write(to: dir.appendingPathComponent("context.json"), options: .atomic)
-        }
-    }
-
-    // MARK: - Outbox Persistence (sample & offline fallback)
-
-    private func saveToOutbox(spaceId: String, text: String, files: [ExtractedFile]) {
-        guard let base = shareDirectoryURL() else { return }
-        let dir = base
-            .appendingPathComponent("outbox", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            var entries: [OutboxFileEntry] = []
-            for (idx, file) in files.prefix(10).enumerated() {
-                let ext = (file.name as NSString).pathExtension
-                let stored = ext.isEmpty ? "file-\(idx)" : "file-\(idx).\(ext)"
-                try file.data.write(to: dir.appendingPathComponent(stored), options: .atomic)
-                entries.append(OutboxFileEntry(file: stored, name: file.name, mimeType: file.mimeType))
-            }
-            let payload = OutboxPost(spaceId: spaceId, text: text, files: entries)
-            let data = try JSONEncoder().encode(payload)
-            try data.write(to: dir.appendingPathComponent("post.json"), options: .atomic)
-        } catch {
-            // Best-effort outbox write.
-        }
-    }
-
     private func finishWithConfirmation(_ message: String) {
         toastLabel.text = message
         UIView.animate(withDuration: 0.18) {
@@ -788,6 +528,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         var textParts: [String] = []
         var foundURL: URL?
         var foundFiles: [ExtractedFile] = []
+        var expectedFiles = 0
 
         for item in items {
             if foundTitle == nil,
@@ -801,6 +542,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
             }
             for (idx, provider) in (item.attachments ?? []).enumerated() {
                 if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    expectedFiles += 1
                     group.enter()
                     loadImage(from: provider, index: idx) { extracted in
                         if let extracted {
@@ -812,6 +554,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
                     group.enter()
+                    expectedFiles += 1
                     loadFile(from: provider, type: .movie, defaultName: "video-\(idx + 1).mp4", defaultMime: "video/mp4") { extracted in
                         if let extracted {
                             lock.lock()
@@ -826,7 +569,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
                         let parsed = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
                         if let parsed {
                             if parsed.isFileURL {
-                                if let data = try? Data(contentsOf: parsed), !data.isEmpty, data.count <= 50 * 1024 * 1024 {
+                                if let data = try? Data(contentsOf: parsed, options: .mappedIfSafe), !data.isEmpty, data.count <= 50 * 1024 * 1024 {
                                     let name = parsed.lastPathComponent.isEmpty ? "file-\(idx + 1)" : parsed.lastPathComponent
                                     let mime = Self.mimeType(forExtension: parsed.pathExtension)
                                     let thumb = mime.hasPrefix("image/") ? UIImage(data: data) : nil
@@ -857,6 +600,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                     group.enter()
+                    expectedFiles += 1
                     loadFile(from: provider, type: .fileURL, defaultName: "attachment-\(idx + 1)", defaultMime: "application/octet-stream") { extracted in
                         if let extracted {
                             lock.lock()
@@ -867,6 +611,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
                     }
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
                     group.enter()
+                    expectedFiles += 1
                     loadFile(from: provider, type: .data, defaultName: "attachment-\(idx + 1)", defaultMime: "application/octet-stream") { extracted in
                         if let extracted {
                             lock.lock()
@@ -881,6 +626,10 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
 
         group.notify(queue: .main) { [weak self] in
             guard let self else { return }
+            guard foundFiles.count >= expectedFiles else {
+                self.showError("An attachment couldn’t be read. Choose files up to 50 MB each and share again.")
+                return
+            }
             self.isExtracting = false
             self.sharedTitle = foundTitle
             self.sharedURL = foundURL
@@ -902,19 +651,24 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
 
     private func loadImage(from provider: NSItemProvider, index: Int, completion: @escaping @Sendable (ExtractedFile?) -> Void) {
         provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { raw, _ in
-            if let url = raw as? URL, let data = try? Data(contentsOf: url), !data.isEmpty {
-                let name = url.lastPathComponent.isEmpty ? "photo-\(index + 1).jpg" : url.lastPathComponent
-                let mime = Self.mimeType(forExtension: url.pathExtension, fallback: "image/jpeg")
-                completion(ExtractedFile(name: name, mimeType: mime, data: data, thumbnail: UIImage(data: data)))
-            } else if let image = raw as? UIImage, let data = image.jpegData(compressionQuality: 0.9) {
-                let suggested = provider.suggestedName.map { "\($0).jpg" } ?? "photo-\(index + 1).jpg"
-                completion(ExtractedFile(name: suggested, mimeType: "image/jpeg", data: data, thumbnail: image))
-            } else if let data = raw as? Data, !data.isEmpty {
-                let suggested = provider.suggestedName.map { "\($0).png" } ?? "photo-\(index + 1).png"
-                completion(ExtractedFile(name: suggested, mimeType: "image/png", data: data, thumbnail: UIImage(data: data)))
+            let input: Data?
+            if let url = raw as? URL {
+                input = try? Data(contentsOf: url, options: .mappedIfSafe)
             } else {
-                completion(nil)
+                input = raw as? Data ?? (raw as? UIImage)?.jpegData(compressionQuality: 0.92)
             }
+            guard let input, let source = CGImageSourceCreateWithData(input as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 2560
+                  ] as CFDictionary) else { completion(nil); return }
+            // Re-encode pixels without EXIF/GPS. Keep only a small decoded preview in memory.
+            let photo = UIImage(cgImage: image)
+            guard let data = photo.jpegData(compressionQuality: 0.9) else { completion(nil); return }
+            let thumbnail = photo.preparingThumbnail(of: CGSize(width: 200, height: 200))
+            completion(ExtractedFile(name: "photo-\(index + 1).jpg", mimeType: "image/jpeg",
+                                     data: data, thumbnail: thumbnail))
         }
     }
 
@@ -927,7 +681,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     ) {
         provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { tempURL, _ in
             guard let tempURL,
-                  let data = try? Data(contentsOf: tempURL),
+                  let data = try? Data(contentsOf: tempURL, options: .mappedIfSafe),
                   !data.isEmpty,
                   data.count <= 50 * 1024 * 1024 else {
                 completion(nil)

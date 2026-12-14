@@ -214,23 +214,16 @@ pub struct OutboxPost {
     pub files: Vec<SharedFile>,
 }
 
-/// Writes the current writable Spaces (and live auth session when signed in) to the shared
-/// App Group directory so the inline iOS Share Extension can list your real Spaces and post
-/// directly without leaving the app you're sharing from.
+/// Only the destination picker is cached. The extension reads the live session separately.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn write_share_context(
-    dir: &std::path::Path,
+pub fn destinations(
     feed: &feed_model::FeedState,
     origin: Option<&str>,
-    token: Option<&str>,
     workspace_id: Option<&str>,
     recent: &[String],
-) {
+) -> serde_json::Value {
     use serde_json::json;
 
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
     let writable = feed.writable_spaces();
     let default_space = recent
         .iter()
@@ -253,14 +246,58 @@ pub fn write_share_context(
             })
         })
         .collect();
-    let payload = json!({
+    json!({
         "origin": origin,
-        "token": token,
         "workspaceId": workspace_id,
         "workspaceName": feed.studio_name,
         "defaultSpaceId": default_space,
         "spaces": spaces,
+    })
+}
+
+#[cfg(target_os = "ios")]
+pub fn sync_destinations(value: Option<serde_json::Value>) {
+    // One ordered writer keeps Keychain I/O off the render thread and skips identical snapshots.
+    use std::sync::{OnceLock, mpsc};
+    type Update = Option<serde_json::Value>;
+    static WRITER: OnceLock<mpsc::Sender<Update>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Update>();
+        std::thread::spawn(move || {
+            let store = rune::credentials::Credentials::system();
+            let mut last = None;
+            for next in rx {
+                if next.is_some() && next == last {
+                    continue;
+                }
+                let service = "Zo Feed (share destinations)";
+                let ok = match &next {
+                    Some(value) => store
+                        .write(service, "spaces", value.to_string().as_bytes())
+                        .is_ok(),
+                    None => store.delete(service).is_ok(),
+                };
+                last = if ok { next } else { None };
+            }
+        });
+        tx
     });
+    let _ = writer.send(value);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_share_context(
+    dir: &std::path::Path,
+    feed: &feed_model::FeedState,
+    origin: Option<&str>,
+    _token: Option<&str>,
+    workspace_id: Option<&str>,
+    recent: &[String],
+) {
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let payload = destinations(feed, origin, workspace_id, recent);
     let Ok(bytes) = serde_json::to_vec(&payload) else {
         return;
     };
@@ -508,6 +545,12 @@ mod tests {
         let ctx_raw = std::fs::read_to_string(dir.join("context.json")).unwrap();
         let ctx: serde_json::Value = serde_json::from_str(&ctx_raw).unwrap();
         assert_eq!(ctx["origin"], "https://example.test");
+        assert!(ctx.get("token").is_none());
+        assert_eq!(ctx["workspaceId"], "std_sample");
+        assert_eq!(
+            ctx["spaces"].as_array().unwrap().len(),
+            feed.writable_spaces().len()
+        );
         assert!(ctx["spaces"].as_array().is_some_and(|a| !a.is_empty()));
 
         let item = dir.join("outbox").join("001");

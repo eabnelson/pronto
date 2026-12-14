@@ -1,9 +1,6 @@
 //! Zo Feed for iPhone and iPad: the shared screens, full screen.
 //!
-//! `scripts/ios-app clients/pronto/ios --target sim` bundles it for the Simulator together with the inline
-//! native Share Extension (`PlugIns/ZoFeedShare.appex`). Both share the `group.<bundle-id>` App
-//! Group container so the Share Sheet lists your real Spaces and posts without leaving the app
-//! you are sharing from.
+//! The Share Extension reads the current writable Spaces and session from the app Keychain.
 
 #![deny(unsafe_code)]
 
@@ -12,28 +9,6 @@ mod display_link;
 mod retina;
 mod scene;
 mod video;
-
-#[cfg(target_os = "ios")]
-fn app_group_share_dir() -> Option<std::path::PathBuf> {
-    use objc2_foundation::{NSBundle, NSFileManager, NSString};
-
-    let bundle_id = NSBundle::mainBundle().bundleIdentifier()?.to_string();
-    let group_id = NSString::from_str(&format!("group.{bundle_id}"));
-    let url = NSFileManager::defaultManager()
-        .containerURLForSecurityApplicationGroupIdentifier(&group_id)?;
-    let path = url.path()?.to_string();
-    Some(
-        std::path::PathBuf::from(path)
-            .join("Library")
-            .join("Application Support")
-            .join("ZoFeedShare"),
-    )
-}
-
-#[cfg(not(target_os = "ios"))]
-fn app_group_share_dir() -> Option<std::path::PathBuf> {
-    None
-}
 
 fn main() {
     badge::install_badge_clear();
@@ -60,7 +35,6 @@ fn main() {
     };
     client_views::run(feed_ui::Config {
         origin,
-        share_dir: app_group_share_dir(),
         ..Default::default()
     });
 }

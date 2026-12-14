@@ -13,6 +13,7 @@
 #   ASC_APP_ID            App Store Connect app ID (required)
 #   ASC_CONFIG            Env file with ASC_KEY_ID and ASC_ISSUER_ID
 #   PROVISIONING_PROFILE  Path to App Store Distribution .mobileprovision
+#   SHARE_PROVISIONING_PROFILE  App Store profile for the .share extension
 #   SIGN_KEYCHAIN         Path to keychain containing the Apple Distribution identity
 #   SIGN_IDENTITY         Codesign identity SHA-1 or common name
 set -euo pipefail
@@ -83,29 +84,33 @@ if [ -z "${SIGN_IDENTITY:-}" ]; then
 fi
 [ -n "${SIGN_IDENTITY:-}" ] || { echo "No Apple Distribution signing identity found." >&2; exit 1; }
 
-# Locate a valid App Store Distribution provisioning profile for BUNDLE_ID.
-if [ -z "${PROVISIONING_PROFILE:-}" ]; then
-  for dir in \
-    "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
-    "$HOME/Library/MobileDevice/Provisioning Profiles"; do
-    [ -d "$dir" ] || continue
-    for f in "$dir"/*.mobileprovision; do
-      [ -f "$f" ] || continue
-      xml="$(security cms -D -i "$f" 2>/dev/null || true)"
-      [ -n "$xml" ] || continue
-      appid="$(printf '%s' "$xml" | plutil -extract Entitlements.application-identifier raw -o - - 2>/dev/null || true)"
-      beta="$(printf '%s' "$xml" | plutil -extract Entitlements.beta-reports-active raw -o - - 2>/dev/null || true)"
-      if [[ "$appid" == *".${BUNDLE_ID}" ]] && [ "$beta" = "true" ]; then
-        PROVISIONING_PROFILE="$f"
-        break 2
-      fi
-    done
-  done
-fi
-[ -n "${PROVISIONING_PROFILE:-}" ] && [ -f "$PROVISIONING_PROFILE" ] || {
-  echo "No App Store Distribution provisioning profile found for $BUNDLE_ID." >&2
-  exit 1
+# Each executable needs its own App Store profile, signed by the same certificate.
+find_profile() {
+  local wanted="$1" configured="$2"
+  python3 - "$wanted" "$configured" "$SIGN_IDENTITY" <<'PY'
+import datetime, hashlib, pathlib, plistlib, subprocess, sys
+bundle, configured, identity = sys.argv[1:]
+paths = [pathlib.Path(configured)] if configured else [
+    p for base in ("Developer/Xcode/UserData", "MobileDevice")
+    for p in (pathlib.Path.home() / "Library" / base / "Provisioning Profiles").glob("*.mobileprovision")
+]
+valid = []
+for path in paths:
+    profile = subprocess.run(["security","cms","-D","-i",str(path)],capture_output=True)
+    if profile.returncode: continue
+    data = plistlib.loads(profile.stdout)
+    ent = data["Entitlements"]
+    if ent.get("application-identifier","").partition(".")[2] != bundle: continue
+    if not ent.get("beta-reports-active") or ent.get("get-task-allow") or data.get("ProvisionedDevices"): continue
+    if len(identity) == 40 and not any(hashlib.sha1(cert).hexdigest() == identity.lower() for cert in data["DeveloperCertificates"]): continue
+    if data["ExpirationDate"] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None):
+        valid.append((data["ExpirationDate"],path))
+if not valid: sys.exit(f"No current App Store provisioning profile for {bundle}")
+print(max(valid)[1])
+PY
 }
+PROVISIONING_PROFILE="$(find_profile "$BUNDLE_ID" "${PROVISIONING_PROFILE:-}")"
+SHARE_PROFILE="$(find_profile "$BUNDLE_ID.share" "${SHARE_PROVISIONING_PROFILE:-}")"
 
 # Query App Store Connect for the next available build number when not specified.
 if [ -z "$BUILD_NUMBER" ]; then
@@ -163,6 +168,14 @@ cat >"$ENTITLEMENTS" <<EOF
 </plist>
 EOF
 
+# The extension has its own application identifier and reads the host's Keychain group.
+security cms -D -i "$SHARE_PROFILE" > "$WORK/share-profile.plist"
+SHARE_IDENTIFIER="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$WORK/share-profile.plist")"
+[ "$SHARE_IDENTIFIER" = "$APP_IDENTIFIER.share" ] || { echo "Mismatched extension signing prefix." >&2; exit 1; }
+SHARE_ENTITLEMENTS="$WORK/share-entitlements.plist"
+cp "$ENTITLEMENTS" "$SHARE_ENTITLEMENTS"
+/usr/libexec/PlistBuddy -c "Set :application-identifier $SHARE_IDENTIFIER" "$SHARE_ENTITLEMENTS"
+
 IPA_OUT="$ROOT/target/ios/testflight/Pronto-${MARKETING_VERSION}-${BUILD_NUMBER}.ipa"
 mkdir -p "$(dirname "$IPA_OUT")"
 
@@ -186,9 +199,15 @@ ZO_FEED_URL="$ORIGIN" "$ROOT/scripts/ios-app" "$ROOT/clients/pronto/ios" \
   --entitlements "$ENTITLEMENTS" \
   --sign "$SIGN_IDENTITY" \
   "${KEYCHAIN_ARGS[@]}" \
-  --no-share-extension \
+  --share-profile "$SHARE_PROFILE" \
+  --share-entitlements "$SHARE_ENTITLEMENTS" \
   --ipa \
   --ipa-out "$IPA_OUT"
+
+unzip -Z1 "$IPA_OUT" | grep -Fx 'Payload/Pronto.app/PlugIns/ZoFeedShare.appex/embedded.mobileprovision' >/dev/null || {
+  echo "The signed Share Extension is missing from the IPA." >&2
+  exit 1
+}
 
 echo "Validating $IPA_OUT with App Store Connect..."
 API_PRIVATE_KEYS_DIR="$(dirname "$ASC_KEY_PATH")" \

@@ -47,7 +47,7 @@ The [workspace protocol](docs/workspace-protocol.md) defines the portable record
 | `clients/pronto` | The `social-feed` crate composes the latest feed and chooses the product title and deck navigation |
 | `clients/views` | Registry that selects Pronto by default and supports opt-in templates for standalone builds |
 | `clients/pronto/mac` | Thin macOS host (`#![forbid(unsafe_code)]`) bundled with `scripts/mac-app`, native menu bar, Keychain credentials, and bundled `pronto-channel` helper |
-| `clients/pronto/ios` | Thin iOS and iPadOS host with Retina scale sync, `UIScene` bridge and `pronto://` sign-in. `scripts/ios-app` supports an optional Share Extension. `scripts/ios-testflight` excludes it. |
+| `clients/pronto/ios` | Thin iOS and iPadOS host with Retina scale sync, `UIScene` bridge and `pronto://` sign-in. The Share Extension uses the signed-in session and writable Spaces from the shared Keychain group to post through the gateway. |
 | `clients/pronto/canvas` | `wasm32` / WebGPU build of `framework/feed-ui` (`#![forbid(unsafe_code)]`, built into `adapter/web/public/app` via `scripts/build-canvas.sh`) |
 
 ### TypeScript workspace (`package.json`)

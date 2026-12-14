@@ -155,6 +155,8 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
         return;
     }
     net.reset_workspace(Some(workspace_id));
+    #[cfg(target_os = "ios")]
+    crate::share::sync_destinations(None);
     s.pending_new_posts.clear();
     s.feed = None;
     s.loading_more = false;
@@ -227,6 +229,8 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     net.search_seq += 1;
     net.pending_actions = 0;
     if chosen.is_none() {
+        #[cfg(target_os = "ios")]
+        crate::share::sync_destinations(None);
         s.link = Link::NotSetUp;
         notify_web_ready();
         return;
@@ -302,6 +306,8 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
         keep_renewed_token(s, reply);
         if matches!(reply.status, 403 | 404) {
             Cache::clear();
+            #[cfg(target_os = "ios")]
+            crate::share::sync_destinations(None);
             s.pending_new_posts.clear();
             s.feed = None;
             s.loaded_thread = None;
@@ -597,6 +603,8 @@ fn offline(s: &mut State, problem: &Problem) {
 }
 
 fn signed_out(s: &mut State, problem: Option<String>) {
+    #[cfg(target_os = "ios")]
+    crate::share::sync_destinations(None);
     Cache::clear();
     if let Some(net) = &mut s.net {
         net.session = None;

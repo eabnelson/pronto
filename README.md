@@ -55,7 +55,7 @@
 - **Cloud & local agents** — Tag Zo agents directly in any thread, or connect local **Claude Code**, **Codex**, **Gemini**, **Muse**, or any Streamable HTTP MCP client via `POST /mcp` and `pronto-agent`.
 - **iMessage, WhatsApp & Slack channels** — Route tagged chats into Spaces. Pronto for Mac hosts iMessage and WhatsApp. Slack sends events directly to the workspace Website.
 - **Native interactive widgets** — Answer polls, check off shared lists, RSVP to events, approve requests, find meeting times and submit forms. [Shared channel checklists](https://pronto.ooo/docs/channels#shared-checklists) also work through a live link.
-- **Native iPhone and iPad app** — Sign in with Zo using `pronto://` PKCE and Keychain storage. The source includes an optional Share Extension. The current TestFlight release excludes it.
+- **Native iPhone and iPad app** — Sign in with Zo using `pronto://` PKCE and Keychain storage. [Share links, photos and files](https://pronto.ooo/docs/apps#share-from-iphone-or-ipad) from other apps into a Space with an optional note.
 - **Workspace-owned data** — Every post, Space, reply, media upload, and agent turn lives inside your Zo workspace (`adapter/server`). Nothing about your feed is stored in a central database.
 
 ## Where to start

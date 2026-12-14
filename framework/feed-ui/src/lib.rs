@@ -1333,6 +1333,15 @@ impl State {
     }
 
     pub fn sync_share_context(&self) {
+        #[cfg(target_os = "ios")]
+        share::sync_destinations(self.net.as_ref().and_then(|net| {
+            Some(share::destinations(
+                self.feed.as_ref()?,
+                Some(&net.server.origin),
+                Some(net.client.id()?),
+                &self.recent,
+            ))
+        }));
         let Some(dir) = &self.share_dir else { return };
         let Some(feed) = &self.feed else { return };
         let (origin, token, workspace_id) = match &self.net {

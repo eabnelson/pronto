@@ -18,8 +18,16 @@ On the web, open **Settings → Native apps** for the Mac download and the TestF
 
 - **Web.** Reload [Pronto](/) to load the current client.
 - **Mac.** [Download the latest signed and notarized installer](/download). Quit Pronto, open the disk image and drag Pronto into Applications. Older installations may check a separate update feed. If the app reports that it is current, compare its version with the [latest Mac release](https://github.com/eabnelson/pronto/releases/latest).
-- **iPhone and iPad.** Open TestFlight and choose **Update** for Pronto, or enable automatic updates there. The current TestFlight build supports posting from Pronto itself. The optional Share Extension is excluded from the TestFlight package.
+- **iPhone and iPad.** Open TestFlight and choose **Update** for Pronto, or enable automatic updates there. Build 2005 adds the [Share Extension](#share-from-iphone-or-ipad).
 - **Workspace.** The [Zo adapter updates separately](/docs#workspace-updates). One owner can update the workspace for all its members.
+
+## Share from iPhone or iPad
+
+1. After updating, open Pronto, sign in and load the workspace you want to post to.
+2. In Safari, Photos or Files, tap **Share**. Choose **Pronto** in the row of apps. If it’s missing, scroll to **More** and use **Edit** to add it to Favorites.
+3. Check the workspace name, select a Space where you can post, and add an optional note. Tap **Post** and wait for confirmation.
+
+To change workspaces, open Pronto and switch there first. If your connection drops, keep the sheet open and tap **Post** to retry. Closing the sheet discards unsent changes.
 
 ## Cross-device sign-in
 
