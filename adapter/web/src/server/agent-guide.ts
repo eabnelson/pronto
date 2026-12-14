@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { Zo } from "./setup-core";
 /** The Knowledge file setup writes so any agent in the workspace finds the feed by searching. */
 export const AGENT_GUIDE_NAME = "Zo Feed guide for agents.md";
 
@@ -7,9 +9,9 @@ export const AGENT_GUIDE_NAME = "Zo Feed guide for agents.md";
  */
 export function agentGuide(docsOrigin: string | null): string {
   return [
-    "# Zo Feed guide for agents",
+    "# Pronto guide for agents",
     "",
-    "This workspace has Zo Feed, a social feed of Posts in Spaces. Anyone in the workspace, and their agents, can read it and post to it instead of opening the app: post an update, reply in a thread, like a Post, ask people something with a poll or an approval, or catch up on a Space.",
+    "This workspace has Pronto, a social feed of Posts in Spaces. Anyone in the workspace, and their agents, can read it and post to it instead of opening the app: post an update, reply in a thread, like a Post, ask people something with a poll or an approval, or catch up on a Space.",
     "",
     "## How to call it",
     "",
@@ -42,7 +44,66 @@ export function agentGuide(docsOrigin: string | null): string {
     "- Attach Zo tasks, events, files and other resources with references on cloud.post.create. Reserve @ for people, agents and Spaces.",
     "- Quote times as the feed states them; don't convert time zones unless asked.",
     "- When you are tagged in the feed, your reply to that message is posted for you; don't post it again.",
-    ...(docsOrigin ? ["", `Full guide: ${docsOrigin}/docs/agents`] : []),
+    ...(docsOrigin
+      ? [
+          "",
+          "## Current client instructions",
+          `Read ${docsOrigin}/docs/agents.md before acting. Discover related instructions at ${docsOrigin}/llms.txt and input schemas at ${docsOrigin}/capabilities.json. Check the installed guide for permissions and supported operations.`,
+        ]
+      : []),
     "",
   ].join("\n");
+}
+
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const start = "<!-- feed-guide ";
+const end = "<!-- /feed-guide -->";
+// SHA-256 of the original generated text before its per-installation URL.
+const legacy = "bedeca2dbe403e52a8026a9ab709231a4ff95b680eb4b5982bee401532cbefb6";
+
+export function managedGuide(body: string) {
+  return start + hash(body) + " -->\n" + body + end + "\n";
+}
+
+// The checksum protects edits inside the managed text. Keep surrounding notes byte for byte.
+export function mergeGuide(current: string, body: string, origin: string) {
+  const next = managedGuide(body);
+  const first = current.indexOf(start);
+  if (first < 0) {
+    const suffix = "\nFull guide: " + origin + "/docs/agents\n";
+    const i = current.indexOf(suffix);
+    if (i >= 0 && hash(current.slice(0, i)) === legacy) return next + current.slice(i + suffix.length);
+    return hash(current) === legacy ? next : current;
+  }
+  const from = current.indexOf("\n", first) + 1;
+  const until = current.indexOf(end);
+  if (!from || until < from || first !== current.lastIndexOf(start) || until !== current.lastIndexOf(end))
+    return current;
+  const original = current.slice(from, until);
+  if (current.slice(first, from) !== start + hash(original) + " -->\n") return current;
+  return current.slice(0, first) + next.trimEnd() + current.slice(until + end.length);
+}
+
+export async function refreshGuide(zo: Zo, origin: string, body: string) {
+  // Read the bytes and their own revision together. A concurrent edit fails the write.
+  const path = "/workspace/" + AGENT_GUIDE_NAME;
+  const read = await zo<{
+    content: { format: string; text?: string };
+    file: { id: string; name: string; revision: number; byte_length: number; current_version_id: string };
+    version_id: string;
+  }>("zo.file.read", { path, format: "text" });
+  const { file, content } = read;
+  if (
+    !file ||
+    file.name !== AGENT_GUIDE_NAME ||
+    !Number.isInteger(file.revision) ||
+    read.version_id !== file.current_version_id ||
+    content.format !== "text" ||
+    typeof content.text !== "string" ||
+    Buffer.byteLength(content.text) !== file.byte_length
+  )
+    return;
+  const next = mergeGuide(content.text, body, origin);
+  if (next !== content.text)
+    await zo("zo.file.update", { file_id: file.id, expected_revision: file.revision, content: next });
 }

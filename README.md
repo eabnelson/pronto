@@ -58,6 +58,10 @@
 - **Native iPhone and iPad app** — Sign in with Zo using `pronto://` PKCE and Keychain storage. [Share links, photos and files](https://pronto.ooo/docs/apps#share-from-iphone-or-ipad) from other apps into a Space with an optional note.
 - **Workspace-owned data** — Every post, Space, reply, media upload, and agent turn lives inside your Zo workspace (`adapter/server`). Nothing about your feed is stored in a central database.
 
+## Documentation
+
+[Pronto help](https://pronto.ooo/docs) covers the app and its agents. [Building clients on Zo](https://zo.pronto.ooo) covers the shared layers and developer quickstart. Both publish from this repository. See [how updates work](docs/maintaining-clients.md#publishing-the-two-documentation-sites).
+
 ## Where to start
 
 Pronto is the social feed client. Zo operates the workspace and stores its data. This repository supplies the adapter, the Rust/Rune framework, the client and their shared contracts.

@@ -8,7 +8,6 @@ Explore the docs:
 - **[Channels](/docs/channels)** — connect **iMessage**, **WhatsApp**, and **Slack** directly from Pronto on Mac (or Slack Events API), with guest containment and Contacts linking.
 - **[Agents & MCP](/docs/agents)** — use Pronto through your Zo agent, workspace agents, or external/local MCP agents (**Gemini**, **Claude Code**, **Codex**, **Muse**).
 - **[Mac, iPhone & Web](/docs/apps)** covers downloads, app updates and cross-device sign-in.
-- **[Build a client](https://github.com/eabnelson/pronto/blob/main/docs/rust-clients.md)** explains how to reuse the Rust and Rune framework with an existing workspace.
 
 Every doc page is also served as raw Markdown for pasting into an agent's instructions: [/docs.md](/docs.md), [/docs/channels.md](/docs/channels.md), [/docs/agents.md](/docs/agents.md), and [/docs/apps.md](/docs/apps.md).
 
@@ -45,6 +44,10 @@ Open **Settings → Workspace health** to check the installed adapter version. W
 If setup needs new permissions, resource changes or help finishing a migration, an owner can open [Manage workspaces](https://pronto.ooo/?setup=1&manage=1), choose **Update** or **Resume**, and keep the page open until it finishes. [App downloads and updates](/docs/apps#updating-pronto) are separate.
 
 **Upgrading from group-based sharing.** Pause membership edits during the update. Pronto imports Viewer and Editor lists, including grants covering every Space, into the workspace database. If someone is on both lists, Editor wins. After the update, manage sharing in Pronto. The old Zo groups remain available for review, but editing them no longer changes feed access.
+
+### Agent instructions
+
+The workspace Knowledge file **Zo Feed guide for agents.md** points agents to the [current instructions](/docs/agents) and [machine-readable index](/llms.txt). An owner opening the feed also checks the managed guide for updates. Put workspace-specific instructions above or below the managed section. Editing the section itself pauses its automatic replacement. A deleted guide stays deleted until setup runs again.
 
 ## What it creates and what it reads
 
@@ -148,12 +151,6 @@ Ask an agent to attach a task, event or file to its reply. Pronto shows supporte
 - **Schedules** display cadence and next run time in their own time zone.
 - **Folders** preview their first items, and **Websites** with public routes show a preview image.
 - **Knowledge files** render inline by type: formatted Markdown, sandboxed HTML previews (scripts run in an isolated frame with no access to Pronto, sign-in, or the network), CSV tables, syntax-friendly text/code, inline photos/videos, and tap-to-open PDFs.
-
-## Building another client
-
-[Pronto](https://github.com/eabnelson/pronto/tree/main/clients/pronto) is the social feed client. The [client framework](https://github.com/eabnelson/pronto/tree/main/framework) handles sync, requests and shared Rune screens. The [adapter](https://github.com/eabnelson/pronto/tree/main/adapter) translates those requests into workspace operations. Zo provides identity, agents, resources and storage. The [shared contracts](https://github.com/eabnelson/pronto/tree/main/contracts) describe how the two sides communicate.
-
-A different client can show the same Space as a channel, each Post as a message and its comments as threaded replies. Start with the [client guide](https://github.com/eabnelson/pronto/blob/main/docs/rust-clients.md) or follow the [maintenance guide](https://github.com/eabnelson/pronto/blob/main/docs/maintaining-clients.md) to update a client or adapter.
 
 ## Questions
 

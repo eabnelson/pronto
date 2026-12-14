@@ -1,3 +1,4 @@
+import { documentation } from "./documentation";
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "./server-template.generated";
 import { seal, unseal, type Session } from "./session";
 import {
@@ -24,6 +25,10 @@ const KEEP_MS = 2 * 60 * 60_000;
 
 export function setupDeps(session: Session, workspaceId: string, background = false): SetupDeps {
   return {
+    publishedGuide: async () => {
+      const { files } = await documentation("client");
+      return files["/docs/workspace.md"]!;
+    },
     zo: (action, input, query) =>
       zoInvoke(
         session.accessToken,

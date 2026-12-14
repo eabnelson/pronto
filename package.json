@@ -13,6 +13,7 @@
   ],
   "scripts": {
     "dev": "bun run --cwd adapter/web dev",
+    "docs:build": "DOCS_OUT=dist/docs bun adapter/web/scripts/canvas-tag.ts",
     "build": "bun run --cwd adapter/web build",
     "start": "bun run --cwd adapter/web start",
     "typecheck": "bun run --cwd adapter/web typecheck",

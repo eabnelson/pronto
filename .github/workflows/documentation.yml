@@ -1,0 +1,74 @@
+name: Documentation
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "48 13 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-documentation
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: bun run check:adapter
+      - run: bun run docs:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: documentation
+          path: |
+            dist/docs/client.json
+            dist/docs/developer.json
+          if-no-files-found: error
+          retention-days: 2
+  publish:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: documentation
+          path: dist/docs
+      - name: Publish only the verified bundles for the current revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" || exit 0
+          git config user.name "Documentation publisher"
+          git config user.email "docs@example.test"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/docs-index"
+          git read-tree --empty
+          for site in developer client; do
+            file="dist/docs/$site.json"
+            jq -e --arg revision "$GITHUB_SHA" '.revision == $revision and .files["/llms.txt"]' "$file" >/dev/null
+            git update-index --add --cacheinfo "100644,$(git hash-object -w "$file"),$site.json"
+          done
+          tree="$(git write-tree)"
+          parents=()
+          if git ls-remote --exit-code origin refs/heads/published-docs >/dev/null; then
+            git fetch --depth=1 origin refs/heads/published-docs
+            test "$tree" != "$(git rev-parse 'FETCH_HEAD^{tree}')" || exit 0
+            parents=(-p FETCH_HEAD)
+          fi
+          commit="$(git commit-tree "$tree" "${parents[@]}" -m "Publish guides from $GITHUB_SHA")"
+          git push origin "$commit:refs/heads/published-docs"

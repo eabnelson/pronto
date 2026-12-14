@@ -2,6 +2,7 @@ import {
   advanceSetup,
   installMark,
   planUpdate,
+  refreshInstalledGuide,
   rootRoute,
   type FunctionState,
   type Route,
@@ -119,8 +120,10 @@ export async function updateAdapter(
         !check.moving &&
         check.version === cursor.version &&
         check.template === installMark(deps.template.digest)
-      )
+      ) {
+        await refreshInstalledGuide(deps);
         return;
+      }
       await pause(1500);
     }
     throw new Error("Adapter route check failed");

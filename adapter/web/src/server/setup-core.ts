@@ -20,7 +20,7 @@
 import { createHash } from "node:crypto";
 import { crc32, deflateRawSync } from "node:zlib";
 
-import { AGENT_GUIDE_NAME, agentGuide } from "./agent-guide";
+import { AGENT_GUIDE_NAME, agentGuide, managedGuide, refreshGuide } from "./agent-guide";
 import type { ZoWebsite } from "./zo";
 
 export type Zo = <T = unknown>(
@@ -42,6 +42,7 @@ export type Health = {
 };
 
 export type SetupDeps = {
+  publishedGuide?: () => Promise<string>;
   zo: Zo;
   /** Sends the server's archive to the address Zo gave for it. */
   put(url: string, headers: Record<string, string>, body: Uint8Array): Promise<void>;
@@ -341,7 +342,13 @@ const clientsFor = (deps: SetupDeps, health: Health | null) =>
  * Finds or makes everything the server needs, and its grants. Listing comes
  * first each time, so a create whose answer was lost is not made twice.
  */
-async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: string, fresh = false): Promise<Ids> {
+async function prepare(
+  deps: SetupDeps,
+  workspaceId: string,
+  workspaceName: string,
+  fresh = false,
+  inventoryOnly = false,
+): Promise<Ids> {
   const { zo } = deps;
   const workspace: Ref = { type: "workspace", id: workspaceId };
   type Named = { id: string; display_name?: string };
@@ -491,18 +498,7 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
   const retiringFolder = oldFolder?.effective_visibility === "protected" ? oldFolder.folder?.id : undefined;
 
   // A short guide in the workspace's Knowledge, so any agent that searches for the feed finds how to use it.
-  const origin = /^https?:\/\//u.test(deps.clientId) ? new URL(deps.clientId).origin : null;
-  const guide = agentGuide(origin);
-  const guideFile = entries.find((entry) => entry.kind === "file" && entry.file?.name === AGENT_GUIDE_NAME)?.file;
-  if (!guideFile) await zo("zo.file.create", { parent_path: "/workspace", name: AGENT_GUIDE_NAME, content: guide });
-  // A copy of the app with no web address of its own (a local one) leaves the guide's link as it was.
-  else if (origin) {
-    const held = await zo<{ revision: number; byte_length?: number }>("zo.file.get_metadata", {
-      file_id: guideFile.id,
-    });
-    if (held.byte_length !== new TextEncoder().encode(guide).length)
-      await zo("zo.file.update", { file_id: guideFile.id, expected_revision: held.revision, content: guide });
-  }
+  if (!inventoryOnly) await syncGuide(deps, entries);
 
   // Each grant names who, where and what. Only the policies still missing there are granted.
   const server: Ref = { type: "function", id: fn.id };
@@ -613,6 +609,31 @@ export type Route = {
   target?: { deployment_id?: string; function_id?: string };
 };
 
+type GuideEntry = { kind: string; file?: { id: string; name: string } };
+async function syncGuide(deps: SetupDeps, entries?: GuideEntry[]) {
+  const origin = /^https?:\/\//u.test(deps.clientId) ? new URL(deps.clientId).origin : null;
+  const matches = entries?.filter((e) => e.kind === "file" && e.file?.name === AGENT_GUIDE_NAME);
+  if (matches && matches.length > 1) return;
+  const guide =
+    origin === "https://pronto.ooo" && deps.publishedGuide ? await deps.publishedGuide() : agentGuide(origin);
+  if (!entries || matches?.length) {
+    if (origin) await refreshGuide(deps.zo, origin, guide);
+  } else
+    await deps.zo("zo.file.create", {
+      parent_path: "/workspace",
+      name: AGENT_GUIDE_NAME,
+      content: managedGuide(guide),
+    });
+}
+
+export async function refreshInstalledGuide(deps: SetupDeps) {
+  try {
+    await syncGuide(deps);
+  } catch {
+    console.warn("Agent guide refresh deferred.");
+  }
+}
+
 /** Discover an existing installation without creating resources, changing access or retiring legacy data. */
 export async function planUpdate(deps: SetupDeps, workspaceId: string, host: string) {
   const health = await deps.health(host, workspaceId);
@@ -621,7 +642,6 @@ export async function planUpdate(deps: SetupDeps, workspaceId: string, host: str
     !health.shared ||
     health.moving ||
     !health.template ||
-    health.template === installMark(deps.template.digest) ||
     !health.clients?.includes(deps.clientId)
   )
     return;
@@ -630,6 +650,11 @@ export async function planUpdate(deps: SetupDeps, workspaceId: string, host: str
     { workspace_id: workspaceId },
   );
   if (workspace.caller?.workspace_membership !== "owner") return;
+
+  if (health.template === installMark(deps.template.digest)) {
+    await refreshInstalledGuide(deps);
+    return;
+  }
 
   // Reuse setup's inventory and grant checks. Metadata refreshes can wait for
   // manual setup. Any missing resource or grant requires an owner's attention.
@@ -646,7 +671,7 @@ export async function planUpdate(deps: SetupDeps, workspaceId: string, host: str
       return {} as T;
     throw new Error("Manual setup required");
   };
-  const ids = await prepare({ ...deps, zo: inspect }, workspaceId, workspace.display_name);
+  const ids = await prepare({ ...deps, zo: inspect }, workspaceId, workspace.display_name, false, true);
   if (ids.host !== host || ids.movingFrom || ids.legacyGroupPolicy) return;
   delete ids.retiring;
   delete ids.retiringFolder;

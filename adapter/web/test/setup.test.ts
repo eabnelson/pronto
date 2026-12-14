@@ -1,3 +1,4 @@
+import { managedGuide } from "../src/server/agent-guide";
 import { workspaceProtocol } from "@zo-feed/contracts/feed";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -260,6 +261,15 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
         state.files.push(file);
         return { id: file.id };
       }
+      case "zo.file.read": {
+        const file = state.files.find((row) => row.parent + "/" + row.name === input.path);
+        if (!file) throw refuse(404, "missing");
+        return {
+          content: { format: "text", text: file.content },
+          file: { ...file, byte_length: Buffer.byteLength(file.content), current_version_id: "v1" },
+          version_id: "v1",
+        };
+      }
       case "zo.file.get_metadata": {
         const file = state.files.find((row) => row.id === input.file_id)!;
         return { revision: file.revision, byte_length: new TextEncoder().encode(file.content).length };
@@ -463,6 +473,32 @@ describe("automatic adapter updates", () => {
     const next = deps(APP, "export default 2;");
     return { state, serving, options, host, next, original: serving()! };
   }
+
+  test("refreshes a managed guide without a server upgrade and keeps owner notes", async () => {
+    const { state, next, host, options } = await installed();
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    const file = state.files[0]!;
+    const prior = "Keep this note\n" + managedGuide("Old guide\n") + "My notes\n";
+    file.content = prior;
+    state.made.length = 0;
+    options.membership = "member";
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(file.content).toBe(prior);
+    options.membership = "owner";
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(file.content).toStartWith("Keep this note\n");
+    expect(file.content).toEndWith("My notes\n");
+    expect(file.content).toContain("/llms.txt");
+    expect(state.made).toEqual(["zo.file.update"]);
+    file.content = file.content.replace("Pronto", "Custom");
+    const custom = file.content;
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(file.content).toBe(custom);
+    file.content = "A personal guide";
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(file.content).toBe("A personal guide");
+    expect(state.made).toEqual(["zo.file.update"]);
+  });
 
   test("upgrades once in place, preserving clients, resources and grants", async () => {
     const { state, next, serving, original, host } = await installed();

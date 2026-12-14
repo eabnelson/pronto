@@ -1,5 +1,4 @@
 import { Marked } from "marked";
-import { DOCS_CONTENT } from "../server/docs-content.generated";
 import { renderOgMeta } from "./og";
 
 export const DOCS = {
@@ -44,21 +43,11 @@ export function slug(text: string): string {
     .replace(/^-+|-+$/gu, "");
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
-export function readDoc(name: DocName): string {
-  return DOCS_CONTENT[name];
-}
-
-export function rawDocResponse(name: DocName): Response {
-  return new Response(readDoc(name), {
-    headers: { "content-type": "text/markdown; charset=utf-8", "cache-control": "public, max-age=300" },
-  });
-}
-
-function extractSections(source: string): Array<{ id: string; title: string; level: 2 | 3 }> {
+export function extractSections(source: string): Array<{ id: string; title: string; level: 2 | 3 }> {
   const sections: Array<{ id: string; title: string; level: 2 | 3 }> = [];
   let inFence = false;
   for (const line of source.split("\n")) {
@@ -82,10 +71,13 @@ function extractSections(source: string): Array<{ id: string; title: string; lev
   return sections;
 }
 
-const marked = new Marked({
+export const marked = new Marked({
   gfm: true,
   breaks: false,
   renderer: {
+    html({ text }) {
+      return escapeHtml(text);
+    },
     heading({ tokens, depth, text }) {
       const html = this.parser.parseInline(tokens);
       if (depth === 2 || depth === 3) {
@@ -96,6 +88,7 @@ const marked = new Marked({
     },
     link({ href, title, tokens }) {
       const text = this.parser.parseInline(tokens);
+      if (!/^(?:https?:\/\/|\/(?!\/)|#|mailto:)/iu.test(href)) return text;
       const t = title ? ` title="${escapeHtml(title)}"` : "";
       if (href && /^https?:/u.test(href)) {
         return `<a href="${escapeHtml(href)}"${t} target="_blank" rel="noopener noreferrer">${text}</a>`;
@@ -114,9 +107,8 @@ const marked = new Marked({
   },
 });
 
-export async function renderDocHtml(name: DocName): Promise<string> {
+export async function renderDocHtml(name: DocName, source: string, revision: string): Promise<string> {
   const doc = DOCS[name];
-  const source = await readDoc(name);
   const body = await marked.parse(source);
   const sections = extractSections(source);
 
@@ -202,7 +194,7 @@ ${renderOgMeta({
   </header>
   <div class="layout">
     <nav class="side" aria-label="Documentation">${navItems}</nav>
-    <article>${body}</article>
+    <article>${body}<footer style="margin-top:3rem;font-size:13px;color:var(--muted)">Pronto · ${escapeHtml(revision.slice(0, 8))} · <a href="/llms.txt">Agent index</a> · <a href="/capabilities.json">Capabilities</a></footer></article>
     <aside class="toc" aria-label="On this page">
       <div class="toc-head">On this page</div>
       ${tocItems}

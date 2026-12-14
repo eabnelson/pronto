@@ -3,7 +3,8 @@ import { waitUntil } from "@vercel/functions";
 import { scheduleUpdate, shouldCheckAdapter, updateAdapter } from "./server/auto-update";
 import { renderAgentsHtml } from "./pages/agents";
 import { renderCanvasHtml, type CanvasBootstrapSession } from "./pages/canvas";
-import { DOCS, rawDocResponse, renderDocHtml, type DocName } from "./pages/docs";
+import { DOCS } from "./pages/docs";
+import { docResponse } from "./server/documentation";
 import { renderLandingHtml } from "./pages/landing";
 import { renderSetupHtml } from "./pages/setup";
 import { CookieJar } from "./server/cookies";
@@ -63,6 +64,24 @@ const json = (data: unknown, status = 200, extraHeaders?: Record<string, string>
   });
 
 export const app = new Hono();
+
+// The developer host never enters sign-in, workspace setup or the application API.
+app.use("*", async (c, next) => {
+  const path = c.req.path.replace(/\/+$/, "") || "/";
+  if (new URL(c.req.url).origin === "https://zo.pronto.ooo") {
+    if (!["GET", "HEAD"].includes(c.req.method)) return c.notFound();
+    return docResponse("developer", path);
+  }
+  if (
+    path === "/docs" ||
+    path.startsWith("/docs/") ||
+    ["/docs.md", "/agent-setup.md", "/llms.txt", "/llms-full.txt", "/capabilities.json"].includes(path)
+  ) {
+    if (!["GET", "HEAD"].includes(c.req.method)) return c.notFound();
+    return docResponse("client", path);
+  }
+  return next();
+});
 
 // ---------------------------------------------------------------------------
 // Root, Canvas, Landing, Setup, Demo & Download redirects
@@ -146,18 +165,6 @@ app.get(PRONTO_MAC_FEED_PATH, (c) => c.redirect(PRONTO_MAC_APPCAST_URL, 307));
 // Public Docs & Agents Pages
 // ---------------------------------------------------------------------------
 
-const DOC_ROUTES: Array<{ name: DocName; page: string; raw: string }> = [
-  { name: "index", page: "/docs", raw: "/docs.md" },
-  { name: "channels", page: "/docs/channels", raw: "/docs/channels.md" },
-  { name: "agents", page: "/docs/agents", raw: "/docs/agents.md" },
-  { name: "apps", page: "/docs/apps", raw: "/docs/apps.md" },
-];
-
-for (const route of DOC_ROUTES) {
-  app.get(route.page, async () => html(await renderDocHtml(route.name), 200, "public, max-age=300"));
-  app.get(route.raw, async () => rawDocResponse(route.name));
-}
-
 app.get("/agents", () => html(renderAgentsHtml()));
 
 // ---------------------------------------------------------------------------
@@ -225,7 +232,8 @@ app.get("/api/auth/callback", async (c) => {
   const jar = new CookieJar(c.req.raw);
   const pending = await takePendingSignIn(jar);
   const native = pending?.native;
-  const returnPath = pending?.next && pending.next.startsWith("/") && !pending.next.startsWith("//") ? pending.next : "/";
+  const returnPath =
+    pending?.next && pending.next.startsWith("/") && !pending.next.startsWith("//") ? pending.next : "/";
   const back = (problem?: string) => {
     if (native?.mode === "copy") return jar.apply(copyFailureResponse(problem ?? "failed"));
     if (native?.mode === "ios") return jar.apply(iosFailureResponse(native, problem ?? "failed"));
@@ -347,8 +355,7 @@ app.get("/api/session", async (c) => {
 });
 
 app.post("/api/setup", async (c) => {
-  if (c.req.header("x-studio-four-content") !== "1")
-    return json({ state: "failed", message: "Not allowed." }, 403);
+  if (c.req.header("x-studio-four-content") !== "1") return json({ state: "failed", message: "Not allowed." }, 403);
   if (LOCAL) return json({ state: "failed", message: "The sample workspace needs no setup." }, 404);
   const body = (await c.req.raw.json().catch(() => null)) as {
     workspaceId?: unknown;
@@ -585,14 +592,10 @@ app.get("/api/studio/artifacts/:id", async (c) => {
   const found = await findFile(session, id, undefined, undefined, { appUrl: true });
   if (!found) return jar.apply(json({ ok: false, message: "This file is unavailable." }, 404));
   return jar.apply(
-    json(
-      { ...found.details, avatarUrl: null },
-      200,
-      {
-        "cache-control": "no-store",
-        ...("token" in foundSession && foundSession.token ? { [NATIVE_TOKEN_HEADER]: foundSession.token } : {}),
-      },
-    ),
+    json({ ...found.details, avatarUrl: null }, 200, {
+      "cache-control": "no-store",
+      ...("token" in foundSession && foundSession.token ? { [NATIVE_TOKEN_HEADER]: foundSession.token } : {}),
+    }),
   );
 });
 

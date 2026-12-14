@@ -82,7 +82,7 @@ export function snapshot(source: unknown, notes: string): Snapshot {
 
 // Follow the same version pins as all three callers. Include the installer's
 // grants and action names handed to agents as well as direct calls.
-function references(): References {
+export function references(): References {
   const used: References = new Map();
   for (const path of new Bun.Glob("{adapter,contracts}/*/src/**/*.ts").scanSync({ cwd: root })) {
     if (path.endsWith(".generated.ts")) continue;
