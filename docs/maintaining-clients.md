@@ -60,7 +60,7 @@ Each Function instance keeps up to 2 MiB of inline Space images. Postgres omits 
 
 ## Build and release the web client
 
-1. From a clean shell with `ZO_FEED_STANDALONE` unset, run `scripts/build-canvas.sh` and `bun run build`. Check that `adapter/web/public/app/app_bg.wasm` and `adapter/web/api/index.mjs` exist. The WebAssembly files and server bundle are generated and ignored by Git.
+1. From a clean shell with `ZO_FEED_STANDALONE` unset, run `scripts/build-canvas.sh` and `bun run build`. Check that `adapter/web/public/app/app_bg.wasm` and `apps/web/api/index.mjs` exist. Both files are generated and ignored by Git. Include both in the CLI upload. Vercel discovers the API entry before running the remote build.
 2. Deploy from the repository root with the existing linked Vercel project. The configured project root is still `apps/web`. Its [deployment configuration](../apps/web/vercel.json) installs from the repository root and [stages the API and static assets](../scripts/stage-web.sh). Keep parent-directory access enabled. The [upload exclusions](../.vercelignore) omit native sources and local credentials. The build fails if the upload lacks the prebuilt canvas. Use `bash scripts/stage-web.sh` to check this locally before deploying.
 3. Check the production home page, sample page, sign-in and an authorized feed read on the test workspace. Confirm Workspace health and an existing thread before distributing dependent native builds. A web rollback changes the gateway and browser app. A Function already installed in Zo has a separate deployment lifecycle.
 

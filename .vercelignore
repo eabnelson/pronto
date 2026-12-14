@@ -5,7 +5,7 @@
 /.cargo
 /framework
 /clients
-/apps/web/api
+# Vercel discovers the prebuilt apps/web/api/index.mjs before its build runs.
 /apps/web/public
 /adapter/web/api
 /docs

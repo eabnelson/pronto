@@ -9,6 +9,6 @@ for asset in app.js app_bg.wasm index.html; do
   fi
 done
 bun run build
-mkdir -p apps/web/api apps/web/public
-cp adapter/web/api/index.mjs apps/web/api/
+test -s apps/web/api/index.mjs
+mkdir -p apps/web/public
 cp -R adapter/web/public/. apps/web/public/
