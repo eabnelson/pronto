@@ -1,4 +1,6 @@
 import { Hono } from "hono";
+import { waitUntil } from "@vercel/functions";
+import { scheduleUpdate, shouldCheckAdapter, updateAdapter } from "./server/auto-update";
 import { renderAgentsHtml } from "./pages/agents";
 import { renderCanvasHtml, type CanvasBootstrapSession } from "./pages/canvas";
 import { DOCS, rawDocResponse, renderDocHtml, type DocName } from "./pages/docs";
@@ -33,7 +35,7 @@ import {
   writeSession,
   type Session,
 } from "./server/session";
-import { resetSetup, setupStep, adapterHealth } from "./server/setup";
+import { resetSetup, setupStep, adapterHealth, setupDeps } from "./server/setup";
 import { beginSignIn, elsewhere } from "./server/sign-in";
 import { act, LOCAL, LOCAL_SESSION, look } from "./server/workspace";
 import { CALLBACK_PATH, CLIENT_ID, ORIGIN, revoke, tokenRequest, ZO_AUTH, zoSession } from "./server/zo";
@@ -44,7 +46,7 @@ import {
   PRONTO_MAC_FEED_PATH,
 } from "./shared/pronto-mac-release";
 
-// Finish cleanly before the web host's 120-second request limit.
+// Rotate live connections periodically to renew sessions and recover from disconnects.
 const STREAM_MS = 105_000;
 const KEEPALIVE_MS = 25_000;
 
@@ -483,6 +485,29 @@ app.post("/api/studio/actions", async (c) => {
   const jar = new CookieJar(c.req.raw);
   const found = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
   const reply = await act(found.session, body.studioId, body);
+  // All three clients use this read, including versions that predate automatic updates.
+  // Only the canonical production host may roll out its template, never a preview URL.
+  const session = found.session;
+  if (
+    session &&
+    body.actionId === "studio.state.read" &&
+    reply.status === 200 &&
+    process.env.VERCEL_ENV === "production" &&
+    process.env.ZO_FEED_AUTO_UPDATE !== "0" &&
+    ORIGIN === new URL(c.req.url).origin &&
+    shouldCheckAdapter(reply.body, session.tokensExpireAt - Date.now())
+  ) {
+    const workspace = session.workspaces.find((w) => w.id === body.studioId);
+    const host = workspace?.host;
+    if (workspace && host) {
+      const task = scheduleUpdate(workspace.id, session.person.id, () =>
+        updateAdapter(setupDeps(session, workspace.id, true), workspace.id, host, {
+          expiresAt: session.tokensExpireAt,
+        }),
+      );
+      if (task) waitUntil(task);
+    }
+  }
   return jar.apply(
     json(
       reply.body,

@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "../src/server/server-template.generated";
 import { websiteHost, type ZoWebsite } from "../src/server/zo";
+import { scheduleUpdate, shouldCheckAdapter, updateAdapter } from "../src/server/auto-update";
 import {
   advanceSetup,
   resetWorkspace,
@@ -140,6 +141,8 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
         const config = configOf(String(input.function_id));
         if (typeof config?.movingFrom === "string") state.copiedFrom.add(config.movingFrom);
         state.invoked.push(String(input.function_id));
+        if ((input.input as { action: string }).action === "cloud.state.read")
+          return { status: "succeeded", result: { ok: true, result: { studioId: config?.workspaceId, posts: [] } } };
         return { run_id: id("run"), status: "succeeded", state: "succeeded", result: { ok: true } };
       }
       case "zo.function.create": {
@@ -404,6 +407,7 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
       const database = state.databases.find((row) => row.id === config.databaseId);
       return {
         version: config.version,
+        template: String(config.template),
         serves: config.workspaceId === workspaceId,
         clients: config.clientIds,
         shared: database?.visibility === "workspace",
@@ -439,6 +443,108 @@ const policiesAt = (grants: Grant[], assignee: string, scope: string) =>
     .filter((grant) => grant.assignee.id === assignee && grant.scope.id === scope)
     .flatMap((grant) => grant.policy_ids)
     .sort();
+
+describe("automatic adapter updates", () => {
+  const pause = async () => {};
+  test("checks owner and cached reads on a five-minute sign-in, defers expiring sessions", () => {
+    const feed = (isOwner: boolean) => ({ ok: true, value: { data: { isOwner } } });
+    expect(shouldCheckAdapter(feed(true), 299_000)).toBe(true);
+    expect(shouldCheckAdapter({ ok: true, unchanged: true }, 299_000)).toBe(true);
+    expect(shouldCheckAdapter(feed(false), 299_000)).toBe(false);
+    expect(shouldCheckAdapter(feed(true), 50_000)).toBe(false);
+    expect(shouldCheckAdapter({ ok: false }, 299_000)).toBe(false);
+  });
+  async function installed() {
+    const options = { membership: "owner" };
+    const { deps, state, serving } = fakeZo(options);
+    expect((await run(deps())).progress.state).toBe("ready");
+    state.made.length = 0;
+    const host = state.sites[0]!.generated_hostname;
+    const next = deps(APP, "export default 2;");
+    return { state, serving, options, host, next, original: serving()! };
+  }
+
+  test("upgrades once in place, preserving clients, resources and grants", async () => {
+    const { state, next, serving, original, host } = await installed();
+    const grants = structuredClone(state.grants);
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(serving()!.version).not.toBe(original.version);
+    expect(serving()).toMatchObject({
+      databaseId: original.databaseId,
+      clientIds: original.clientIds,
+      uploadsFolderId: original.uploadsFolderId,
+      ownersGroupId: original.ownersGroupId,
+    });
+    expect(state.grants).toEqual(grants);
+    expect(state.made.some((a) => /delete|create|grant|file|folder/.test(a))).toBe(false);
+    state.made.length = 0;
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(state.made).toEqual([]);
+  });
+
+  test("members, moves, missing grants and changed installations require manual setup", async () => {
+    const { state, next, serving, original, options, host } = await installed();
+    options.membership = "member";
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    options.membership = "owner";
+    state.filesLeft = 1;
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    state.filesLeft = 0;
+    const grant = state.grants.pop()!;
+    await expect(updateAdapter(next, WORKSPACE, host, { pause })).rejects.toThrow("Manual setup");
+    state.grants.push(grant);
+    const readHealth = next.health;
+    next.health = async (...args) => ({ ...(await readHealth(...args))!, version: "unrecognized" });
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(state.made).toEqual([]);
+    expect(serving()).toEqual(original);
+  });
+
+  test.each(["zo.function.build", "zo.function.invoke", "zo.website_route.update", "health"])(
+    "keeps the previous working deployment after a %s failure",
+    async (action) => {
+      const { state, next, serving, original, host } = await installed();
+      if (action === "health") {
+        const health = next.health;
+        next.health = async (...args) => (serving()?.version === original.version ? health(...args) : null);
+      } else state.failNext.set(action, 1);
+      await expect(updateAdapter(next, WORKSPACE, host, { pause })).rejects.toThrow();
+      expect(serving()).toEqual(original);
+    },
+  );
+
+  test("allows a newer version but never downgrades a later installation", async () => {
+    const { next, serving, host, state } = await installed();
+    next.template.version = "9.9.8";
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(state.made).toEqual([]);
+    next.template.version = "9.10.0";
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(serving()!.version.startsWith("9.10.0+")).toBe(true);
+  });
+
+  test("a concurrent deployment wins without being overwritten", async () => {
+    const { state, next, host } = await installed();
+    await updateAdapter(next, WORKSPACE, host, {
+      pause: async () => {
+        if (state.functions[0]!.deployments.length > 1) state.functions[0]!.active_deployment_id = "other";
+      },
+    });
+    expect(state.functions[0]!.active_deployment_id).toBe("other");
+    expect(state.made).not.toContain("zo.function.activate");
+  });
+
+  test("coalesces simultaneous reads and avoids checking on every refresh", async () => {
+    let calls = 0;
+    const trigger = () =>
+      scheduleUpdate(WORKSPACE, "reader", async () => {
+        calls++;
+      });
+    await Promise.all([trigger(), trigger()]);
+    await trigger();
+    expect(calls).toBe(1);
+  });
+});
 
 describe("the archive", () => {
   test("is a zip other tools can open", () => {

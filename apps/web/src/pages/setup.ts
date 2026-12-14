@@ -101,7 +101,7 @@ export function renderSetupHtml(): string {
       const status = resume ? "Setup unfinished" : w.checkFailed ? "Couldn’t check for updates" : w.update ? "Update available" : w.needsOwner ? "Owner update needed" : w.ready ? "Ready" : w.installed ? "Needs update" : "Not installed";
       return "<div class='ws'><div><div class='ws-name'>" + esc(w.name) + "</div><div class='ws-sub'>" + status + "</div>" + (w.details ? "<div class='ws-sub'>" + esc(w.details) + "</div>" : "") + "</div>" + action + "</div>";
     }).join("");
-    root.innerHTML = "<p>Choose a Zo workspace to install or update Pronto.</p><p>Updating imports Space roles from Zo groups. Pause sharing changes until it finishes, then manage access in Pronto. Existing groups are kept.</p>" + items + "<div class='foot'><button id='refresh' class='ghost'>Refresh</button><button id='signout' class='ghost'>Sign out</button></div>";
+    root.innerHTML = "<p>Routine updates install in the background when an owner opens the feed. Everyone in the workspace gets the update.</p><p>Use Update for changes that need an owner. If importing Space roles from Zo groups, pause sharing changes until the import finishes. Existing groups are kept.</p>" + items + "<div class='foot'><button id='refresh' class='ghost'>Refresh</button><button id='signout' class='ghost'>Sign out</button></div>";
     root.querySelectorAll("[data-setup]").forEach((btn) => {
       btn.addEventListener("click", () => runSetup(btn.getAttribute("data-setup")));
     });

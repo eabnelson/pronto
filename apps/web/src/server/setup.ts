@@ -1,6 +1,13 @@
 import { SERVER_DIGEST, SERVER_TEMPLATE, SERVER_VERSION } from "./server-template.generated";
 import { seal, unseal, type Session } from "./session";
-import { advanceSetup, installMark, resetWorkspace, type SetupCursor, type SetupStep } from "./setup-core";
+import {
+  advanceSetup,
+  installMark,
+  resetWorkspace,
+  type SetupCursor,
+  type SetupDeps,
+  type SetupStep,
+} from "./setup-core";
 import { health } from "./workspace";
 import { CLIENT_ID, zoInvoke } from "./zo";
 
@@ -14,6 +21,42 @@ export type SetupAnswer =
 type Sealed = { who: string; workspace: string; template: string; cursor: SetupCursor };
 /** A setup left alone this long starts over, which makes nothing twice. */
 const KEEP_MS = 2 * 60 * 60_000;
+
+export function setupDeps(session: Session, workspaceId: string, background = false): SetupDeps {
+  return {
+    zo: (action, input, query) =>
+      zoInvoke(
+        session.accessToken,
+        workspaceId,
+        action,
+        input,
+        query,
+        background ? AbortSignal.timeout(action === "zo.function.invoke" ? 30_000 : 10_000) : undefined,
+      ),
+    async put(url, headers, body) {
+      const response = await fetch(url, { method: "PUT", headers, body: new Uint8Array(body), cache: "no-store" });
+      if (!response.ok) throw new Error("Zo did not take the server's files.");
+    },
+    health,
+    async move(host, workspace) {
+      const response = await fetch(`https://${host}/move?workspace=${encodeURIComponent(workspace)}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${session.idToken}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(55_000),
+      });
+      const body = (await response.json().catch(() => ({}))) as { left?: unknown; copiedFrom?: unknown };
+      if (!response.ok || typeof body.left !== "number")
+        throw new Error("The workspace's server could not finish migrating access and files. Retry setup.");
+      return {
+        left: body.left,
+        copiedFrom: Array.isArray(body.copiedFrom) ? body.copiedFrom.filter((id) => typeof id === "string") : [],
+      };
+    },
+    clientId: CLIENT_ID,
+    template: { version: SERVER_VERSION, digest: SERVER_DIGEST, source: SERVER_TEMPLATE },
+  };
+}
 
 /**
  * One step of setting up Zo Feed in a workspace, as the signed-in person.
@@ -36,35 +79,7 @@ export async function setupStep(session: Session, workspaceId: string, given: un
       Date.now() + KEEP_MS,
     );
 
-  const progress = await advanceSetup(
-    {
-      zo: (action, input, query) => zoInvoke(session.accessToken, workspaceId, action, input, query),
-      async put(url, headers, body) {
-        const response = await fetch(url, { method: "PUT", headers, body: new Uint8Array(body), cache: "no-store" });
-        if (!response.ok) throw new Error("Zo did not take the server's files.");
-      },
-      health,
-      async move(host, workspace) {
-        const response = await fetch(`https://${host}/move?workspace=${encodeURIComponent(workspace)}`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${session.idToken}` },
-          cache: "no-store",
-          signal: AbortSignal.timeout(55_000),
-        });
-        const body = (await response.json().catch(() => ({}))) as { left?: unknown; copiedFrom?: unknown };
-        if (!response.ok || typeof body.left !== "number")
-          throw new Error("The workspace's server could not finish migrating access and files. Retry setup.");
-        return {
-          left: body.left,
-          copiedFrom: Array.isArray(body.copiedFrom) ? body.copiedFrom.filter((id) => typeof id === "string") : [],
-        };
-      },
-      clientId: CLIENT_ID,
-      template: { version: SERVER_VERSION, digest: SERVER_DIGEST, source: SERVER_TEMPLATE },
-    },
-    workspaceId,
-    cursor,
-  );
+  const progress = await advanceSetup(setupDeps(session, workspaceId), workspaceId, cursor);
   if (progress.state === "working")
     return { state: "working", step: progress.step, cursor: await keep(progress.cursor), waitMs: progress.waitMs };
   if (progress.state === "failed")

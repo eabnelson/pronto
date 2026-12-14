@@ -16,6 +16,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@vercel/functions": "4.0.0",
     "@zo-feed/contracts": "workspace:*",
     "@zo-feed/media-metadata": "workspace:*",
     "@zo-feed/server": "workspace:*",

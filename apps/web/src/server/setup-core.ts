@@ -32,6 +32,7 @@ export type Zo = <T = unknown>(
 /** What a workspace server says about itself at `/health`. */
 export type Health = {
   version: string;
+  template?: string | null;
   serves: boolean;
   clients?: string[];
   /** Its database and files are the workspace's own. Servers an earlier setup made say nothing. */
@@ -303,7 +304,13 @@ export function zipOne(name: string, content: Uint8Array): Uint8Array {
 }
 
 /** The server's source for one workspace: the template with that workspace's ids in front. */
-function sourceFor(deps: SetupDeps, ids: Ids, workspaceId: string, clientIds: string[]) {
+function sourceFor(
+  deps: SetupDeps,
+  ids: Ids,
+  workspaceId: string,
+  clientIds: string[],
+  template = installMark(deps.template.digest),
+) {
   const config = {
     workspaceId,
     workspaceName: ids.workspaceName,
@@ -316,13 +323,12 @@ function sourceFor(deps: SetupDeps, ids: Ids, workspaceId: string, clientIds: st
   };
   // The Function is part of it, so a server moved to a new Function is deployed there.
   const mark = createHash("sha256")
-    .update(installMark(deps.template.digest))
+    .update(template)
     .update(JSON.stringify(config))
     .update(ids.functionId)
     .digest("hex")
     .slice(0, 12);
   const version = `${deps.template.version}+${mark}`;
-  const template = installMark(deps.template.digest);
   const source = `const __ZO_FEED_INSTALL__ = ${JSON.stringify({ ...config, version, template })};\n${deps.template.source}`;
   return { version, source };
 }
@@ -593,19 +599,78 @@ async function prepare(deps: SetupDeps, workspaceId: string, workspaceName: stri
   };
 }
 
-type FunctionState = {
+export type FunctionState = {
   revision: number;
   active_deployment_id: string | null;
   builds?: { id: string; status: string; error_code?: string | null }[];
   deployments?: { id: string; status: string; build_id: string; error_code?: string | null }[];
 };
-type Route = {
+export type Route = {
   id: string;
   path: string;
   revision: number;
   state: string;
   target?: { deployment_id?: string; function_id?: string };
 };
+
+/** Discover an existing installation without creating resources, changing access or retiring legacy data. */
+export async function planUpdate(deps: SetupDeps, workspaceId: string, host: string) {
+  const health = await deps.health(host, workspaceId);
+  if (
+    !health?.serves ||
+    !health.shared ||
+    health.moving ||
+    !health.template ||
+    health.template === installMark(deps.template.digest) ||
+    !health.clients?.includes(deps.clientId)
+  )
+    return;
+  const workspace = await deps.zo<{ display_name: string; caller?: { workspace_membership?: string } }>(
+    "zo.workspace.get",
+    { workspace_id: workspaceId },
+  );
+  if (workspace.caller?.workspace_membership !== "owner") return;
+
+  // Reuse setup's inventory and grant checks. Metadata refreshes can wait for
+  // manual setup. Any missing resource or grant requires an owner's attention.
+  const inspect: Zo = async <T>(action: string, input: Record<string, unknown>, query?: Record<string, unknown>) => {
+    if (/\.(list|get|get_metadata)$/u.test(action)) return deps.zo<T>(action, input, query);
+    if (
+      [
+        "zo.function.publish_contract",
+        "zo.function.update",
+        "zo.folder.update_search_policy",
+        "zo.file.update",
+      ].includes(action)
+    )
+      return {} as T;
+    throw new Error("Manual setup required");
+  };
+  const ids = await prepare({ ...deps, zo: inspect }, workspaceId, workspace.display_name);
+  if (ids.host !== host || ids.movingFrom || ids.legacyGroupPolicy) return;
+  delete ids.retiring;
+  delete ids.retiringFolder;
+  // Recompute the installed version using the previous template. A mismatch
+  // means the database, folder, client list or other installation inputs changed.
+  const clients = clientsFor(deps, health);
+  const installed = health.version.match(/^(\d+)\.(\d+)\.(\d+)\+([a-f0-9]{12})$/u);
+  if (!installed || !/^\d+\.\d+\.\d+$/u.test(deps.template.version)) return;
+  const releases = deps.template.version.split(".").map(Number);
+  const difference = releases.map((part, i) => part - Number(installed[i + 1])).find((n) => n !== 0);
+  if (difference !== undefined && difference < 0) return;
+  if (!sourceFor(deps, ids, workspaceId, clients, health.template).version.endsWith("+" + installed[4])) return;
+  const route = await rootRoute(deps.zo, ids.websiteId);
+  const previous = route?.target?.deployment_id;
+  if (!previous || !route || route.state !== "published" || route.target?.function_id !== ids.functionId) return;
+  const fn = await deps.zo<FunctionState>("zo.function.get", { function_id: ids.functionId });
+  if (fn.active_deployment_id !== previous || fn.builds?.some((b) => /queued|building|pending/.test(b.status))) return;
+  return { ids, previous, route, health };
+}
+
+export async function rootRoute(zo: Zo, websiteId: string) {
+  const routes = await all<Route>(zo, "zo.website_route.list", { website_id: websiteId }, "items");
+  return routes.find((row) => row.path === "/");
+}
 
 /** Points the Website's one route at a deployment, making and publishing the route the first time. */
 async function connect(zo: Zo, ids: Ids, deploymentId: string) {
@@ -615,8 +680,7 @@ async function connect(zo: Zo, ids: Ids, deploymentId: string) {
     deployment_id: deploymentId,
     input_mapping: { handler: "http", strip_prefix: false },
   };
-  const routes = await all<Route>(zo, "zo.website_route.list", { website_id: ids.websiteId }, "items");
-  let route = routes.find((row) => row.path === "/");
+  let route = await rootRoute(zo, ids.websiteId);
   if (!route) {
     const site = await zo<{ revision: number }>("zo.website.get", { website_id: ids.websiteId });
     route = await zo<Route>("zo.website_route.create", {
