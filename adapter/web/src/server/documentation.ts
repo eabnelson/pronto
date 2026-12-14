@@ -31,11 +31,17 @@ export async function documentation(site: Site): Promise<Snapshot> {
         );
         if (!response.ok) throw Error("Missing publication");
         const next = snapshot.parse(await response.json());
+        const required =
+          site === "client"
+            ? ["/docs", "/docs/agents.md", "/docs/workspace.md", "/agent-setup.md"]
+            : ["/", "/quickstart", "/reference"];
+        const essential = [...required, "/llms.txt", "/llms-full.txt", "/capabilities.json"];
         if (
-          next.timestamp >= entry.current.timestamp &&
-          Object.keys(entry.current.files).every((path) => next.files[path])
+          !essential.every((path) => next.files[path]) ||
+          JSON.parse(next.files["/capabilities.json"]!).revision !== next.revision
         )
-          entry.current = next;
+          throw Error("Incomplete documentation publication");
+        if (next.timestamp >= entry.current.timestamp) entry.current = next;
       } catch {
         console.warn("Documentation refresh deferred. Serving the last verified build.");
       } finally {

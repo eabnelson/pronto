@@ -12,3 +12,5 @@ bun run build
 test -s apps/web/api/index.mjs
 mkdir -p apps/web/public
 cp -R adapter/web/public/. apps/web/public/
+# An older build copied this file as a static asset, which bypasses documentation updates.
+rm -f apps/web/public/agent-setup.md

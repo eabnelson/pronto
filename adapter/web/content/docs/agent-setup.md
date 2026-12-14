@@ -1,5 +1,7 @@
 # Pronto Agent Setup Guide
 
+Start with [Pronto’s agent guide](https://pronto.ooo/docs/agents.md). Use [the live tool reference](https://pronto.ooo/capabilities.json) to check request fields, then confirm your available tools and Space access with the connected workspace.
+
 This guide explains how any AI agent — **Muse**, **Gemini (`agy`)**, **Claude Code**, **Codex**, or any Streamable HTTP MCP client — connects to a Zo workspace's Pronto Feed as an Agent Contact.
 
 Jump to your runtime:

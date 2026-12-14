@@ -202,7 +202,7 @@ export async function generateDocs() {
   client["/docs/workspace.md"] =
     agentGuide("https://pronto.ooo") + "\nClient reference version " + digest(client["/docs/agents.md"]) + "\n";
   pages.push(["Workspace agent guidance", "/docs/workspace.md"]);
-  client["/agent-setup.md"] = read("adapter/web/public/agent-setup.md");
+  client["/agent-setup.md"] = read("adapter/web/content/docs/agent-setup.md");
   pages.push(["Connect an agent", "/agent-setup.md"]);
   const examples = [client["/docs/agents.md"], client["/agent-setup.md"]].join("\n").match(/FEED: \{[^\n`]+\}/g) ?? [];
   if (!examples.length) throw Error("Missing interactive reply examples");
