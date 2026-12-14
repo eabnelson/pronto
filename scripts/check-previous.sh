@@ -7,6 +7,8 @@ if ! git cat-file -e "$previous^{commit}" 2>/dev/null; then
   echo "Missing the reviewed adapter commit. Fetch repository history to run this check." >&2
   exit 1
 fi
+# This fixture predates the adapter/ and contracts/ directories. All paths
+# below refer to the archived tree, including the working directory for Bun.
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 git archive "$previous" package.json bun.lock packages apps/server apps/web/package.json apps/web/scripts apps/web/src apps/web/content | tar -x -C "$work"

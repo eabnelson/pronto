@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # From Rune (https://github.com/anomalyco/rune, scripts/web-build.sh, MIT), unchanged but for this note.
-# Builds a Rune app for the browser: scripts/web-build.sh zo-feed-canvas --out apps/web/public/app
+# Builds a Rune app for the browser: scripts/web-build.sh zo-feed-canvas --out adapter/web/public/app
 # Run from the app's Cargo workspace. Produces a static, HTTPS-hostable folder.
 set -euo pipefail
 usage="usage: web-build.sh PACKAGE [--example NAME] [--features LIST] [--no-default-features] [--out DIR] [--opt] [--dev] [--watch] [--no-html] [--names]"

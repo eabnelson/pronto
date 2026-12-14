@@ -6,11 +6,10 @@ cd "$(dirname "$0")/.."
 bun run generate:contract --check
 bun run zo:check --offline
 bun run typecheck
-bun run --cwd packages/contracts typecheck
-for package in apps/server packages/channels packages/local-agent; do
+for package in contracts/api contracts/coordination contracts/live adapter/server adapter/channels adapter/local-agent adapter/media-metadata; do
   bun run --cwd "$package" typecheck
 done
-for package in apps/web apps/server packages/channels packages/local-agent; do
+for package in adapter/web adapter/server adapter/channels adapter/local-agent; do
   bun test --cwd "$package"
 done
 bun run build

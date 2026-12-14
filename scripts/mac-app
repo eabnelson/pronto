@@ -60,24 +60,24 @@ chmod +x "$APP/Contents/MacOS/zo-feed"
 # Bundle the standalone channel relay helper (iMessage + WhatsApp) inside Zo Feed.app so
 # macOS attributes Full Disk Access, Contacts, and Messages Automation directly to Zo Feed.app.
 HELPER_CACHE="$TARGET_DIR/mac-helper/pronto-channel"
-if [ -d "$ROOT/packages/channels/src" ] && command -v bun >/dev/null 2>&1; then
+if [ -d "$ROOT/adapter/channels/src" ] && command -v bun >/dev/null 2>&1; then
   REBUILD_HELPER=0
   if [ ! -x "$HELPER_CACHE" ]; then
     REBUILD_HELPER=1
-  elif find "$ROOT/packages/channels/src" "$ROOT/packages/channels/package.json" -newer "$HELPER_CACHE" 2>/dev/null | grep -q .; then
+  elif find "$ROOT/adapter/channels/src" "$ROOT/adapter/channels/package.json" -newer "$HELPER_CACHE" 2>/dev/null | grep -q .; then
     REBUILD_HELPER=1
   fi
   if [ "$REBUILD_HELPER" -eq 1 ]; then
     echo "Building bundled pronto-channel helper..."
     mkdir -p "$(dirname "$HELPER_CACHE")"
-    (cd "$ROOT/packages/channels" && bun build --compile --minify ./src/cli.ts --outfile "$HELPER_CACHE") >/dev/null
+    (cd "$ROOT/adapter/channels" && bun build --compile --minify ./src/cli.ts --outfile "$HELPER_CACHE") >/dev/null
   fi
   cp "$HELPER_CACHE" "$APP/Contents/Helpers/pronto-channel"
   chmod +x "$APP/Contents/Helpers/pronto-channel"
 fi
 
-ICON_COMPOSER="$ROOT/apps/mac/${ICON_NAME}.icon"
-ICON_ICNS="$ROOT/apps/mac/${ICON_NAME}.icns"
+ICON_COMPOSER="$ROOT/clients/pronto/mac/${ICON_NAME}.icon"
+ICON_ICNS="$ROOT/clients/pronto/mac/${ICON_NAME}.icns"
 if [ -d "$ICON_COMPOSER" ] && command -v xcrun >/dev/null 2>&1; then
   PARTIAL="$(mktemp "${TMPDIR:-/tmp}/zofeed-mac-actool.XXXXXX.plist")"
   trap 'rm -f "$PARTIAL"' EXIT

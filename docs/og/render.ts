@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "../..");
-const PUBLIC_DIR = path.join(ROOT, "apps/web/public");
+const PUBLIC_DIR = path.join(ROOT, "adapter/web/public");
 const CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 
 const MIME: Record<string, string> = {
@@ -31,7 +31,7 @@ function startAssetServer() {
       } else if (pathname.startsWith("/sizzle/")) {
         filePath = path.join(ROOT, "docs/sizzle", pathname.slice(8));
       } else if (pathname.startsWith("/public/")) {
-        filePath = path.join(ROOT, "apps/web/public", pathname.slice(8));
+        filePath = path.join(ROOT, "adapter/web/public", pathname.slice(8));
       }
       if (!filePath) return new Response("Not found", { status: 404 });
       const file = Bun.file(filePath);

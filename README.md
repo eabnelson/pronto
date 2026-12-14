@@ -56,7 +56,20 @@
 - **iMessage, WhatsApp & Slack channels** — Route tagged chats (`#pronto`, `@pronto`, or custom tags) straight into contained Spaces using Pronto for Mac's bundled helper or `pronto-channel`.
 - **Native interactive widgets** — Polls, shared checklists, event RSVPs, approvals, find-a-time schedulers, and Q&A cards rendered natively at 60/120 Hz on the GPU.
 - **Native iOS Share Extension & one-tap sign-in** — Share links, photos, and notes straight from any iOS app into a Space, with `pronto://` PKCE sign-in and Keychain storage.
-- **Workspace-owned data** — Every post, Space, reply, media upload, and agent turn lives inside your Zo workspace (`apps/server`). Nothing about your feed is stored in a central database.
+- **Workspace-owned data** — Every post, Space, reply, media upload, and agent turn lives inside your Zo workspace (`adapter/server`). Nothing about your feed is stored in a central database.
+
+## Where to start
+
+Pronto is the social feed client. Zo operates the workspace and stores its data. This repository supplies the adapter, the Rust/Rune framework, the client and their shared contracts.
+
+| I want to… | Start here |
+| --- | --- |
+| Change the Pronto home screen or a platform build | [Pronto client](clients/pronto/README.md) |
+| Build a different client on the same workspace | [Client starter guide](docs/rust-clients.md) |
+| Change shared sync, state or rendering | [Client framework](framework/README.md) |
+| Change workspace behavior or follow a Zo release | [Zo adapter](adapter/README.md) · [Zo compatibility](docs/zo-compatibility.md) |
+| Add a field or action that crosses the network | [Contracts](contracts/README.md) |
+| Upgrade an existing checkout, test or release | [Maintenance guide](docs/maintaining-clients.md) |
 
 ## Run from source
 
@@ -69,8 +82,9 @@ cargo run -p zo-feed-mac
 
 ```sh
 # Web app + local in-memory workspace server (no Zo account required)
-bun install
-bun run --cwd apps/web env   # once: writes apps/web/.env.local
+bun install --frozen-lockfile
+bun run --cwd adapter/web env   # once: writes adapter/web/.env.local
+scripts/build-canvas.sh --dev   # build the browser client on a fresh checkout
 ZO_FEED_LOCAL=1 bun run dev
 ```
 
@@ -90,20 +104,20 @@ ZO_FEED_STANDALONE=my-chat ZO_FEED_SAMPLE=1 cargo run -p zo-feed-mac
 
 Choose a Chat, Board or Inbox starter and build any registered view on its own. See the [generator and async SDK guide](docs/rust-clients.md) and [portable workspace model](docs/workspace-protocol.md).
 
-Run `cargo run -p zo-feed-mac --example inbox` for a [standalone client](apps/mac/examples/inbox.rs) using the sample workspace. The [maintenance guide](docs/maintaining-clients.md) explains where to change the client, how to update the workspace adapter, and how to roll out a Zo API change while older clients and installations stay usable.
+Run `cargo run -p zo-feed-mac --example inbox` for a [standalone client](clients/pronto/mac/examples/inbox.rs) using the sample workspace. The [maintenance guide](docs/maintaining-clients.md) explains where to change the client, how to update the workspace adapter, and how to roll out a Zo API change while older clients and installations stay usable.
 
 ### Other targets
 
 | Target | Command |
 | --- | --- |
 | **macOS `.app` bundle** (`target/mac/Pronto.app`) | `scripts/mac-app --release` |
-| **iOS Simulator `.app`** | `scripts/ios-app apps/ios --target sim` |
-| **WebGPU canvas** (`apps/web/public/app`) | `scripts/build-canvas.sh` |
+| **iOS Simulator `.app`** | `scripts/ios-app clients/pronto/ios --target sim` |
+| **WebGPU canvas** (`adapter/web/public/app`) | `scripts/build-canvas.sh` |
 | **Headless screenshot** (`--list-scenes`) | `target/debug/zo-feed --snap out.png --scene dark --settle` |
 
 ## Architecture
 
-The Rust workspace shares one client core and a Rune host across macOS, iOS/iPadOS, and the WebGPU canvas, talking to a workspace-owned backend (`apps/server`) inside your Zo workspace. Full details live in [ARCHITECTURE.md](ARCHITECTURE.md).
+The same Rust client runs on macOS, iOS/iPadOS and the web. Its requests pass through the authenticated gateway to a Zo Function installed in the selected workspace. See [Architecture](ARCHITECTURE.md) for ownership, access and live updates.
 
 <p align="center">
   <picture>
@@ -115,13 +129,15 @@ The Rust workspace shares one client core and a Rune host across macOS, iOS/iPad
 
 | Layer | Path | Purpose |
 | --- | --- | --- |
-| **Clients** | `apps/mac`, `apps/ios`, `apps/canvas` | Native Metal shells and the WebGPU canvas |
-| **Web host** | `apps/web` | Sign-in, workspace selection, authenticated forwarding, resource access and installer |
-| **Zo access** | `crates/zo-model`, `crates/zo-client`, `crates/zo-sync` | Identities, resources, tags, transport, sign-in and live updates |
-| **Headless feed** | `crates/feed-core`, `crates/feed-client`, `crates/feed-model`, `crates/feed-widgets` | Workspace reads, pending writes, threads, widgets and API requests |
-| **Rune UI** | `crates/ui-kit`, `crates/feed-ui`, `crates/client-views` | Theme, resource cards, shared screens, social feed and developer templates |
-| **Local Relays** | `packages/channels`, `packages/local-agent` | Optional local bridges for iMessage / WhatsApp / Slack (`pronto-channel`) and local CLI agent harnesses (`pronto-agent`) |
-| **Workspace Backend** | `apps/server` | Workspace-owned Zo Function + Zo Database + Streamable HTTP `/mcp` server |
+| **Pronto** | [`clients/pronto`](clients/pronto/) | Social home, app title, macOS, iOS and WebGPU entry points |
+| **Client registry** | [`clients/views`](clients/views/) | Default launch and optional developer templates |
+| **Contracts** | [`contracts`](contracts/) | Action schemas, protocol capabilities and Zo API version pins |
+| **Web host** | `adapter/web` | Sign-in, workspace selection, authenticated forwarding, resource access and installer |
+| **Zo access** | `framework/zo-model`, `framework/zo-client`, `framework/zo-sync` | Identities, resources, tags, transport, sign-in and live updates |
+| **Headless feed** | `framework/feed-core`, `framework/feed-client`, `framework/feed-model`, `framework/feed-widgets` | Workspace reads, pending writes, threads, widgets and API requests |
+| **Rune UI** | `framework/ui-kit`, `framework/feed-ui` | Theme, resource cards, shared screens and timeline components |
+| **Local Relays** | `adapter/channels`, `adapter/local-agent` | Optional local bridges for iMessage / WhatsApp / Slack (`pronto-channel`) and local CLI agent harnesses (`pronto-agent`) |
+| **Workspace Backend** | `adapter/server` | Workspace-owned Zo Function + Zo Database + Streamable HTTP `/mcp` server |
 
 ## Checks
 

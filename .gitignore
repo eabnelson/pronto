@@ -27,5 +27,8 @@ dist-template/
 /target/
 
 # The canvas build the web app serves at /app (scripts/web-build.sh).
-/apps/web/public/app/
-/apps/web/api/index.mjs
+/adapter/web/public/app/
+/adapter/web/api/index.mjs
+# Staged output for the existing Vercel project root.
+/apps/web/api/
+/apps/web/public/

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # From Rune (https://github.com/anomalyco/rune, scripts/ios-app, MIT), unchanged but for this note.
-# Zo Feed for iPhone: scripts/ios-app apps/ios --target sim --bundle-id <id> --display-name "Zo Feed"
+# Zo Feed for iPhone: scripts/ios-app clients/pronto/ios --target sim --bundle-id <id> --display-name "Zo Feed"
 # Build, bundle, optionally sign, and optionally package a standalone Rune iOS .app / .ipa.
 #
 # Usage:

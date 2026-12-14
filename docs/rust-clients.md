@@ -12,13 +12,15 @@ bun run create-client my-chat
 ZO_FEED_SAMPLE=1 ZO_FEED_STANDALONE=my-chat cargo run -p zo-feed-mac
 ```
 
-The generator creates `crates/client-views/src/client_my_chat.rs` and registers it in `crates/client-views/src/lib.rs`. Edit the generated `View` and its Rune tree. The default template is Chat. For other layouts use `bun run create-client team-board board` or `bun run create-client team-inbox inbox`. Names must be lowercase, unique, start with a letter and contain only letters, digits and single hyphens between words. Existing files are protected.
+The generator creates `clients/my-chat/view.rs` and registers it as a Rust module in [the registry](../clients/views/src/lib.rs). Edit the generated `View` and its Rune tree. The default template is Chat. For other layouts use `bun run create-client team-board board` or `bun run create-client team-inbox inbox`. Names must be unique, at most 32 characters, start with a lowercase letter and contain only lowercase letters, digits and single hyphens between words. An existing client directory is never replaced.
+
+The new module compiles as part of `client-views` and inherits that crate's dependencies. Check it with `cargo check -p client-views --locked`. To remove a starter, delete its module declaration (including the path attribute) and its entry in `VIEWS` before removing its directory. The [shipping social client](../clients/pronto/src/lib.rs) demonstrates a dedicated crate for a larger implementation.
 
 Pronto always opens the social feed. To build only your own view, set `ZO_FEED_STANDALONE` **at compile time**. Runtime environment variables, URL parameters and Settings cannot switch views. All targets still share platform identifiers, signing, deep links, sign-in configuration and icons until you supply your own distribution configuration.
 
 ```sh
 ZO_FEED_STANDALONE=my-chat ZO_FEED_SAMPLE=1 cargo run -p zo-feed-mac
-ZO_FEED_STANDALONE=my-chat scripts/ios-app apps/ios --target sim --no-sign
+ZO_FEED_STANDALONE=my-chat scripts/ios-app clients/pronto/ios --target sim --no-sign
 ZO_FEED_STANDALONE=my-chat scripts/build-canvas.sh
 bun run build
 ```
@@ -27,7 +29,7 @@ For a connected local run use `ZO_FEED_LOCAL=1 bun run dev` and start the Mac ap
 
 ## Add a Rune view
 
-Mac, iOS and WebGPU builds use the same template registry in `crates/client-views/src/lib.rs`. Each entry supplies a name, a home query and a Rune tree. The shared host already handles sign-in, live updates, workspace switching, settings, search, composers, previews and thread navigation.
+Mac, iOS and WebGPU builds use the same template registry in `clients/views/src/lib.rs`. Each entry supplies a name, a home query and a Rune tree. The shared host already handles sign-in, live updates, workspace switching, settings, search, composers, previews and thread navigation.
 
 | View | Home query | Meaning |
 | --- | --- | --- |
@@ -35,7 +37,7 @@ Mac, iOS and WebGPU builds use the same template registry in `crates/client-view
 | Chat | `HomePage::BySpace` | Select a Space, fetch its root posts and open replies in a thread |
 | Board | `HomePage::Roots` | Group the loaded root posts by Space, with one shared pagination cursor |
 
-Run the standalone [Inbox example](../apps/mac/examples/inbox.rs) with `cargo run -p zo-feed-mac --example inbox`. It opens the sample workspace, displays summaries, links to settings and threads, and shows how to page through discussions. It stays out of the shipping registry.
+Run the standalone [Inbox example](../clients/pronto/mac/examples/inbox.rs) with `cargo run -p zo-feed-mac --example inbox`. It opens the sample workspace, displays summaries, links to settings and threads, and shows how to page through discussions. It stays out of the shipping registry.
 
 For an independent host, select one view at launch. Rust checks this example during `cargo test -p client-views --doc`.
 
@@ -48,11 +50,7 @@ fn launch(config: Config) {
 }
 ```
 
-To add Inbox to all three hosts, follow these steps.
-
-1. Copy the example without its `main` function to `crates/client-views/src/inbox.rs`, make `Inbox` public and declare `pub mod inbox;` in the registry.
-2. Add `feed_ui::Layout::of::<inbox::Inbox>()` to the existing `VIEWS` slice. Use a unique name. An unknown standalone name stops startup.
-3. Run `ZO_FEED_SAMPLE=1 ZO_FEED_STANDALONE=inbox cargo run -p zo-feed-mac`. For web, run `ZO_FEED_STANDALONE=inbox scripts/build-canvas.sh` and open `/app?sample=1`. Set the same build variable for iOS. Pass `--sample` when launching a debug simulator build to use sample data.
+To register Inbox for all three hosts, run `bun run create-client inbox inbox`. Run `ZO_FEED_SAMPLE=1 ZO_FEED_STANDALONE=inbox cargo run -p zo-feed-mac`. For web, run `ZO_FEED_STANDALONE=inbox scripts/build-canvas.sh` and open `/app?sample=1` on the running gateway. Set the same build variable for iOS. Pass `--sample` when launching a debug simulator build to use sample data. An unknown standalone name stops startup.
 
 A single-view app can call `feed_ui::run_client::<Inbox>(config)` from its host. Use `State::sample_for::<Inbox>()` in a Rune runtime test. The registry is compiled into the binary. Adding a view requires rebuilding each target.
 
@@ -93,11 +91,11 @@ A failed send can remain in `submissions()`. A successful `refresh()` retries qu
 
 ### Driving the workspace directly
 
-`feed-core` depends on the Rust model, action protocol and sync code. It speaks to the web host for an installed workspace server. It requires no Rune runtime. The executable example in `crates/feed-core/tests/local.rs` runs three independent clients against a temporary local workspace.
+`feed-core` depends on the Rust model, action protocol and sync code. It speaks to the web host for an installed workspace server. It requires no Rune runtime. The executable example in `framework/feed-core/tests/local.rs` runs three independent clients against a temporary local workspace.
 
 1. Fetch the session with `api::session_request` and `api::parse_session`. Call `Workspace::connect` with the preferred workspace ID. Handle signed-out and unconfigured sessions before reading.
 2. Call `read` with the desired `Scope`, current page and time in milliseconds. Send the returned request with `api::send` and pass the matching ticket and result to `apply`. Keep the displayed page when the result is `Ok(None)`. Use `older` and `append` to page within that scope.
-3. Call `subscribe` once for the active workspace. A change event signals a fresh authenticated read. Use `updates` to coalesce hints. The host drives timers, reconnects and secure token renewal. See `crates/feed-ui/src/link.rs` for the Rune implementation.
+3. Call `subscribe` once for the active workspace. A change event signals a fresh authenticated read. Use `updates` to coalesce hints. The host drives timers, reconnects and secure token renewal. See `framework/feed-ui/src/link.rs` for the Rune implementation.
 4. Queue a `post` or `reply`. Draw pending items from `submissions()`, send the request from `retry(id)` and pass its result to `complete`. Reuse the same ID after a failed send, or call `dismiss_failed` if the user discards it. Refresh the page and any open thread after success. A live read may confirm the write before the HTTP response arrives.
 5. Use `read_thread`, `finish_thread` and `apply_thread` to load a conversation. If another change arrived while reading, fetch it again. Reset the client and clear displayed content, drafts and media when changing accounts or workspaces.
 

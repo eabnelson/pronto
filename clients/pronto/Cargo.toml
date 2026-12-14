@@ -1,0 +1,13 @@
+[package]
+name = "social-feed"
+description = "The social feed client shared by the three platform entry points."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+feed-ui.workspace = true
+rune.workspace = true
+
+[lints]
+workspace = true

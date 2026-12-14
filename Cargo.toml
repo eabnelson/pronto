@@ -1,12 +1,12 @@
 # The native and canvas clients: one Rust workspace drawn with Rune, for macOS, iOS and the web.
-# The Hono web host (apps/web) and the workspace server (apps/server) stay TypeScript.
+# The Hono web host (adapter/web) and the workspace server (adapter/server) stay TypeScript.
 [workspace]
 resolver = "3"
 members = [
-    "apps/canvas", "apps/ios", "apps/mac",
-    "crates/zo-model", "crates/zo-client", "crates/zo-sync",
-    "crates/feed-model", "crates/feed-widgets", "crates/feed-client", "crates/feed-core",
-    "crates/ui-kit", "crates/feed-ui", "crates/client-views",
+    "clients/pronto", "clients/pronto/canvas", "clients/pronto/ios", "clients/pronto/mac", "clients/views",
+    "framework/zo-model", "framework/zo-client", "framework/zo-sync",
+    "framework/feed-model", "framework/feed-widgets", "framework/feed-client", "framework/feed-core",
+    "framework/ui-kit", "framework/feed-ui",
 ]
 
 [workspace.package]
@@ -15,13 +15,14 @@ license = "MIT"
 version = "0.1.0"
 
 [workspace.dependencies]
-client-views = { path = "crates/client-views" }
-feed-core = { path = "crates/feed-core" }
-ui-kit = { path = "crates/ui-kit" }
-zo-sync = { path = "crates/zo-sync" }
-zo-client = { path = "crates/zo-client" }
-feed-widgets = { path = "crates/feed-widgets" }
-zo-model = { path = "crates/zo-model" }
+client-views = { path = "clients/views" }
+social-feed = { path = "clients/pronto" }
+feed-core = { path = "framework/feed-core" }
+ui-kit = { path = "framework/ui-kit" }
+zo-sync = { path = "framework/zo-sync" }
+zo-client = { path = "framework/zo-client" }
+feed-widgets = { path = "framework/feed-widgets" }
+zo-model = { path = "framework/zo-model" }
 # Rune and rune-kit at one revision: the one OpenCode's Rune app ships with
 # (github.com/anomalyco/opencode-rune). Every [patch.crates-io] entry below stays at the same one
 # (scripts/check-rune-pin.sh checks it). Before moving it, run the iOS app in the Simulator: the
@@ -30,9 +31,9 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27e
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "29ae84f4eb1dff7ffb27ec4bc4f7e371614b82d2", features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-feed-client = { path = "crates/feed-client" }
-feed-model = { path = "crates/feed-model" }
-feed-ui = { path = "crates/feed-ui" }
+feed-client = { path = "framework/feed-client" }
+feed-model = { path = "framework/feed-model" }
+feed-ui = { path = "framework/feed-ui" }
 
 [patch.crates-io]
 # Rune builds on its own copies of these crates (each one as published plus a patch kept in the

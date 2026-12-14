@@ -24,7 +24,7 @@ Move a thread by changing its Space through the adapter. Recheck destination acc
 
 ## Capabilities and compatibility
 
-The [contract](../packages/contracts/src/workspace.ts) declares the adapter protocol version, optional features and the maximum live history window. The Function advertises the protocol in health and feed responses. In Rust, check `feed.protocol.supports(Feature::Typing)` before sending a typing action. Feature availability and a particular person's permission are separate checks.
+The [contract](../contracts/api/src/workspace.ts) declares the adapter protocol version, optional features and the maximum live history window. The Function advertises the protocol in health and feed responses. In Rust, check `feed.protocol.supports(Feature::Typing)` before sending a typing action. Feature availability and a particular person's permission are separate checks.
 
 | Feature | Client behavior |
 | --- | --- |
@@ -42,7 +42,7 @@ The adapter computes digests after access checks. An unchanged digest keeps the 
 
 ## Evolving the protocol
 
-1. Add a feature name in `packages/contracts/src/workspace.ts` and its action or wire shape in `packages/contracts/src/studio.ts`. Retain the protocol version for additive changes. Introduce a new version only with an explicit migration plan.
+1. Add a feature name in `contracts/api/src/workspace.ts` and its action or wire shape in `contracts/api/src/studio.ts`. Retain the protocol version for additive changes. Introduce a new version only with an explicit migration plan.
 2. Run `bun run generate:contract`. Review and commit the generated Rust feature enum, version and limit with the contract. Complex post, widget and permission models stay hand-written.
-3. Exercise missing, unknown and supported feature responses in `crates/feed-core/tests/workspace.rs`. Test new authorization rules against multiple callers in `apps/server/test/server.test.ts`. Run the client, adapter, integration and previous-version checks from the [maintenance guide](maintaining-clients.md).
+3. Exercise missing, unknown and supported feature responses in `framework/feed-core/tests/workspace.rs`. Test new authorization rules against multiple callers in `adapter/server/test/server.test.ts`. Run the client, adapter, integration and previous-version checks from the [maintenance guide](maintaining-clients.md).
 4. Deploy compatible adapter behavior before requiring it in clients. Zo Cloud action versions, this protocol version and the installed Function's build mark are independent.

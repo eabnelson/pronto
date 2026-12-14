@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds, signs, validates, and uploads Pronto for iOS (apps/ios) to App Store Connect TestFlight.
+# Builds, signs, validates, and uploads Pronto for iOS (clients/pronto/ios) to App Store Connect TestFlight.
 #
 # Usage:
 #   scripts/ios-testflight                  # build, validate, and upload next build number
@@ -109,7 +109,7 @@ fi
 
 # Query App Store Connect for the next available build number when not specified.
 if [ -z "$BUILD_NUMBER" ]; then
-  BUILD_NUMBER="$(cd "$ROOT/apps/web" && ASC_KEY_ID="$ASC_KEY_ID" ASC_ISSUER_ID="$ASC_ISSUER_ID" ASC_KEY_PATH="$ASC_KEY_PATH" ASC_APP_ID="$ASC_APP_ID" bun -e '
+  BUILD_NUMBER="$(cd "$ROOT/adapter/web" && ASC_KEY_ID="$ASC_KEY_ID" ASC_ISSUER_ID="$ASC_ISSUER_ID" ASC_KEY_PATH="$ASC_KEY_PATH" ASC_APP_ID="$ASC_APP_ID" bun -e '
     import { readFileSync } from "node:fs";
     import { SignJWT, importPKCS8 } from "jose";
     const key = await importPKCS8(readFileSync(process.env.ASC_KEY_PATH!, "utf8"), "ES256");
@@ -172,7 +172,7 @@ if [ -f "$SIGN_KEYCHAIN" ]; then
   KEYCHAIN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
 fi
 
-ZO_FEED_URL="$ORIGIN" "$ROOT/scripts/ios-app" "$ROOT/apps/ios" \
+ZO_FEED_URL="$ORIGIN" "$ROOT/scripts/ios-app" "$ROOT/clients/pronto/ios" \
   --target device \
   --release \
   --name Pronto \
@@ -181,7 +181,7 @@ ZO_FEED_URL="$ORIGIN" "$ROOT/scripts/ios-app" "$ROOT/apps/ios" \
   --version "$MARKETING_VERSION" \
   --build-number "$BUILD_NUMBER" \
   --deployment-target 16.0 \
-  --icon "$ROOT/apps/ios/Assets.xcassets" \
+  --icon "$ROOT/clients/pronto/ios/Assets.xcassets" \
   --provisioning-profile "$PROVISIONING_PROFILE" \
   --entitlements "$ENTITLEMENTS" \
   --sign "$SIGN_IDENTITY" \

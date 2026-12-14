@@ -1,0 +1,25 @@
+# Zo adapter
+
+The adapter gives clients one workspace API. A Space, a root post and its replies have stable IDs across clients. The [workspace protocol](../docs/workspace-protocol.md) describes their meaning and how readers negotiate features.
+
+## Follow a post
+
+1. The app sends `studio.post.create` to `POST /api/studio/actions`. The [Hono gateway](web/src/server-app.ts) verifies the session and selects a workspace. [Workspace forwarding](web/src/server/workspace.ts) supplies the viewer's agent visibility and handles resource previews with that viewer's access.
+2. The [installed Zo Function](server/src/function.ts) authenticates the caller. The [action envelope](server/src/envelope.ts) and [workspace logic](server/src/core.ts) validate the operation, enforce Space access and apply it to the workspace's Zo Database. Attachments use Zo file storage. Keep retry IDs stable.
+3. A committed write advances the revision. The gateway [live stream](web/src/server/live.ts) hints that readers should refresh. Each client reads its authorized page again. Matching digests and post versions let the server omit unchanged data.
+
+## Choose a package
+
+| Directory | Change here |
+| --- | --- |
+| [web](web/) | Sign-in, workspace selection, setup, updates, live events, resource previews and serving the web client. This package also carries the product website, public assets and help content. |
+| [server](server/) | Space roles, posts, threads, agent turns, widgets, channels, MCP and database migrations inside Zo |
+| [channels](channels/) | Optional messaging relays and the helper bundled with the Mac app |
+| [local-agent](local-agent/) | Optional local agent connector |
+| [media-metadata](media-metadata/) | Media parsing used by the gateway |
+
+## Develop and ship
+
+Run commands from the repository root. Use `bun install --frozen-lockfile` and `bun run --cwd adapter/web env` once, then `ZO_FEED_LOCAL=1 bun run dev`. Local mode uses an in-memory workspace. For the browser, [build the canvas](../clients/pronto/README.md) first. For an automated end-to-end run, use `bun run check:integration`.
+
+For a new Zo release, follow [Zo compatibility](../docs/zo-compatibility.md). For a wire change, start with [contracts](../contracts/README.md). Run `bun run check:adapter` and `bun run check:previous` before a release. The gateway build bundles the Function. A production owner read can then trigger a code-only update. Changes to grants, workspace resources or migration state need the [maintenance procedure](../docs/maintaining-clients.md#automatic-adapter-updates).

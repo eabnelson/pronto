@@ -11,19 +11,19 @@
   <text x="28" y="34" class="t" font-size="11" font-weight="700" letter-spacing="1.1" fill="#71717a">CLIENTS</text>
   <rect x="28" y="44" width="204" height="62" rx="12" fill="#ffffff" stroke="#e4e4e7"/>
   <text x="44" y="70" class="t" font-size="14" font-weight="700" fill="#0b0b0d">macOS</text>
-  <text x="44" y="89" class="m" font-size="11" fill="#71717a">apps/mac · Metal</text>
+  <text x="44" y="89" class="m" font-size="11" fill="#71717a">clients/pronto/mac</text>
 
   <rect x="248" y="44" width="204" height="62" rx="12" fill="#ffffff" stroke="#e4e4e7"/>
   <text x="264" y="70" class="t" font-size="14" font-weight="700" fill="#0b0b0d">iOS &amp; iPadOS</text>
-  <text x="264" y="89" class="m" font-size="11" fill="#71717a">apps/ios · Metal + Share</text>
+  <text x="264" y="89" class="m" font-size="11" fill="#71717a">clients/pronto/ios</text>
 
   <rect x="468" y="44" width="204" height="62" rx="12" fill="#ffffff" stroke="#e4e4e7"/>
   <text x="484" y="70" class="t" font-size="14" font-weight="700" fill="#0b0b0d">Web Canvas</text>
-  <text x="484" y="89" class="m" font-size="11" fill="#71717a">apps/canvas · wasm32/WebGPU</text>
+  <text x="484" y="89" class="m" font-size="11" fill="#71717a">clients/pronto/canvas</text>
 
   <rect x="688" y="44" width="204" height="62" rx="12" fill="#ffffff" stroke="#e4e4e7"/>
   <text x="704" y="70" class="t" font-size="14" font-weight="700" fill="#0b0b0d">Web Host &amp; Docs</text>
-  <text x="704" y="89" class="m" font-size="11" fill="#71717a">apps/web · OAuth + /docs</text>
+  <text x="704" y="89" class="m" font-size="11" fill="#71717a">adapter/web · OAuth</text>
 
   <!-- Connector arrows -->
   <line x1="130" y1="106" x2="130" y2="132" stroke="#d4d4d8" stroke-width="1.5"/>
@@ -32,8 +32,8 @@
 
   <!-- Layer 2: Shared Rust + Rune Crates -->
   <rect x="28" y="132" width="644" height="68" rx="12" fill="#eff6ff" stroke="#93c5fd"/>
-  <text x="44" y="156" class="t" font-size="13.5" font-weight="700" fill="#0b0b0d">Shared Rust + Rune UI &amp; Client</text>
-  <text x="44" y="177" class="m" font-size="11.5" fill="#1d4ed8">crates/feed-ui   ·   crates/feed-client   ·   crates/feed-model</text>
+  <text x="44" y="156" class="t" font-size="13.5" font-weight="700" fill="#0b0b0d">Zo client framework · Rust and Rune</text>
+  <text x="44" y="177" class="m" font-size="11.5" fill="#1d4ed8">framework/feed-ui   ·   framework/feed-core   ·   framework/zo-client</text>
 
   <!-- Local Bridges on right -->
   <rect x="688" y="132" width="204" height="68" rx="12" fill="#f0fdf4" stroke="#86efac"/>
@@ -48,7 +48,7 @@
 
   <!-- Layer 3: Workspace-Owned Backend -->
   <rect x="28" y="236" width="864" height="92" rx="12" fill="#ffffff" stroke="#d4d4d8"/>
-  <text x="46" y="262" class="t" font-size="14" font-weight="700" fill="#0b0b0d">Your Zo Workspace (apps/server)</text>
+  <text x="46" y="262" class="t" font-size="14" font-weight="700" fill="#0b0b0d">Zo workspace · adapter/server</text>
   <text x="46" y="282" class="t" font-size="12" fill="#52525b">Every Space, Post, reply, upload, widget, and agent turn lives inside your workspace — zero central database.</text>
   <rect x="46" y="294" width="174" height="22" rx="6" fill="#f4f4f5"/>
   <text x="58" y="309" class="m" font-size="10.5" fill="#27272a">Zo Function + Database</text>

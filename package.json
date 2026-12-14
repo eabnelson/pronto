@@ -8,23 +8,23 @@
     "node": ">=22"
   },
   "workspaces": [
-    "apps/*",
-    "packages/*"
+    "adapter/*",
+    "contracts/*"
   ],
   "scripts": {
-    "dev": "bun run --cwd apps/web dev",
-    "build": "bun run --cwd apps/web build",
-    "start": "bun run --cwd apps/web start",
-    "typecheck": "bun run --cwd apps/web typecheck",
+    "dev": "bun run --cwd adapter/web dev",
+    "build": "bun run --cwd adapter/web build",
+    "start": "bun run --cwd adapter/web start",
+    "typecheck": "bun run --cwd adapter/web typecheck",
     "create-client": "bun scripts/create-client.ts",
     "generate:contract": "bun scripts/client-contract.ts",
-    "bench:feed": "bun run --cwd apps/web prepare:gen && bun --no-env-file apps/web/scripts/bench-feed.ts",
-    "bench:refresh": "bun --no-env-file apps/server/scripts/bench-refresh.ts",
+    "bench:feed": "bun run --cwd adapter/web prepare:gen && bun --no-env-file adapter/web/scripts/bench-feed.ts",
+    "bench:refresh": "bun --no-env-file adapter/server/scripts/bench-refresh.ts",
     "check:client": "scripts/check-rune-pin.sh && cargo test --workspace --locked",
     "check:adapter": "scripts/check-adapter.sh",
     "check:previous": "scripts/check-previous.sh",
-    "check:integration": "bun run --cwd apps/web prepare:gen && cargo test -p feed-core --locked --test local -- --ignored",
-    "zo:check": "bun apps/web/scripts/zo-compat.ts",
+    "check:integration": "bun run --cwd adapter/web prepare:gen && cargo test -p feed-core --locked --test local -- --ignored",
+    "zo:check": "bun adapter/web/scripts/zo-compat.ts",
     "format": "prettier --write --list-different .",
     "format:check": "prettier --check ."
   },

@@ -8,7 +8,7 @@ We do not accept AI-generated security reports. Automated slop submissions waste
 
 ### Overview
 
-Pronto is a private, agent-native social feed with native macOS (`apps/mac`), iOS (`apps/ios`), and WebGPU browser (`apps/canvas` / `apps/web`) clients backed by a workspace-owned server (`apps/server`) running inside your Zo workspace.
+Pronto is a private, agent-native social feed with native macOS (`clients/pronto/mac`), iOS (`clients/pronto/ios`), and WebGPU browser (`clients/pronto/canvas` / `adapter/web`) clients backed by a workspace-owned server (`adapter/server`) running inside your Zo workspace.
 
 - **Workspace-owned data:** Every Space, Post, reply, upload, interactive widget, and agent turn lives in your Zo workspace's database and Knowledge folder. There is no central multi-tenant feed database.
 - **Authentication:** Web sign-in uses encrypted HTTP-only AES-256-GCM cookies (`ZO_FEED_SESSION_SECRET`, 32+ random characters required). Native macOS and iOS apps use RFC 8252 OAuth 2.0 with PKCE (`S256`) and store sealed tokens in the OS Keychain.
@@ -17,7 +17,7 @@ Pronto is a private, agent-native social feed with native macOS (`apps/mac`), iO
 
 ### Local Agents & Channels (No Sandbox)
 
-Pronto's optional local daemons (`packages/local-agent` and `packages/channels`) run directly on your machine with your user account's permissions:
+Pronto's optional local daemons (`adapter/local-agent` and `adapter/channels`) run directly on your machine with your user account's permissions:
 
 - **`pronto-agent`** connects local coding harnesses (Claude Code, Codex, Gemini, or custom MCP clients) to your Pronto workspace. It does **not** sandbox those agents — file, shell, and tool permissions remain controlled by the underlying agent harness and your OS account.
 - **`pronto-channel`** (and Pronto for Mac's bundled helper) reads local iMessage or WhatsApp databases only after you explicitly grant macOS Full Disk Access, Contacts, and Messages Automation permissions, and only forwards conversations matching your configured trigger tags (`#pronto`, `@pronto`, etc.).

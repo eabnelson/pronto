@@ -2,18 +2,33 @@
 
 Pronto is the first client. A Space is the shared unit of organization. One root post can appear as a feed entry, a chat message or a board card. Replies, widget state and access follow that same thread. A second view can use the same workspace installation and IDs.
 
+## Upgrade an existing checkout
+
+Run commands from the repository root. Keep local secrets out of Git. If you previously created `apps/web/.env.local`, move it to `adapter/web/.env.local` without overwriting an existing file. Run `bun install --frozen-lockfile` to refresh workspace links. Rebuild generated browser assets with `scripts/build-canvas.sh`, then run `bun run build`.
+
+| Previous source | Current source |
+| --- | --- |
+| `apps/web`, `apps/server` | `adapter/web`, `adapter/server` |
+| `packages/channels`, `packages/local-agent`, `packages/media-metadata` | Same package names under `adapter/` |
+| `packages/contracts`, `packages/live`, `packages/coordination` | `contracts/api`, `contracts/live`, `contracts/coordination` |
+| `crates/client-views` | `clients/views` |
+| Other `crates/*` | Same crate names under `framework/` |
+| `apps/mac`, `apps/ios`, `apps/canvas` | Same platform names under `clients/pronto/` |
+
+Existing Cargo and Bun package names are unchanged. Update scripts and IDE paths that refer to source directories. The new [social home](../clients/pronto/src/lib.rs) uses the same view interface as the [developer templates](rust-clients.md). The move requires no database migration, new grants or workspace reset.
+
 ## Choose the smallest change
 
 Run `bun install --frozen-lockfile` first. Use the pinned Rust toolchain on a Mac with Xcode for the native checks.
 
 | Change | Start here | Run from the repository root |
 | --- | --- | --- |
-| Layout, interactions, rendering or a new Rune view | [Client guide](rust-clients.md) and [registry](../crates/client-views/src/lib.rs) | `bun run check:client` |
-| Zo API, resource lookup, grants, workspace logic or schema | [Zo requests](../packages/contracts/src/zo.ts), [web host](../apps/web/src/server/workspace.ts) and [Function](../apps/server/src/function.ts) | `bun run check:adapter` |
-| A new action, response field, sync change or updated workspace behavior | [Contracts](../packages/contracts/src/studio.ts), [Rust requests](../crates/feed-client/src/lib.rs) and [client state](../crates/feed-core/src/lib.rs) | Both checks above, then `bun run check:integration` |
+| Layout, interactions, rendering or a new Rune view | [Client guide](rust-clients.md) and [registry](../clients/views/src/lib.rs) | `bun run check:client` |
+| Zo API, resource lookup, grants, workspace logic or schema | [Zo requests](../contracts/api/src/zo.ts), [web host](../adapter/web/src/server/workspace.ts) and [Function](../adapter/server/src/function.ts) | `bun run check:adapter` |
+| A new action, response field, sync change or updated workspace behavior | [Contracts](../contracts/api/src/studio.ts), [Rust requests](../framework/feed-client/src/lib.rs) and [client state](../framework/feed-core/src/lib.rs) | Both checks above, then `bun run check:integration` |
 | A Zo release or daily compatibility alert | [Zo release checklist](zo-compatibility.md) | `bun run zo:check` |
 
-The [integration test](../crates/feed-core/tests/local.rs) starts a temporary loopback server with an in-memory workspace. It exercises the actual Rust requests, web host, server, live stream, retry deduplication, shared checklist and replies. It uses three independent clients for the same sample identity. It cannot verify deployed OAuth, policy grants or multi-user access.
+The [integration test](../framework/feed-core/tests/local.rs) starts a temporary loopback server with an in-memory workspace. It exercises the actual Rust requests, web host, server, live stream, retry deduplication, shared checklist and replies. It uses three independent clients for the same sample identity. It cannot verify deployed OAuth, policy grants or multi-user access.
 
 Run `bun run check:previous` before shipping an adapter or client protocol change. The [compatibility script](../scripts/check-previous.sh) extracts the reviewed pre-protocol host and Function from Git into a temporary directory, installs their pinned dependencies and runs today's Rust integration test against them. It requires the archived commit in local Git history. Desktop CI runs both adapter generations. Keep the legacy pin while those installations remain supported.
 
@@ -31,30 +46,36 @@ Each Function instance keeps up to 2 MiB of inline Space images. Postgres omits 
 
 ## Follow a request
 
-1. A Rune view renders a `FeedState` and calls methods on `State`. [The shared host](../crates/feed-ui/src/link.rs) drives timers, transport and redraws. [Workspace](../crates/feed-core/src/lib.rs) owns read scopes, stale response handling and queued submissions. Retry the original client ID.
-2. `feed-client` encodes a client action such as `studio.post.create`. `zo-client` carries it to [the web host](../apps/web/src/server-app.ts) at `POST /api/studio/actions`. The Rust client speaks the app protocol. Keep Zo Cloud action versions and credentials out of views.
-3. The host checks the session and workspace. It resolves [Zo resources](../apps/web/src/server/resources.ts) with the viewer's access and forwards workspace operations to the installed Function. [The server](../apps/server/src/core.ts) maps studio action names to workspace handlers, checks access and writes feed-specific data to a Zo Database.
+1. A Rune view renders a `FeedState` and calls methods on `State`. [The shared host](../framework/feed-ui/src/link.rs) drives timers, transport and redraws. [Workspace](../framework/feed-core/src/lib.rs) owns read scopes, stale response handling and queued submissions. Retry the original client ID.
+2. `feed-client` encodes a client action such as `studio.post.create`. `zo-client` carries it to [the web host](../adapter/web/src/server-app.ts) at `POST /api/studio/actions`. The Rust client speaks the app protocol. Keep Zo Cloud action versions and credentials out of views.
+3. The host checks the session and workspace. It resolves [Zo resources](../adapter/web/src/server/resources.ts) with the viewer's access and forwards workspace operations to the installed Function. [The server](../adapter/server/src/core.ts) maps studio action names to workspace handlers, checks access and writes feed-specific data to a Zo Database.
 4. A change on `/api/live/events` tells a client to refresh its current scope and open thread. The next authenticated read determines what that viewer can see. A live notification can arrive before the write response.
 
 ## Keep the client current
 
-- Start with a view when you only need a different presentation. Run the [standalone Inbox](../apps/mac/examples/inbox.rs) with `cargo run -p zo-feed-mac --example inbox`. It uses sample data. For a separate UI toolkit, reuse `feed-core` directly.
+- Start with a view when you only need a different presentation. Run the [standalone Inbox](../clients/pronto/mac/examples/inbox.rs) with `cargo run -p zo-feed-mac --example inbox`. It uses sample data. For a separate UI toolkit, reuse `feed-core` directly.
 - Put reusable widgets and resource rendering in the shared crates. Keep launch configuration and platform services in the hosts. If upgrading Rune, change the Rune dependencies and patches together in [Cargo.toml](../Cargo.toml), refresh the lockfile and review the diff.
 - Run `bun run check:client` for the Rune pin, Rust tests and examples. Exercise the changed interaction at phone and desktop widths. Check the sample workspace and the local adapter path separately.
-- Rebuild each affected target. Use `scripts/mac-app --release` for macOS, `scripts/ios-app apps/ios --target sim --no-sign` for the simulator build and `scripts/build-canvas.sh` followed by `bun run build` for web. Web host builds alone do not compile the Rust canvas. Use the existing signed release process for distribution. A presentation change needs no workspace migration.
+- Rebuild each affected target. Use `scripts/mac-app --release` for macOS, `scripts/ios-app clients/pronto/ios --target sim --no-sign` for the simulator build and `scripts/build-canvas.sh` followed by `bun run build` for web. Web host builds alone do not compile the Rust canvas. Use the existing signed release process for distribution. A presentation change needs no workspace migration.
+
+## Build and release the web client
+
+1. From a clean shell with `ZO_FEED_STANDALONE` unset, run `scripts/build-canvas.sh` and `bun run build`. Check that `adapter/web/public/app/app_bg.wasm` and `adapter/web/api/index.mjs` exist. The WebAssembly files and server bundle are generated and ignored by Git.
+2. Deploy from the repository root with the existing linked Vercel project. The configured project root is still `apps/web`. Its [deployment configuration](../apps/web/vercel.json) installs from the repository root and [stages the API and static assets](../scripts/stage-web.sh). Keep parent-directory access enabled. The [upload exclusions](../.vercelignore) omit native sources and local credentials. The build fails if the upload lacks the prebuilt canvas. Use `bash scripts/stage-web.sh` to check this locally before deploying.
+3. Check the production home page, sample page, sign-in and an authorized feed read on the test workspace. Confirm Workspace health and an existing thread before distributing dependent native builds. A web rollback changes the gateway and browser app. A Function already installed in Zo has a separate deployment lifecycle.
 
 ## Keep the adapter current
 
 1. Check whether Zo already supplies the data, permission or event. Reuse Zo identities, resources, tags and grants. Keep the mapping from local Spaces to a future Zo organizing resource behind the adapter so existing thread IDs and visibility survive.
-2. For a Zo API change, follow the [release checklist](zo-compatibility.md). The web host, installed Function and local agent share [version pins](../packages/contracts/src/zo.ts) but run with different credentials. Review each affected caller. If the client response can stay stable, ship just the affected components.
-3. For a client-facing change, define the wire shape in `packages/contracts` first. Update validation and handlers, Rust models and request parsing, then the view. Make new fields optional or defaultable and gate controls on available capabilities. Test old responses and older client requests. Keep existing clients usable while owners upgrade.
-4. Put additive, rerunnable database changes in [schema.ts](../apps/server/src/schema.ts). Check grants and setup in [setup-core.ts](../apps/web/src/server/setup-core.ts). Run `bun run check:adapter` for the offline catalog, typechecks, tests and host build. Run `bun run check:integration` for behavior that crosses the boundary.
-5. The web build [bundles the Function](../apps/server/scripts/template.ts) and computes `SERVER_DIGEST`. Setup derives an install mark from that digest and `SETUP_REVISION`. Bump the revision for installer-only changes that existing workspaces need, such as revised grants. A new Function bundle already changes the digest. Never edit generated templates.
+2. For a Zo API change, follow the [release checklist](zo-compatibility.md). The web host, installed Function and local agent share [version pins](../contracts/api/src/zo.ts) but run with different credentials. Review each affected caller. If the client response can stay stable, ship just the affected components.
+3. For a client-facing change, define the wire shape in `contracts/api` first. Update validation and handlers, Rust models and request parsing, then the view. Make new fields optional or defaultable and gate controls on available capabilities. Test old responses and older client requests. Keep existing clients usable while owners upgrade.
+4. Put additive, rerunnable database changes in [schema.ts](../adapter/server/src/schema.ts). Check grants and setup in [setup-core.ts](../adapter/web/src/server/setup-core.ts). Run `bun run check:adapter` for the offline catalog, typechecks, tests and host build. Run `bun run check:integration` for behavior that crosses the boundary.
+5. The web build [bundles the Function](../adapter/server/scripts/template.ts) and computes `SERVER_DIGEST`. Setup derives an install mark from that digest and `SETUP_REVISION`. Bump the revision for installer-only changes that existing workspaces need, such as revised grants. A new Function bundle already changes the digest. Never edit generated templates.
 6. Ship the backward-compatible host and installer first. Open the test workspace feed as its owner. Check **Settings → Workspace health** for the new adapter version. For a manual upgrade choose **Update** or **Resume**. Verify **Ready**, existing threads, permitted and denied reads, a write and live delivery. Track and remove all test data. Distribute dependent clients once the older installation path is safe. Rebuild the local agent separately if its calls changed.
 
 ### Automatic adapter updates
 
-The production gateway checks for routine updates after a signed-in owner reads the feed on web, Mac or iOS. The [updater](../apps/web/src/server/auto-update.ts) runs in the background using that session. One successful upgrade serves every member of the workspace. Workspaces without an active owner keep their existing Function until an owner returns.
+The production gateway checks for routine updates after a signed-in owner reads the feed on web, Mac or iOS. The [updater](../adapter/web/src/server/auto-update.ts) runs in the background using that session. One successful upgrade serves every member of the workspace. Workspaces without an active owner keep their existing Function until an owner returns.
 
 The gateway checks Zo ownership and the installed configuration, stages the new Function and verifies an owner feed read before switching the website route. It checks the published version and attempts to restore the prior deployment if verification fails. Concurrent releases use Zo revision checks. Each gateway instance throttles repeat checks for the same person and workspace for 15 minutes. Short-lived sessions defer until a later read.
 

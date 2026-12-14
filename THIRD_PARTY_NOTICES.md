@@ -4,7 +4,7 @@ Pronto incorporates open-source software, fonts, and icons listed below. Origina
 
 ## Core Engines & Frameworks
 
-- **Rune** (`https://github.com/anomalyco/rune`) — MIT License, Anomaly. Powers Pronto's GPU-accelerated native UI across macOS, iOS, and WebGPU (`apps/mac`, `apps/ios`, `apps/canvas`). Parts of `scripts/ios-app` are adapted from Rune's MIT-licensed `scripts/ios-app`.
+- **Rune** (`https://github.com/anomalyco/rune`) — MIT License, Anomaly. Powers Pronto's GPU-accelerated native UI across macOS, iOS, and WebGPU (`clients/pronto/mac`, `clients/pronto/ios`, `clients/pronto/canvas`). Parts of `scripts/ios-app` are adapted from Rune's MIT-licensed `scripts/ios-app`.
 - **wgpu / naga** (`https://github.com/gfx-rs/wgpu`) — MIT / Apache-2.0
 - **taffy** (`https://github.com/DioxusLabs/taffy`) — MIT
 - **parley / skrifa / fontique** (`https://github.com/linebender/parley`) — MIT / Apache-2.0

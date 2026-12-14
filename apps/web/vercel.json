@@ -1,7 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "buildCommand": "bun run build",
+  "installCommand": "cd ../.. && bun install --frozen-lockfile",
+  "buildCommand": "bash ../../scripts/stage-web.sh",
   "outputDirectory": "public",
   "functions": {
     "api/index.mjs": {

@@ -9,7 +9,45 @@
         "typescript": "5.9.3",
       },
     },
-    "apps/server": {
+    "adapter/channels": {
+      "name": "@zo-feed/channels",
+      "version": "0.1.0",
+      "bin": {
+        "pronto-channel": "./src/cli.ts",
+      },
+      "dependencies": {
+        "@whiskeysockets/baileys": "^7.1.1",
+      },
+      "devDependencies": {
+        "@types/bun": "1.4.3",
+        "@types/node": "24.13.3",
+        "typescript": "5.9.3",
+      },
+    },
+    "adapter/local-agent": {
+      "name": "@zo-feed/local-agent",
+      "version": "0.1.0",
+      "bin": {
+        "pronto-agent": "./src/cli.ts",
+      },
+      "dependencies": {
+        "@zo-feed/contracts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "1.4.3",
+        "@types/node": "24.13.3",
+        "typescript": "5.9.3",
+      },
+    },
+    "adapter/media-metadata": {
+      "name": "@zo-feed/media-metadata",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@types/node": "24.13.3",
+        "typescript": "5.9.3",
+      },
+    },
+    "adapter/server": {
       "name": "@zo-feed/server",
       "version": "0.1.0",
       "dependencies": {
@@ -23,7 +61,7 @@
         "typescript": "5.9.3",
       },
     },
-    "apps/web": {
+    "adapter/web": {
       "name": "@zo-feed/web",
       "version": "0.1.0",
       "dependencies": {
@@ -45,22 +83,7 @@
         "typescript": "5.9.3",
       },
     },
-    "packages/channels": {
-      "name": "@zo-feed/channels",
-      "version": "0.1.0",
-      "bin": {
-        "pronto-channel": "./src/cli.ts",
-      },
-      "dependencies": {
-        "@whiskeysockets/baileys": "^7.1.1",
-      },
-      "devDependencies": {
-        "@types/bun": "1.4.3",
-        "@types/node": "24.13.3",
-        "typescript": "5.9.3",
-      },
-    },
-    "packages/contracts": {
+    "contracts/api": {
       "name": "@zo-feed/contracts",
       "version": "0.1.0",
       "dependencies": {
@@ -73,7 +96,7 @@
         "typescript": "5.9.3",
       },
     },
-    "packages/coordination": {
+    "contracts/coordination": {
       "name": "@zo-feed/coordination",
       "version": "0.1.0",
       "dependencies": {
@@ -84,7 +107,7 @@
         "typescript": "5.9.3",
       },
     },
-    "packages/live": {
+    "contracts/live": {
       "name": "@zo-feed/live",
       "version": "0.1.0",
       "dependencies": {
@@ -93,29 +116,6 @@
         "zod": "4.6.7",
       },
       "devDependencies": {
-        "typescript": "5.9.3",
-      },
-    },
-    "packages/local-agent": {
-      "name": "@zo-feed/local-agent",
-      "version": "0.1.0",
-      "bin": {
-        "pronto-agent": "./src/cli.ts",
-      },
-      "dependencies": {
-        "@zo-feed/contracts": "workspace:*",
-      },
-      "devDependencies": {
-        "@types/bun": "1.4.3",
-        "@types/node": "24.13.3",
-        "typescript": "5.9.3",
-      },
-    },
-    "packages/media-metadata": {
-      "name": "@zo-feed/media-metadata",
-      "version": "0.1.0",
-      "devDependencies": {
-        "@types/node": "24.13.3",
         "typescript": "5.9.3",
       },
     },
@@ -183,21 +183,21 @@
 
     "@whiskeysockets/baileys-core": ["@whiskeysockets/baileys-core@0.6.0", "", {}, "sha512-vwbKQev3e6WhUSzpCvA8oe+t1+/BQ1apWtFFVQt31NJveorjv/Fi8e03bqhTFXxgivTeUb/rBunICxBmV4Z+OQ=="],
 
-    "@zo-feed/channels": ["@zo-feed/channels@workspace:packages/channels"],
+    "@zo-feed/channels": ["@zo-feed/channels@workspace:adapter/channels"],
 
-    "@zo-feed/contracts": ["@zo-feed/contracts@workspace:packages/contracts"],
+    "@zo-feed/contracts": ["@zo-feed/contracts@workspace:contracts/api"],
 
-    "@zo-feed/coordination": ["@zo-feed/coordination@workspace:packages/coordination"],
+    "@zo-feed/coordination": ["@zo-feed/coordination@workspace:contracts/coordination"],
 
-    "@zo-feed/live": ["@zo-feed/live@workspace:packages/live"],
+    "@zo-feed/live": ["@zo-feed/live@workspace:contracts/live"],
 
-    "@zo-feed/local-agent": ["@zo-feed/local-agent@workspace:packages/local-agent"],
+    "@zo-feed/local-agent": ["@zo-feed/local-agent@workspace:adapter/local-agent"],
 
-    "@zo-feed/media-metadata": ["@zo-feed/media-metadata@workspace:packages/media-metadata"],
+    "@zo-feed/media-metadata": ["@zo-feed/media-metadata@workspace:adapter/media-metadata"],
 
-    "@zo-feed/server": ["@zo-feed/server@workspace:apps/server"],
+    "@zo-feed/server": ["@zo-feed/server@workspace:adapter/server"],
 
-    "@zo-feed/web": ["@zo-feed/web@workspace:apps/web"],
+    "@zo-feed/web": ["@zo-feed/web@workspace:adapter/web"],
 
     "async-mutex": ["async-mutex@0.5.0", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-1A94B18jkJ3DYq284ohPxoXbfTA5HsQ7/Mf4DEhcyLx3Bz27Rh59iScbB6EPiP+B+joue6YCxcMXSbFC1tZKwA=="],
 
