@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { runnerPath, type AgentConfig } from "./config";
 import { zoEnvironment } from "./owner";
+import type { SharedScope } from "./mcp-stdio";
 
 export type TurnAttachment = {
   name: string;
@@ -20,6 +21,7 @@ export type TurnRunInput = {
   /** Path to this CLI entry so runtimes can spawn the stdio pronto-zo-mcp bridge when Zo tools are enabled. */
   cliEntryPath: string;
   configPath: string;
+  scope?: SharedScope | null;
   ownerEnv?: NodeJS.ProcessEnv;
   /** True when answering a channel chat that contains non-workspace guests: forces hard single-Space containment. */
   guestMode?: boolean;
@@ -76,12 +78,13 @@ async function prepareAttachmentDirs(dir: string, inbound: TurnAttachment[] = []
 }
 
 async function collectOutputAttachments(outDir: string): Promise<TurnAttachment[]> {
+  if (!(await lstat(outDir).catch(() => null))?.isDirectory()) return [];
   const names = await readdir(outDir).catch(() => []);
   const out: TurnAttachment[] = [];
   for (const name of names.slice(0, 4)) {
     const full = join(outDir, name);
-    const info = await stat(full).catch(() => null);
-    if (!info || !info.isFile() || info.size === 0 || info.size > MAX_OUT_FILE_BYTES) continue;
+    const info = await lstat(full).catch(() => null);
+    if (!info || !info.isFile() || info.nlink !== 1 || info.size === 0 || info.size > MAX_OUT_FILE_BYTES) continue;
     const bytes = await readFile(full);
     out.push({
       name,
@@ -92,29 +95,23 @@ async function collectOutputAttachments(outDir: string): Promise<TurnAttachment[
   return out;
 }
 
-function mcpConfigObject(
-  config: AgentConfig,
-  cliEntryPath: string,
-  configPath: string,
-  guestMode: boolean,
-  boundSpaceId?: string | null,
-) {
+// Pass the restriction as part of the bridge command. Model CLIs can filter
+// inherited environment variables before launching stdio servers.
+function bridgeArgs(input: TurnRunInput) {
+  const scope = input.scope;
+  return scope
+    ? [input.cliEntryPath, "shared-mcp", input.configPath, scope.spaceId, scope.rootId, scope.guest ? "guest" : "member"]
+    : [input.cliEntryPath, "mcp", input.configPath];
+}
+
+function mcpConfigObject(config: AgentConfig, input: TurnRunInput) {
   const mcpUrl = `${config.endpoint.replace(/\/+$/u, "")}/mcp`;
-  if (config.zoToken || guestMode || boundSpaceId) {
-    // Use the local stdio MCP bridge so workspace turns get Zo tools and guest turns strictly strip them.
+  if (config.zoToken || input.scope) {
     return {
       pronto: {
         type: "stdio",
         command: process.execPath,
-        args: [cliEntryPath, "mcp", configPath],
-        ...(guestMode || boundSpaceId
-          ? {
-              env: {
-                PRONTO_GUEST_MODE: "1",
-                ...(boundSpaceId ? { PRONTO_BOUND_SPACE_ID: boundSpaceId } : {}),
-              },
-            }
-          : {}),
+        args: bridgeArgs(input),
       },
     };
   }
@@ -189,7 +186,7 @@ export async function runClaudeTurn(config: AgentConfig, input: TurnRunInput): P
     await writeFile(
       mcpFile,
       JSON.stringify({
-        mcpServers: mcpConfigObject(config, input.cliEntryPath, input.configPath, contained, input.boundSpaceId),
+        mcpServers: mcpConfigObject(config, input),
       }),
       { mode: 0o600 },
     );
@@ -201,7 +198,10 @@ export async function runClaudeTurn(config: AgentConfig, input: TurnRunInput): P
           "--output-format",
           "json",
           "--tools",
-          "WebFetch,WebSearch,Read,Write,Bash",
+          "WebFetch,WebSearch",
+          "--no-session-persistence",
+          "--setting-sources",
+          "",
           "--disable-slash-commands",
           "--settings",
           JSON.stringify({ disableAllHooks: true }),
@@ -225,7 +225,7 @@ export async function runClaudeTurn(config: AgentConfig, input: TurnRunInput): P
       signal: input.signal,
       env: {
         CLAUDECODE: "",
-        ...(contained ? { PRONTO_GUEST_MODE: "1" } : {}),
+        ...(contained ? { PRONTO_GUEST_MODE: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
         ...(input.boundSpaceId ? { PRONTO_BOUND_SPACE_ID: input.boundSpaceId } : {}),
       },
     });
@@ -243,9 +243,12 @@ export async function runClaudeTurn(config: AgentConfig, input: TurnRunInput): P
 
 /** Runs one turn through Codex CLI (`codex exec`). */
 export async function runCodexTurn(config: AgentConfig, input: TurnRunInput): Promise<TurnRunOutput> {
-  const cmd = config.command || "codex";
+  const command = config.command || "codex";
   const mcpUrl = `${config.endpoint.replace(/\/+$/u, "")}/mcp`;
   const contained = Boolean(input.guestMode) || config.accessMode === "contained";
+  // On macOS Codex re-execs its own binary inside the filesystem sandbox.
+  // Resolve Homebrew's symlink so only the executable needs a read grant.
+  const cmd = contained ? await realpath(Bun.which(command, { PATH: runnerPath() }) ?? command) : command;
   return await inTempDir(async (dir) => {
     const prep =
       contained || (input.inboundAttachments && input.inboundAttachments.length > 0)
@@ -259,7 +262,7 @@ export async function runCodexTurn(config: AgentConfig, input: TurnRunInput): Pr
             "-c",
             `mcp_servers.pronto.command=${toml(process.execPath)}`,
             "-c",
-            `mcp_servers.pronto.args=${toml([input.cliEntryPath, "mcp", input.configPath])}`,
+            `mcp_servers.pronto.args=${toml(bridgeArgs(input))}`,
             "-c",
             'mcp_servers.pronto.default_tools_approval_mode="approve"',
           ]
@@ -288,8 +291,12 @@ export async function runCodexTurn(config: AgentConfig, input: TurnRunInput): Pr
           "--ephemeral",
           "--ignore-user-config",
           "--skip-git-repo-check",
-          "-s",
-          "workspace-write",
+          "--ignore-rules",
+          ...["apps", "plugins", "hooks", "goals", "multi_agent", "shell_tool", "unified_exec",
+            "view_image", "computer_use", "browser_use", "code_mode_host"].flatMap(name => ["--disable", name]),
+          "-c", 'default_permissions="pronto"',
+          "-c", `permissions.pronto.filesystem={":minimal"="read",${toml(cmd)}="read",":workspace_roots"={"."="write"}}`,
+          "-c", "permissions.pronto.network.enabled=false",
           "-C",
           cwd,
           ...mcpArgs,
@@ -303,7 +310,7 @@ export async function runCodexTurn(config: AgentConfig, input: TurnRunInput): Pr
       timeoutMs: DEFAULT_TIMEOUT_MS,
       signal: input.signal,
       env: {
-        PRONTO_AGENT_TOKEN: config.token,
+        ...(!contained ? { PRONTO_AGENT_TOKEN: config.token } : {}),
         ...(contained ? { PRONTO_GUEST_MODE: "1" } : {}),
         ...(input.boundSpaceId ? { PRONTO_BOUND_SPACE_ID: input.boundSpaceId } : {}),
       },
@@ -318,9 +325,16 @@ export async function runCodexTurn(config: AgentConfig, input: TurnRunInput): Pr
 }
 
 export async function runAgentTurn(config: AgentConfig, input: TurnRunInput): Promise<TurnRunOutput> {
+  if (input.scope || config.accessMode === "contained" || input.guestMode || input.boundSpaceId) {
+    if (!input.scope || config.zoOwner || config.accessMode !== "contained") throw new Error("Invalid shared turn.");
+    return dispatchTurn(config, {
+      ...input,
+      sessionId: null,
+      prompt: "This is a shared request. Use only the current Pronto thread. No owner or machine access is available.\n\n" + input.prompt,
+    });
+  }
   const owner = config.zoOwner;
   if (!owner) return dispatchTurn(config, input);
-  if (input.guestMode || input.boundSpaceId || config.accessMode !== "full") throw new Error("Owner access unavailable.");
   return inTempDir(async (dir) => {
     // An explicit profile stops the CLI from silently falling back to the enrolled machine.
     const cli = Bun.which("zo", { PATH: runnerPath() });
@@ -400,7 +414,7 @@ function runProcess(
     }
     const child = spawn(command, args, {
       cwd: options.cwd,
-      env: { ...(options.ownerEnv ?? (options.env?.PRONTO_GUEST_MODE ? zoEnvironment() : { ...process.env, PATH: runnerPath() })), ...options.env },
+      env: { ...(options.env?.PRONTO_GUEST_MODE ? sharedEnvironment() : options.ownerEnv ?? { ...process.env, PATH: runnerPath() }), ...options.env },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -445,4 +459,13 @@ function runProcess(
     if (options.input !== undefined) child.stdin.end(options.input);
     else child.stdin.end();
   });
+}
+
+function sharedEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: runnerPath() };
+  for (const key of ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SHELL",
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "GEMINI_API_KEY"]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
 }

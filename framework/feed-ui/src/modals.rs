@@ -2895,10 +2895,10 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
                 .child(
                     col().grow(1.0).shrink().min_w(0.0).gap(3.0)
                         .child(text("Zo owner access").font(t.ty.small_strong).color(t.text))
-                        .child(text(if st.owner_access {
-                            "Only your direct posts and replies can ask this agent to administer your workspace."
-                        } else {
-                            "Runs in contained mode without your Zo sign-in."
+                        .child(text(match (st.owner_access, st.runtime) {
+                            (false, _) => "All requests run without your Zo sign-in.",
+                            (true, AgentRuntime::Gemini) => "Only your direct Pronto posts and replies can use this agent.",
+                            (true, _) => "Only your direct Pronto posts and replies get owner access. Channel messages and other people’s requests run in separate, contained sessions.",
                         }).font(t.ty.small).color(t.muted).wrap()),
                 ),
         );

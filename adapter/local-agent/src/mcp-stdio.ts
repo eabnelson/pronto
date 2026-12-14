@@ -15,6 +15,25 @@ type JsonRpc = {
   params?: Record<string, unknown>;
 };
 
+export type SharedScope = { spaceId: string; rootId: string; guest: boolean };
+
+// A shared model must never be able to poll another mention, subscribe to events,
+// choose a different destination, or use the runner's Zo tools.
+const sharedTools = new Set(["pronto_thread_read", "pronto_post_create", "pronto_space_site_publish"]);
+function sharedCall(scope: SharedScope, name: string, raw: unknown) {
+  const args = (raw ?? {}) as Record<string, unknown>;
+  switch (name) {
+    case "pronto_thread_read":
+      return { postId: scope.rootId };
+    case "pronto_post_create":
+      return { destinationId: scope.spaceId, parentId: scope.rootId, text: args.text, widgets: args.widgets };
+    case "pronto_space_site_publish":
+      return { spaceId: scope.spaceId, parentId: scope.rootId, title: args.title, html: args.html };
+    default:
+      return null;
+  }
+}
+
 const ZO_TOOLS = [
   {
     name: "zo_kb_list",
@@ -251,12 +270,14 @@ export function createStdioMcpSession(
     write: (msg: unknown) => void;
     boundSpaceId?: string | null;
     allowZoTools?: boolean;
+    scope?: SharedScope | null;
     callRemote?: (payload: JsonRpc) => Promise<unknown>;
     minPollMs?: number;
   },
 ) {
-  const boundSpaceId = options.boundSpaceId ?? null;
-  const allowZoTools = options.allowZoTools ?? false;
+  const scope = options.scope;
+  const boundSpaceId = scope?.guest ? scope.spaceId : options.boundSpaceId ?? null;
+  const allowZoTools = !scope && !boundSpaceId && options.allowZoTools === true;
   const callRemote = options.callRemote ?? ((payload: JsonRpc) => callRemoteMcp(config, payload, boundSpaceId));
   const minPollMs = options.minPollMs ?? 1_000;
   const activeStreams = new Map<string, AbortController>();
@@ -369,6 +390,18 @@ export function createStdioMcpSession(
 
   const handleMessage = async (req: JsonRpc): Promise<void> => {
     const method = req.method ?? "";
+    if (scope) {
+      const deny = () => options.write({ jsonrpc: "2.0", id: req.id ?? null,
+        error: { code: -32601, message: "Unavailable in a shared turn." } });
+      if (method === "tools/call") {
+        const name = String(req.params?.name ?? "");
+        const args = sharedCall(scope, name, req.params?.arguments);
+        if (!args) return deny();
+        req = { ...req, params: { name, arguments: args } };
+      } else if (!["initialize", "ping", "notifications/initialized", "notifications/cancelled", "tools/list"].includes(method)) {
+        return deny();
+      }
+    }
     if (method === "notifications/initialized") return;
     if (method === "notifications/cancelled") {
       const targetId = req.params?.requestId;
@@ -403,7 +436,8 @@ export function createStdioMcpSession(
 
     if (method === "tools/list") {
       const remote = (await callRemote(req)) as { result?: { tools?: unknown[] } } | null;
-      const prontoTools = remote?.result?.tools ?? [];
+      const tools = remote?.result?.tools ?? [];
+      const prontoTools = scope ? tools.filter(tool => sharedTools.has((tool as { name: string }).name)) : tools;
       options.write({
         jsonrpc: "2.0",
         id: req.id ?? null,
@@ -456,7 +490,7 @@ export function createStdioMcpSession(
   return { handleMessage, stopAllStreams };
 }
 
-export async function runStdioMcp(config: AgentConfig): Promise<void> {
+export async function runStdioMcp(config: AgentConfig, scope: SharedScope | null = null): Promise<void> {
   const guestMode = process.env.PRONTO_GUEST_MODE === "1";
   const boundSpaceId = process.env.PRONTO_BOUND_SPACE_ID?.trim() || null;
   const allowZoTools = Boolean(config.zoToken) && !guestMode && !boundSpaceId;
@@ -464,7 +498,7 @@ export async function runStdioMcp(config: AgentConfig): Promise<void> {
   const write = (msg: unknown) => {
     if (msg !== null && msg !== undefined) process.stdout.write(`${JSON.stringify(msg)}\n`);
   };
-  const session = createStdioMcpSession(config, { write, boundSpaceId, allowZoTools });
+  const session = createStdioMcpSession(config, { write, boundSpaceId, allowZoTools, scope });
 
   try {
     for await (const line of rl) {

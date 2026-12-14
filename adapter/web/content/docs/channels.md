@@ -20,7 +20,7 @@ Workspace owners add channels from the **`+`** button next to **Channels** in th
 
 1. **Pick a channel** — choose **iMessage**, **WhatsApp**, or **Slack**.
 2. **Choose a trigger tag** — for example `@pronto` or `@cloud`. Mentioning this tag in any chat invokes your agent.
-3. **Pick primary & fallback agents** — choose a Zo agent, a contained local runner or Muse. Personal runners with Zo owner access decline channel requests, including fallbacks.
+3. **Pick primary & fallback agents** — choose a Zo agent, local runner or Muse. Codex and Claude with owner access use contained sessions for every channel message, including owner messages and fallbacks. Gemini owner runners decline channel requests.
 4. **Connect the host:**
    - **iMessage:** Open the channel in **Pronto for Mac** (`Pronto.app`), grant **Full Disk Access** (so the bundled `pronto-channel` helper can read `~/Library/Messages/chat.db`) and **Messages Automation** (so it can send replies), and toggle **Run iMessage in Pronto** on.
    - **WhatsApp:** Open the channel in **Pronto for Mac**, start the built-in relay, and scan the scannable QR code shown directly in the app from **WhatsApp → Linked Devices**.
@@ -54,7 +54,7 @@ If a direct or group chat includes a participant who isn't linked to a Zo worksp
 
 - **Pronto access.** Pronto limits the guest turn's feed context and chat-bound MCP tools to the conversation Space. Review any local tools or credentials you give a runner separately. Those permissions apply independently.
 - **Public mini-sites.** An agent can publish static HTML, CSS and JavaScript with `pronto_space_site_publish`. Only publish information intended for public access. A static page has no built-in shared state. Use a shared checklist for live checkmarks.
-- **Workspace chats.** When every participant is linked to a workspace member, the usual Space roles and Zo permissions apply.
+- **Workspace chats.** Linking a channel sender to an owner account does not give a channel message owner privileges. Use a direct Pronto post or reply to request workspace administration.
 
 ## Contacts & owner auto-detection
 

@@ -6,7 +6,7 @@ import {
   type AgentConfig,
 } from "./config";
 import { runAgentTurn, type TurnAttachment } from "./runtimes";
-import { checkOwnerTurn, verifyOwnerProfile } from "./owner";
+import { routeTurn, verifyOwnerProfile } from "./owner";
 
 export type PollTurn = {
   turnId: string;
@@ -125,20 +125,12 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
     const run = previous
       .catch(() => undefined)
       .then(async () => {
-        if (stopping) return;
-        const sessions = loadThreadSessions(config.id);
-        const sessionKey = config.zoOwner ? `owner:${config.zoOwner.id}:${turn.rootId}` : turn.rootId;
-        const existingSession = turn.isFollowUp && !turn.guestMode ? (sessions[sessionKey] ?? null) : null;
-        log(
-          config,
-          `Running turn ${turn.turnId} in #${turn.spaceName}${turn.guestMode ? " [guest-contained]" : ""} (thread ${turn.rootId.slice(0, 8)}${existingSession ? ", resuming" : ""})`,
-        );
         try {
-          const current = { ...config };
-          if (current.zoOwner) {
-            checkOwnerTurn(current, poll, turn);
-            await verifyOwnerProfile(current.workspaceId, current.zoOwner);
-          }
+          if (stopping) return;
+          const { config: current, sessionKey, scope } = routeTurn(config, poll, turn);
+          const existingSession = turn.isFollowUp && sessionKey ? loadThreadSessions(config.id)[sessionKey] ?? null : null;
+          log(config, `Running turn ${turn.turnId} [${current.zoOwner ? "owner" : current.accessMode}]`);
+          if (current.zoOwner) await verifyOwnerProfile(current.workspaceId, current.zoOwner);
           const out = await runAgentTurn(current, {
             prompt: turn.prompt,
             rootId: turn.rootId,
@@ -146,11 +138,12 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
             signal: controller.signal,
             cliEntryPath,
             configPath,
+            scope,
             guestMode: Boolean(turn.guestMode),
             boundSpaceId: turn.boundSpaceId ?? null,
             inboundAttachments: turn.inboundAttachments ?? [],
           });
-          if (out.sessionId && !turn.guestMode) saveThreadSession(config.id, sessionKey, out.sessionId);
+          if (out.sessionId && sessionKey) saveThreadSession(config.id, sessionKey, out.sessionId);
           const posted = await completeTurn(config, {
             turnId: turn.turnId,
             status: "answered",

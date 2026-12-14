@@ -84,7 +84,8 @@ Commands:
              [--zo-token <token>] [--install]
   access <id> Change access for an existing runner
   Local create, connect and access accept --access owner (default), contained or full.
-  Owner uses your Zo CLI sign-in for your direct Pronto posts. Choose a saved profile
+  Owner uses your Zo CLI sign-in for your direct Pronto posts. Codex and Claude
+  answer other people and channels in contained mode. Choose a saved profile
   with --zo-profile <name>. Full keeps legacy local execution without a Zo sign-in.
   run <id>   Run the agent poll loop in the foreground
   mcp <id>   Run the stdio Pronto + Zo Workspace MCP bridge
@@ -331,6 +332,14 @@ async function main() {
       if (!id) throw new Error("Provide an agent id or config path.");
       const config = loadAgentConfig(id);
       await runLoop(config, CLI_ENTRY);
+      break;
+    }
+    case "shared-mcp": {
+      const [path, spaceId, rootId, kind] = positional;
+      if (!path || !spaceId || !rootId || (kind !== "guest" && kind !== "member")) {
+        throw new Error("Missing shared turn scope.");
+      }
+      await runStdioMcp(loadAgentConfig(path), { spaceId, rootId, guest: kind === "guest" });
       break;
     }
     case "mcp": {

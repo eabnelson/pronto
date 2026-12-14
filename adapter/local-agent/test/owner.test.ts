@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkOwnerTurn, localAccess, ownerMatches } from "../src/owner";
+import { routeTurn, localAccess, ownerMatches } from "../src/owner";
+import { createStdioMcpSession } from "../src/mcp-stdio";
+import { runAgentTurn } from "../src/runtimes";
 import type { PollResponse, PollTurn } from "../src/runner";
 import type { AgentConfig } from "../src/config";
 
@@ -30,19 +32,56 @@ test("new local runners default to owner and respect explicit restrictions", () 
   expect(() => localAccess("typo")).toThrow();
 });
 
-test("owner turns require a verified direct post by the same creator in the bound workspace", () => {
-  expect(() => checkOwnerTurn(config, poll, turn)).not.toThrow();
-  for (const change of [{ askedBy: "usr_other" }, { directPost: false }, { guestMode: true },
-    { channelId: "channel" }, { boundSpaceId: "s" }]) {
-    expect(() => checkOwnerTurn(config, poll, { ...turn, ...change })).toThrow();
+test("Codex and Claude route each turn independently, even within one thread", () => {
+  for (const runtime of ["codex","claude"] as const) {
+    const local = { ...config, runtime };
+    const response = { ...poll, agent: { ...poll.agent, runtime } };
+    for (const change of [{ askedBy: "usr_other" }, { directPost: false }, { guestMode: true },
+      { channelId: "channel" }, { channelKind: "imessage" as const }, { boundSpaceId: "s" }]) {
+      const shared = routeTurn(local, response, { ...turn, ...change, isFollowUp: true });
+      expect(shared.config.accessMode).toBe("contained");
+      expect(shared.config.zoOwner).toBeUndefined();
+      expect(shared.config.zoToken).toBeNull();
+      expect(shared.scope?.rootId).toBe(turn.rootId);
+      expect(shared.sessionKey).toBeNull();
+    }
+    const direct = routeTurn(local, response, turn);
+    expect(direct.sessionKey).toBe("owner:usr_alex:p");
+    expect(direct.config.zoOwner).toEqual(owner);
+    expect(direct.scope).toBeNull();
   }
+});
+
+test("missing proof, a downgrade or a mismatched identity never grants owner access", () => {
   const legacy = { ...turn };
   delete legacy.directPost;
-  expect(() => checkOwnerTurn(config, poll, legacy)).toThrow();
-  expect(() => checkOwnerTurn(config, { ...poll, workspaceId: "other" }, turn)).toThrow();
-  for (const change of [{ createdBy: "usr_other" }, { id: "other" }, { accessMode: "contained" }] as const) {
-    expect(() => checkOwnerTurn(config, { ...poll, agent: { ...poll.agent, ...change } }, turn)).toThrow();
+  expect(routeTurn(config, poll, legacy).sessionKey).toBeNull();
+  expect(routeTurn({ ...config, containedOnly: true }, poll, turn).sessionKey).toBeNull();
+  expect(routeTurn(config, { ...poll, agent: { ...poll.agent, accessMode: "contained" } }, turn).sessionKey).toBeNull();
+  expect(() => routeTurn(config, { ...poll, workspaceId: "other" }, turn)).toThrow();
+  expect(() => routeTurn(config, poll, { ...turn, boundSpaceId: "other" })).toThrow();
+  for (const change of [{ createdBy: "usr_other" }, { id: "other" }, { runtime: "claude" }, { paused: true }] as const) {
+    expect(() => routeTurn(config, { ...poll, agent: { ...poll.agent, ...change } }, turn)).toThrow();
   }
+});
+
+test("shared MCP blocks privileged calls and pins reads and replies to the current thread", async () => {
+  const calls: unknown[] = [];
+  const session = createStdioMcpSession(config, {
+    scope: { spaceId: "s", rootId: "p", guest: false }, allowZoTools: true,
+    write() {}, async callRemote(req) { calls.push(req.params); return {}; },
+  });
+  for (const name of ["pronto_mentions_pending", "pronto_channel_send", "pronto_agent_create", "zo_function_list",
+    "pronto_thread_read", "pronto_post_create"]) {
+    await session.handleMessage({ method: "tools/call", params: { name, arguments: {
+      text: "example", postId: "other", parentId: "other", destinationId: "other", artifactIds: ["other"],
+    } } });
+  }
+  await session.handleMessage({ method: "events/list" });
+  expect(calls).toEqual([
+    { name: "pronto_thread_read", arguments: { postId: "p" } },
+    { name: "pronto_post_create", arguments: { destinationId: "s", parentId: "p", text: "example" } },
+  ]);
 });
 
 test("machine, service and mismatched CLI identities cannot stand in for the owner", () => {
@@ -57,6 +96,46 @@ test("machine, service and mismatched CLI identities cannot stand in for the own
   }
   expect(ownerMatches(status, "other", owner)).toBe(false);
   expect(ownerMatches({ ...status, caller: { ...caller, workspace_membership: "member" } }, config.workspaceId, owner)).toBe(false);
+});
+
+test("shared CLI launches have no owner credentials, personal session or general machine tools", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "shared-turn-"));
+  try {
+    const command = join(dir, "mock-model");
+    await writeFile(command, `#!/bin/sh
+set -e
+test -z "$PRONTO_AGENT_TOKEN$PRONTO_ZO_PROFILE$PRONTO_ZO_CLI$ZO_WORKSPACE_ID$ZO_CLOUD_ACCESS_TOKEN"
+test "$PRONTO_GUEST_MODE" = "1"
+case "$1" in
+  exec)
+    echo "$*" | grep -q 'shared-mcp.*space.*root.*guest'
+    echo "$*" | grep -q -- '--disable shell_tool'
+    echo "$*" | grep -q -- '--ignore-user-config'
+    while [ "$1" != "-o" ]; do shift; done
+    echo OK > "$2"
+    ;;
+  -p)
+    echo "$*" | grep -q -- '--no-session-persistence'
+    echo "$*" | grep -q -- '--strict-mcp-config'
+    if echo "$*" | grep -Eq 'Bash|Read|Write|resume'; then exit 4; fi
+    while [ "$1" != "--mcp-config" ]; do shift; done
+    grep -q 'shared-mcp.*space.*root.*guest' "$2"
+    echo '{"result":"OK","session_id":"never-save"}'
+    ;;
+esac
+`, { mode: 0o700 });
+    for (const runtime of ["claude", "codex"] as const) {
+      const local = { ...config, runtime, command };
+      const routed = routeTurn(local, { ...poll, agent: { ...poll.agent, runtime } },
+        { ...turn, spaceId: "space", rootId: "root", guestMode: true, channelKind: "imessage" });
+      const out = await runAgentTurn(routed.config, { scope: routed.scope, prompt: "Example", rootId: "root",
+        cliEntryPath: "runner", configPath: "test", sessionId: "private" });
+      expect(out.text).toBe("OK");
+      expect(out.sessionId).toBeNull();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 test("a signed-in local turn selects the owner profile for Zo function commands without a bearer", async () => {
   const home = await mkdtemp(join(tmpdir(), "local-owner-"));

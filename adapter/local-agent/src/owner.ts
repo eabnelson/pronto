@@ -83,11 +83,27 @@ export async function connectOwner(poll: PollResponse, endpoint: string, request
   throw new Error("This endpoint is not the signed-in workspace's Pronto site.");
 }
 
-export function checkOwnerTurn(config: AgentConfig, poll: PollResponse, turn: PollTurn) {
-  const owner = config.zoOwner;
-  if (!owner || poll.agent.createdBy !== owner.id || poll.agent.id !== config.id ||
-      poll.workspaceId !== config.workspaceId || config.accessMode !== "full" || poll.agent.accessMode !== "full" ||
-      turn.askedBy !== owner.id || turn.directPost !== true || turn.channelId || turn.guestMode || turn.boundSpaceId) {
-    throw new Error("This personal agent accepts direct Pronto requests from its workspace owner only.");
+/** Select privileges afresh for every claimed turn, including follow-ups and fallbacks. */
+export function routeTurn(config: AgentConfig, poll: PollResponse, turn: PollTurn) {
+  if (!poll.ok || poll.workspaceId !== config.workspaceId || poll.agent.id !== config.id ||
+      poll.agent.runtime !== config.runtime || poll.agent.paused || !turn.spaceId || !turn.rootId ||
+      (turn.boundSpaceId && turn.boundSpaceId !== turn.spaceId)) {
+    throw new Error("Agent identity or turn scope changed.");
   }
+  const owner = config.zoOwner;
+  if (owner && (!owner.id || poll.agent.createdBy !== owner.id)) throw new Error("Agent creator changed.");
+  const full = !config.containedOnly && config.accessMode === "full" && poll.agent.accessMode === "full";
+  const shared = turn.guestMode || turn.channelId || turn.channelKind || turn.boundSpaceId;
+  if (owner && full && !shared && turn.askedBy === owner.id && turn.directPost === true) {
+    return { config, sessionKey: `owner:${owner.id}:${turn.rootId}`, scope: null };
+  }
+  if (!owner && full && !shared) return { config, sessionKey: turn.rootId, scope: null };
+  if (owner && config.runtime === "gemini") throw new Error("Gemini owner runners require a direct owner post.");
+  const contained: AgentConfig = { ...config, accessMode: "contained", zoToken: null, containedOnly: true };
+  delete contained.zoOwner;
+  return {
+    config: contained,
+    sessionKey: null,
+    scope: { spaceId: turn.spaceId, rootId: turn.rootId, guest: Boolean(turn.guestMode || turn.boundSpaceId) },
+  };
 }

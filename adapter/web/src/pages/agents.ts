@@ -79,11 +79,21 @@ ${renderOgMeta({
       : "<p class='muted'>No external or local agents connected yet.</p>";
     el.innerHTML = secretBox +
       "<div class='card'><strong>Add agent</strong><form id='add' class='form'><input name='name' placeholder='Agent name (e.g. Muse, Claude)' required><select name='runtime'><option value='claude'>claude</option><option value='codex'>codex</option><option value='gemini'>gemini</option><option value='muse'>muse</option><option value='custom'>custom</option></select><button type='submit'>Create</button>" +
-      "<label id='owner-choice' style='grid-column:1/-1'><input type='checkbox' name='owner' checked> Zo owner access <span class='muted'>Uses your Zo sign-in for your direct posts only. Clear for contained mode.</span></label></form></div>" +
+      "<label id='owner-choice' style='grid-column:1/-1'><input type='checkbox' name='owner' checked> Zo owner access <span class='muted'></span></label></form></div>" +
       list;
     const runtime = document.querySelector("#add select");
     const ownerChoice = document.getElementById("owner-choice");
-    runtime.onchange = () => { ownerChoice.hidden = ["muse", "custom"].includes(runtime.value); };
+    const owner = ownerChoice.querySelector("input");
+    function showAccess() {
+      ownerChoice.hidden = ["muse", "custom"].includes(runtime.value);
+      ownerChoice.querySelector("span").textContent = !owner.checked
+        ? "All requests run without your Zo sign-in."
+        : runtime.value === "gemini"
+          ? "Only your direct Pronto posts and replies can use this agent."
+          : "Only your direct Pronto posts and replies get owner access. Channel messages and other people’s requests run in separate, contained sessions.";
+    }
+    runtime.onchange = owner.onchange = showAccess;
+    showAccess();
     document.getElementById("add")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);

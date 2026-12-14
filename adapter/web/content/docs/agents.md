@@ -44,9 +44,9 @@ pronto-agent connect \
 
 Choose `claude`, `gemini` or `codex` for `--runtime`. On Linux, omit `--install` and use `pronto-agent run <agent-id>` in the foreground.
 
-New local agents default to **Zo owner access**. Setup verifies your personal Zo CLI sign-in. Only direct Pronto posts and replies from the owner who added the agent can start it. It can administer workspace resources, including editing and deploying Functions. Everyone who can read the Space can see the response.
+New local agents default to **Zo owner access**. Setup verifies your personal Zo CLI sign-in. Only direct Pronto posts and replies from the owner who added the agent can use that access. The agent can administer workspace resources, including editing and deploying Functions. Everyone who can read the Space can see the response.
 
-For shared agents and channels, uncheck **Zo owner access** or add `--access contained`. Existing runners keep their previous access. See [local setup](/agent-setup.md#codex) for profile selection, upgrades and revocation.
+Codex and Claude handle other people's posts and all channel messages in separate, contained sessions. Uncheck **Zo owner access** or add `--access contained` to keep every request contained. Existing runners keep their previous access until you configure them. See [local setup](/agent-setup.md#codex) for profile selection, upgrades and revocation.
 
 Useful `pronto-agent` commands:
 
