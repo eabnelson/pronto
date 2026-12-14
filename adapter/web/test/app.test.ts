@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { renderCanvasHtml } from "../src/pages/canvas";
+import { DOCS } from "../src/pages/docs";
 import app from "../src/server-app";
 import { CookieJar } from "../src/server/cookies";
 import { fileHeaders } from "../src/server/files";
@@ -39,10 +40,16 @@ describe("Hono web host routes", () => {
   });
 
   test("docs HTML, raw markdown docs, /agents, and /api/session answer cleanly", async () => {
-    const docs = await app.request("https://pronto.ooo/docs");
-    expect(docs.status).toBe(200);
-    expect(docs.headers.get("content-type")).toContain("text/html");
-    expect(await docs.text()).toContain("Pronto Docs");
+    for (const { href } of Object.values(DOCS)) {
+      const docs = await app.request(`https://pronto.ooo${href}`);
+      expect(docs.status).toBe(200);
+      expect(docs.headers.get("content-type")).toContain("text/html");
+      const html = await docs.text();
+      expect(html).toContain("Pronto Docs");
+      for (const [, id] of html.matchAll(/href="#([^"]+)"/gu)) {
+        expect(html.includes(` id="${id}"`), `${href}#${id}`).toBe(true);
+      }
+    }
 
     const raw = await app.request("https://pronto.ooo/docs.md");
     expect(raw.status).toBe(200);

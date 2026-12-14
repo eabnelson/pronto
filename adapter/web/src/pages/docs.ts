@@ -86,11 +86,10 @@ const marked = new Marked({
   gfm: true,
   breaks: false,
   renderer: {
-    heading({ tokens, depth }) {
+    heading({ tokens, depth, text }) {
       const html = this.parser.parseInline(tokens);
-      const plain = html.replace(/<[^>]+>/gu, "");
       if (depth === 2 || depth === 3) {
-        const id = slug(plain);
+        const id = slug(text);
         return `<h${depth} id="${id}"><span>${html}</span><a class="anchor" href="#${id}" aria-label="Link to section">#</a></h${depth}>\n`;
       }
       return `<h${depth}>${html}</h${depth}>\n`;
