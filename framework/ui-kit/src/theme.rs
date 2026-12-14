@@ -3,7 +3,7 @@
 //! The values originated in the web theme and are shared across all Rune clients.
 
 use rune::color::hex;
-use rune::{Color, TextStyle};
+use rune::{Color, Span, TextStyle};
 use rune_kit::{Kit, PaletteSeed};
 
 #[derive(Clone, Debug)]
@@ -100,6 +100,13 @@ fn color(s: &str) -> Color {
 }
 
 impl Theme {
+    pub fn mention_span(&self, start: usize, end: usize) -> Span {
+        Span::new(start, end)
+            .color(self.link)
+            .weight(500.0)
+            .bg(self.mention_bg, 3.0)
+    }
+
     pub fn new(dark: bool) -> Theme {
         let (canvas, surface, raised, text, muted, line, link) = if dark {
             (

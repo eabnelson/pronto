@@ -47,6 +47,7 @@ use live::{AGENT_MS, BURST_MS, FALLBACK_MS};
 /// Talking to the Zo Feed web app.
 pub struct Net {
     pub client: Workspace,
+    pub(crate) previews: std::collections::HashMap<String, feed_model::Post>,
     pub handle: AppHandle<State>,
     pub server: Server,
     pub session: Option<Session>,
@@ -67,6 +68,7 @@ impl Net {
     pub fn new(handle: AppHandle<State>, origin: String) -> Net {
         Net {
             client: Workspace::default(),
+            previews: Default::default(),
             handle,
             server: Server {
                 origin,
@@ -86,6 +88,7 @@ impl Net {
 
     fn reset_workspace(&mut self, id: Option<String>) {
         self.client.reset(id);
+        self.previews.clear();
         self.generation += 1;
         self.search_seq += 1;
         self.pending_actions = 0;
@@ -163,8 +166,8 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     s.thread_loading = false;
     s.active_topic = None;
     s.selected_space = None;
-    s.quick_message = Default::default();
     s.drafts.clear();
+    s.reply = None;
     s.loaded_thread = None;
     s.workspace_tags.clear();
     s.recent.clear();
@@ -176,6 +179,8 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     s.workspace_menu_open = false;
     s.link = Link::Connecting;
     listen(net, false);
+    s.close_modal();
+    s.quick_message = Default::default();
     clear_media(s);
     read_feed(s);
     load_tags(s);
@@ -253,6 +258,8 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
                 {
                     return false;
                 }
+                let mut feed = feed;
+                feed.infer_space_activity(None);
                 s.feed = Some(feed);
                 tx.instant();
                 notify_web_ready();
@@ -318,6 +325,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
                 s.selected_space = None;
                 s.quick_message = Default::default();
                 s.drafts.clear();
+                s.reply = None;
                 s.link = Link::Connecting;
                 read_feed(s);
                 return;
@@ -331,6 +339,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
         now_ms(),
         matches!(s.route, Route::Thread(_)),
     );
+    s.prune_previews();
     match result {
         Ok(state) => {
             let first = s.feed.is_none() || s.link != Link::Live;
@@ -343,6 +352,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
                 }
             }
             if let Some(mut state) = state {
+                state.infer_space_activity(s.feed.as_ref());
                 s.buffer_arrivals(&mut state);
                 if state.typing.is_some() {
                     expire_typing(s);
@@ -469,9 +479,13 @@ pub fn read_thread(s: &mut State, post_id: &str) {
                     .apply_thread(requested.clone(), &reply, again)
             });
             if let Ok(thread) = result {
+                s.prune_previews();
                 if let Some(thread) = thread {
                     s.seed_form_inputs_from_posts(std::slice::from_ref(&thread.root));
                     s.seed_form_inputs_from_posts(&thread.replies);
+                    if let Some(feed) = &mut s.feed {
+                        feed.note_activity(thread.replies.last().unwrap_or(&thread.root));
+                    }
                     s.loaded_thread = Some(thread);
                     crate::photos::want(s);
                     if waiting_for_agent(s) {
@@ -619,11 +633,13 @@ fn signed_out(s: &mut State, problem: Option<String>) {
             });
         }
     }
+    s.close_modal();
     s.pending_new_posts.clear();
     s.feed = None;
     s.selected_space = None;
     s.quick_message = Default::default();
     s.drafts.clear();
+    s.reply = None;
     s.loaded_thread = None;
     s.extra_columns.clear();
     s.add_column_menu = None;
@@ -1103,11 +1119,7 @@ pub fn create_post(
     widgets: Vec<WidgetDefinition>,
     is_reply: bool,
 ) {
-    let Some(net) = &mut s.net else { return };
-    let Some(id) = net
-        .client
-        .enqueue(text, destination_id, parent_id, &artifact_ids, &widgets)
-    else {
+    let Some(id) = enqueue_post(s, text, destination_id, parent_id, &artifact_ids, widgets) else {
         return;
     };
     if is_reply {
@@ -1116,6 +1128,85 @@ pub fn create_post(
         s.close_modal();
     }
     send_submission(s, &id);
+}
+
+fn enqueue_post(
+    s: &mut State,
+    text: String,
+    destination: Option<String>,
+    parent: Option<String>,
+    files: &[String],
+    widgets: Vec<WidgetDefinition>,
+) -> Option<String> {
+    let now = crate::demo_live::current_iso(s);
+    let feed = s.feed.as_ref()?;
+    let net = s.net.as_mut()?;
+    let id = net.client.enqueue(
+        text.clone(),
+        destination.clone(),
+        parent.clone(),
+        files,
+        &widgets,
+    )?;
+    let space = destination
+        .as_deref()
+        .or_else(|| {
+            parent
+                .as_deref()
+                .and_then(|pid| feed.post(pid))
+                .map(|p| p.destination.id.as_str())
+        })
+        .unwrap_or(&feed.home_id);
+    let mut post = State::local_post(feed, id.clone(), text, space, parent, widgets, now);
+    // Use the same names and highlights as the composer until Zo resolves the tags.
+    for (start, end) in crate::composer::recognized_tag_ranges(&post.text, |_| true, |_| true) {
+        let word = &post.text[start + 1..end];
+        if post.text.as_bytes()[start] == b'@' {
+            if let Some(actor) = feed.actor_by_handle(word) {
+                post.tags.push(feed_model::PostTag {
+                    id: actor.id.clone(),
+                    name: actor.name.clone(),
+                    handle: actor.handle.clone(),
+                });
+            }
+        } else if let Some(tag) = s
+            .workspace_tags
+            .iter()
+            .find(|tag| tag.token.eq_ignore_ascii_case(word) || tag.name.eq_ignore_ascii_case(word))
+        {
+            post.workspace_tags.push(feed_model::PostWorkspaceTag {
+                id: tag.id.clone(),
+                name: tag.name.clone(),
+                token: Some(word.to_owned()),
+            });
+        }
+    }
+    if let Some(composer) = &s.composer {
+        for file in &composer.attachments {
+            let crate::composer::UploadStatus::Ready(key) = &file.status else {
+                continue;
+            };
+            if !files.contains(key) {
+                continue;
+            }
+            let url = format!("pending:{id}/{}", file.id);
+            if let Some(image) = &file.preview {
+                s.photos.insert(url.clone(), image.clone());
+            }
+            s.photos_asked.insert(url.clone());
+            post.artifacts.push(feed_model::Artifact {
+                id: key.clone(),
+                name: file.name.clone(),
+                kind: "uploaded_file".into(),
+                url,
+                mime_type: Some(file.mime.clone()),
+                size: Some(file.size as u64),
+                ..Default::default()
+            });
+        }
+    }
+    net.previews.insert(id.clone(), post);
+    Some(id)
 }
 
 pub(crate) fn send_submission(s: &mut State, id: &str) {
@@ -1802,13 +1893,14 @@ fn send_action(
     });
 }
 
-pub fn create_local_agent(s: &mut State, name: String, runtime: String) {
+pub fn create_local_agent(s: &mut State, name: String, runtime: String, contained: bool) {
     let Some(net) = &mut s.net else { return };
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
     let handle = net.handle.clone();
-    let request = feed_client::create_local_agent_request(&workspace, &name, &runtime);
+    let request =
+        feed_client::create_local_agent_with_access(&workspace, &name, &runtime, contained);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
             let result = reply.map_err(Problem::Unreachable).and_then(|reply| {
@@ -1824,6 +1916,7 @@ pub fn create_local_agent(s: &mut State, name: String, runtime: String) {
                             name: created.name,
                             handle: created.handle,
                             runtime: st.runtime,
+                            contained,
                             token: created.token,
                             endpoint: created.endpoint,
                             mcp_url: created.mcp_url,
@@ -2109,23 +2202,125 @@ fn js_sys_now() -> i64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn live_confirmation_replaces_a_pending_card_even_before_the_write_returns() {
+    fn posting_state() -> State {
         let app = rune::App::new(crate::spec("Feed"));
         let mut net = Net::new(app.handle(), "https://app.example.test".into());
         net.reset_workspace(Some("sample".into()));
-        let id = net.client.post("home", "Example").unwrap();
-        let (ticket, _) = net.client.read(Scope::Latest, None, 0).unwrap();
         let mut s = State::sample();
         s.feed.as_mut().unwrap().posts.clear();
         s.net = Some(net);
-        let mut rt = rune::Runtime::new(s, crate::view, (1280.0, 720.0), rune::Env::new(false, 2.0));
+        s
+    }
+
+    #[test]
+    fn pending_photo_survives_retry_and_is_released_on_dismissal() {
+        let mut s = posting_state();
+        s.images = Some(rune::ImageCache::new(std::sync::Arc::new(|| {})));
+        s.open_share_composer(crate::share::IncomingShare {
+            files: vec![crate::share::SharedFile {
+                name: "photo.png".into(),
+                mime_type: "image/png".into(),
+                bytes: include_bytes!("../../../adapter/web/public/agent-icons/muse.png").to_vec(),
+            }],
+            ..Default::default()
+        });
+        let key = "file1".to_owned();
+        s.composer.as_mut().unwrap().attachments[0].status =
+            crate::composer::UploadStatus::Ready(key.clone());
+        let id = enqueue_post(
+            &mut s,
+            String::new(),
+            Some("home".into()),
+            None,
+            &[key],
+            vec![],
+        )
+        .unwrap();
+        s.close_modal();
+        let net = s.net.as_mut().unwrap();
+        let preview = &net.previews[&id];
+        assert!(preview.text.is_empty());
+        let url = preview.artifacts[0].url.clone();
+        assert!(s.photos.contains_key(&url));
+        for _ in 0..2 {
+            net.client.retry(&id).unwrap();
+            assert!(
+                net.client
+                    .complete(&id, Err("Offline".into()))
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(s.photos.contains_key(&url));
+        }
+        s.dismiss_failed(&id);
+        assert!(!s.photos.contains_key(&url));
+        assert!(!s.photos_asked.contains(&url));
+        assert!(s.net.as_ref().unwrap().previews.is_empty());
+    }
+
+    #[test]
+    fn accepted_write_keeps_its_status_until_the_post_is_read() {
+        let mut s = posting_state();
+        let id = enqueue_post(
+            &mut s,
+            "Example".into(),
+            Some("home".into()),
+            None,
+            &[],
+            vec![],
+        )
+        .unwrap();
+        let client = &mut s.net.as_mut().unwrap().client;
+        client.retry(&id).unwrap();
+        let reply = Reply {
+            status: 200,
+            token: None,
+            body: serde_json::json!({"ok":true,"value":{}}).to_string(),
+        };
+        client.complete(&id, Ok(&reply)).unwrap().unwrap();
+        let mut rt = rune::Runtime::new(s, crate::view, (390.0, 844.0), rune::Env::new(false, 2.0));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented(&format!("posting/{id}")).is_some());
+        assert!(rt.presented(&format!("post/{id}/like")).is_none());
+    }
+
+    #[test]
+    fn live_confirmation_replaces_a_pending_card_even_before_the_write_returns() {
+        let mut s = posting_state();
+        let id = enqueue_post(
+            &mut s,
+            "Example".into(),
+            Some("home".into()),
+            None,
+            &[],
+            vec![],
+        )
+        .unwrap();
+        let (ticket, _) = s
+            .net
+            .as_mut()
+            .unwrap()
+            .client
+            .read(Scope::Latest, None, 0)
+            .unwrap();
+        let mut rt =
+            rune::Runtime::new(s, crate::view, (1280.0, 720.0), rune::Env::new(false, 2.0));
         rt.frame(1.0 / 60.0);
         let sending = format!("sending/{id}");
-        assert!(rt.presented(&sending).is_some());
+        let intake = rt.presented("intake").unwrap().0;
+        let pending = rt.presented(&sending).unwrap().0;
+        assert!(pending[1] >= intake[1] + intake[3] - 1.0);
+        let footer = rt.presented(&format!("posting/{id}")).unwrap().0;
+        for action in ["like", "reply", "share", "more"] {
+            assert!(rt.presented(&format!("post/{id}/{action}")).is_none());
+        }
         let mut data: Value = serde_json::from_str(feed_model::SAMPLE_FEED).unwrap();
         data["studioId"] = serde_json::json!("sample");
         let mut post = data["posts"][0].clone();
+        let live_id = post["id"].as_str().unwrap().to_owned();
+        post["author"] = data["me"].clone();
+        post["artifacts"] = serde_json::json!([]);
+        post["references"] = serde_json::json!([]);
         post["clientId"] = serde_json::json!(id);
         post["text"] = serde_json::json!("Example");
         post["parentId"] = Value::Null;
@@ -2148,6 +2343,23 @@ mod tests {
                 .is_empty()
         );
         assert!(rt.presented(&sending).is_none());
+        assert!(rt.state.net.as_ref().unwrap().previews.is_empty());
+        let first = rt.presented(&format!("post/{live_id}/like")).unwrap().0;
+        assert!(
+            (footer[1] - first[1]).abs() < 1.0,
+            "{footer:?} vs {first:?}"
+        );
+        for _ in 0..45 {
+            rt.frame(1.0 / 60.0);
+        }
+        for action in ["like", "reply", "share", "more"] {
+            assert!(
+                rt.presented(&format!("post/{live_id}/{action}")).is_some(),
+                "{action}"
+            );
+        }
+        let like = rt.presented(&format!("post/{live_id}/like")).unwrap().0;
+        assert!((footer[1] - like[1]).abs() < 1.0, "{footer:?} vs {like:?}");
         assert_eq!(rt.state.feed.as_ref().unwrap().posts.len(), 1);
     }
 }

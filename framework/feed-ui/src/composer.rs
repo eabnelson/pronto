@@ -387,7 +387,7 @@ pub fn replace_active_token(edit: &mut TextEdit, sigil: char, token: &str) {
 /// Byte ranges of recognized `@mentions` (people, agents, Spaces) and `#workspace_tags` in draft
 /// text, matching the server's parser and `post.rs` link rules so valid tags light up live while
 /// composing.
-fn recognized_tag_ranges(
+pub(super) fn recognized_tag_ranges(
     src: &str,
     has_actor: impl Fn(&str) -> bool,
     has_tag: impl Fn(&str) -> bool,
@@ -457,12 +457,7 @@ fn tag_spans(s: &State, feed: &FeedState, src: &str, t: &Theme) -> Vec<Span> {
         |word| has_workspace_tag(s, feed, word),
     )
     .into_iter()
-    .map(|(start, end)| {
-        Span::new(start, end)
-            .color(t.link)
-            .weight(500.0)
-            .bg(t.mention_bg, 3.0)
-    })
+    .map(|(start, end)| t.mention_span(start, end))
     .collect()
 }
 

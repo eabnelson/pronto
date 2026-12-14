@@ -1,12 +1,12 @@
 [package]
 name = "zo-feed-mac"
-description = "Zo Feed for Mac."
+description = "Pronto for Mac."
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 
 [[bin]]
-name = "zo-feed"
+name = "Pronto"
 path = "src/main.rs"
 
 [dependencies]

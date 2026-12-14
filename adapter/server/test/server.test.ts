@@ -103,6 +103,15 @@ describe("the feed", () => {
     expect(thread.root.id).toBe(first.id);
     expect(thread.replies.map((p) => p.id)).toEqual([reply.id]);
 
+    const nested = await post(alex, "Thanks", { parentId: reply.id });
+    const conversation = await call<{ root: CloudPost; replies: CloudPost[] }>(sam, "cloud.post.thread.read", {
+      postId: first.id,
+      conversation: true,
+    });
+    expect(conversation.root.replies).toBe(2);
+    expect(conversation.replies.map((p) => p.id)).toEqual([reply.id, nested.id]);
+    expect(conversation.replies[0]?.replies).toBe(1);
+
     expect(
       (await refusal(call(sam, "cloud.post.update", { postId: first.id, revision: 1, text: "Mine now" }))).code,
     ).toBe("invalid_input");
@@ -119,6 +128,28 @@ describe("the feed", () => {
     await call(alex, "cloud.post.delete", { postId: first.id });
     const after = await call<FeedState>(alex, "cloud.state.read", { mode: "latest" });
     expect(after.posts).toEqual([]);
+  });
+
+  test("a full conversation includes replies beyond the default thread window", async () => {
+    const { server: local, db } = await createLocalServer();
+    const { id } = (await local.handle(alex, "cloud.post.create", {
+      clientId: crypto.randomUUID(),
+      text: "Project discussion",
+    })) as { id: string };
+    await db.run([{
+      sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text)
+            select gen_random_uuid()::text, 'home', $1, 'person', $2, $2, 'Reply ' || i
+            from generate_series(1, 505) i`,
+      params: [alex.id, id],
+    }]);
+    const thread = (await local.handle(alex, "cloud.post.thread.read", {
+      postId: id,
+      conversation: true,
+    })) as { root: CloudPost; replies: CloudPost[] };
+    expect(thread.root.replies).toBe(505);
+    expect(thread.replies).toHaveLength(505);
+    const roots = (await local.handle(alex, "cloud.state.read", { postFilter: "posts" })) as FeedState;
+    expect(roots.spaceActivity?.home).toBe(Date.parse(thread.replies.at(-1)!.createdAt));
   });
 
   test("search finds Posts by their text, taken as written", async () => {
@@ -234,6 +265,10 @@ describe("Spaces", () => {
     const made = await post(jo, "First in Design", { destinationId: space.id });
     const scoped = await call<FeedState>(alex, "cloud.state.read", { mode: "latest", scopeId: space.id });
     expect(scoped.posts.map((p) => p.id)).toEqual([made.id]);
+    expect(scoped.spaceActivity?.[space.id]).toBe(Date.parse(scoped.posts[0]!.createdAt));
+    const otherScope = await call<FeedState>(alex, "cloud.state.read", { scopeId: "home" });
+    expect(otherScope.spaceActivity?.[space.id]).toBe(scoped.spaceActivity?.[space.id]);
+    expect((await call<FeedState>(scout, "cloud.state.read", {})).spaceActivity).not.toHaveProperty(space.id);
     const byAuthor = await call<FeedState>(alex, "cloud.state.read", { mode: "latest", scopeId: "usr_jo" });
     expect(byAuthor.posts.map((p) => p.id)).toEqual([made.id]);
 
@@ -1586,6 +1621,18 @@ describe("notifications", () => {
     expect((await told(s, alex))[0]!.body).toBe("Plan 1. Core flows: test sign-up end to end 2. Read the guide");
   });
 
+  test("activity marks only tagged people and Spaces in the rendered UTF-8 preview", async () => {
+    const { server: s } = await createLocalServer({ everywhere: EVERYONE });
+    await say(s, alex, "👋 **@Sam_Okafor** in @home. Home again. mail@home.test");
+    const note = (await read(s, sam)).notifications[0]!;
+    expect(note.body).toBe("👋 Sam Okafor in Home. Home again. mail@home.test");
+    expect(note.bodyMentions).toEqual([[5, 15], [19, 23]]);
+    await say(s, alex, "x".repeat(194) + " @sam_okafor");
+    const clipped = (await read(s, sam)).notifications[0]!;
+    expect(clipped.body).toHaveLength(200);
+    expect(clipped.bodyMentions).toEqual([]);
+  });
+
   test("a person is told once when a Post tags them or answers theirs, and never by their own", async () => {
     const { server: s } = await createLocalServer({ everywhere: EVERYONE });
     const first = await say(s, alex, "Can @sam_okafor look at the budget? cc @alex_rivera");
@@ -1605,7 +1652,7 @@ describe("notifications", () => {
     await say(s, jo, "@alex_rivera I can help too", { parentId: reply.id });
     expect((await told(s, alex)).map((n) => [n.kind, n.title])).toEqual([
       ["post.mention", "Jo Lindqvist tagged you in Home"],
-      ["post.reply", "Sam Okafor replied to your post"],
+      ["post.reply", "Sam Okafor replied to you"],
     ]);
     // Whoever wrote the Post being answered is told too.
     expect((await told(s, sam)).map((n) => n.kind)).toEqual(["post.reply", "post.mention"]);
@@ -1723,7 +1770,7 @@ describe("notifications", () => {
       ["space.added", "Sam Okafor added you to Lab"],
     ]);
     expect((await told(s, sam)).map((n) => [n.kind, n.title, n.body])).toEqual([
-      ["post.reply", "Scout replied to your post", "Done. Jo Lindqvist has the file."],
+      ["post.reply", "Scout replied to you", "Done. Jo Lindqvist has the file."],
     ]);
   });
 });
@@ -2352,10 +2399,11 @@ describe("local and external MCP agents", () => {
     expect((viewerState.agents ?? []).map((a) => a.id)).toContain(created.agent.id);
 
     // Tagging the local agent queues a pull turn without needing cloud Zo agents.
-    const made = await sayOn(s, alex, `@${created.agent.handle} summarize the roadmap`);
+    const made = await sayOn(s, { ...alex, via: { kind: "web", label: null } }, `@${created.agent.handle} summarize the roadmap`);
     const next = await sayOn(s, alex, `@${created.agent.handle} also list dates`, { parentId: made.id });
     const peek = await s.pollExternalAgent(created.agent.id, { claim: false });
     expect(peek?.turns.map((turn) => turn.postId)).toEqual([made.id]);
+    expect(peek?.turns[0]?.directPost).toBe(true);
     const polls = await Promise.all([
       s.pollExternalAgent(created.agent.id, { machineName: "Alex MacBook", model: "gemini-2.5-pro" }),
       s.pollExternalAgent(created.agent.id),
@@ -2378,7 +2426,9 @@ describe("local and external MCP agents", () => {
     });
     expect(done.ok).toBe(true);
     expect(done.postId).toBeTruthy();
-    expect((await s.pollExternalAgent(created.agent.id))?.turns.map((t) => t.postId)).toEqual([next.id]);
+    const following = await s.pollExternalAgent(created.agent.id);
+    expect(following?.turns.map((t) => t.postId)).toEqual([next.id]);
+    expect(following?.turns[0]?.directPost).toBe(false);
 
     const after = await readOn(s, alex);
     const reply = after.posts.find((p) => p.id === done.postId);

@@ -105,7 +105,7 @@ fn sync_with(s: &mut State, notifier: &dyn DesktopNotifier) {
                 .map(|a| a.name.clone())
                 .unwrap_or_else(|| "Pronto".to_owned())
         } else {
-            n.title.trim().to_owned()
+            n.display_title().trim().to_owned()
         };
         let subtitle = n
             .space_name
@@ -190,6 +190,7 @@ mod tests {
                     kind: "mention".into(),
                     title: "Alex Rivera mentioned you".into(),
                     body: Some("Checking desktop notifications".into()),
+                    body_mentions: None,
                     actor: None,
                     visual_actor: None,
                     space_name: Some("Pronto".into()),

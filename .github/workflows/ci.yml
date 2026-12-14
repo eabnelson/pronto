@@ -97,7 +97,7 @@ jobs:
         run: |
           scripts/mac-app
           test -x target/mac/Pronto.app/Contents/Helpers/pronto-channel
-          ZO_FEED_SAMPLE=1 target/mac/Pronto.app/Contents/MacOS/zo-feed \
+          ZO_FEED_SAMPLE=1 target/mac/Pronto.app/Contents/MacOS/Pronto \
             --snap "$RUNNER_TEMP/pronto-smoke.png" --scene dark --settle
           test -s "$RUNNER_TEMP/pronto-smoke.png"
 

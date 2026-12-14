@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn resolves_app_bundle_path_and_finds_preferred_app() {
-        let exe = std::path::Path::new("/Applications/Pronto.app/Contents/MacOS/zo-feed");
+        let exe = std::path::Path::new("/Applications/Pronto.app/Contents/MacOS/Pronto");
         assert_eq!(
             app_bundle_from_exe(exe).as_deref(),
             Some(std::path::Path::new("/Applications/Pronto.app"))

@@ -129,12 +129,12 @@ export const ACTIVITY_NOTIFICATIONS: Readonly<Record<ActivityNotificationKind, A
   },
   "post.reply": {
     label: "Replies",
-    description: "Someone replies to your post.",
+    description: "Someone replies to you.",
     priority: 40,
     audience: "member",
     defaults: { inApp: true, push: true },
     spaceLevel: "default",
-    render: (s) => ({ title: `${someone(s.actorName)} replied to your post`, body: excerpt(s.excerpt) }),
+    render: (s) => ({ title: `${someone(s.actorName)} replied to you`, body: excerpt(s.excerpt) }),
     renderGroup: (count, s) => ({
       title: `${plural(count, "new reply", "new replies")} in ${space(s.spaceName)}`,
       body: "",
@@ -346,6 +346,8 @@ export interface CloudNotification {
   kind: ActivityNotificationKind;
   title: string;
   body: string;
+  /** Half-open UTF-8 byte ranges of resolved person and Space names in the plain body. */
+  bodyMentions?: [number, number][];
   /** Who caused it; null for system notifications such as new contacts. */
   actor: CloudActor | null;
   /** The subject's badge, such as the Space a post belongs to. */

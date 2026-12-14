@@ -252,6 +252,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
           machineName: polled.agent.machine_name,
           cwd: polled.agent.cwd,
           accessMode: polled.agent.access_mode,
+          createdBy: polled.agent.created_by,
           paused: polled.agent.paused,
         },
         turns: polled.turns,

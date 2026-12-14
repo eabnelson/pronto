@@ -41,7 +41,7 @@ Follow these steps once:
 
 ## Local Agents on Mac or Linux (Gemini, Claude Code, Codex)
 
-1. Use `pronto-agent` from `adapter/local-agent` in the Pronto repository or your installed `~/.local/bin/pronto-agent`.
+1. Use the current `pronto-agent` from `adapter/local-agent` and the Zo CLI. Update the workspace adapter first. Only install personal agents on a machine you trust.
 2. Connect to the workspace. The example installs a background `launchd` service on macOS.
 
 ```sh
@@ -53,7 +53,13 @@ pronto-agent connect \
   --install
 ```
 
-Choose `gemini`, `claude` or `codex` for `--runtime`. On Linux, omit `--install` and run `pronto-agent run <agent-id>` in the foreground. Only pass `--zo-token` if you need direct Zo access. The token grants permissions independent of the Pronto Space role.
+Choose `gemini`, `claude` or `codex` for `--runtime`. On Linux, omit `--install` and run `pronto-agent run <agent-id>` in the foreground.
+
+New local runners use **Zo owner access** by default. Sign in as the workspace owner who registered the agent. Pronto uses a named Zo CLI profile for this workspace. The agent can administer resources such as Functions through the Zo CLI. Keep the sign-in on your own machine. Never paste a Zo credential in a post. Replies are visible to the Space.
+
+Only that owner's direct Pronto posts and replies can start an owner turn. For a shared or channel agent choose `--access contained` during setup. The legacy `--access full` option allows local tools without adding an owner profile. Any separately supplied `--zo-token` uses its own grants. Local tools and machine credentials can have independent access.
+
+Existing installations keep their previous access. To upgrade a personal runner, run `pronto-agent access <agent-id>` on its machine. To reuse a saved personal sign-in, add `--zo-profile <name>`. For headless setup, sign in with `zo login --device --profile <name> --workspace <workspace-id>` first. To opt out, use `pronto-agent access <agent-id> --access contained`. Restart any foreground process. Zo manages sign-in renewal and revocation.
 
 Useful commands:
 - `pronto-agent list` — list agents and their `launchd` status

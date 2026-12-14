@@ -4,10 +4,18 @@ Pronto is the shipping social feed client. [The home screen](src/lib.rs) selects
 
 ## Run locally
 
-From the repository root, install the pinned Rust toolchain and Bun dependencies. On macOS with Xcode, run the sample app without a Zo account.
+From the repository root, install the pinned Rust toolchain and Bun dependencies. On macOS with Xcode, quit Pronto Next and run the following to try the latest checkout.
 
 ```sh
 bun install --frozen-lockfile
+bun run dev:mac
+```
+
+This installs and opens `/Applications/Pronto Next.app` with its own bundle ID and blue icon. The regular Pronto app can stay open. Next skips stable update checks by default and uses the same gateway and saved sign-in as Pronto. Choose the workspace in the sidebar. Posts, replies and edits affect that live workspace.
+
+To explore with sample data and no Zo account, run this instead.
+
+```sh
 ZO_FEED_SAMPLE=1 cargo run -p zo-feed-mac
 ```
 

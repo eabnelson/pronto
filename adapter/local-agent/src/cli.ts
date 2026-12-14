@@ -28,6 +28,7 @@ import {
 import { installLaunchAgent, isLaunchAgentLoaded, logFilePath, uninstallLaunchAgent } from "./launchd";
 import { runStdioMcp } from "./mcp-stdio";
 import { pollOnce, runLoop } from "./runner";
+import { connectOwner, localAccess } from "./owner";
 
 const CLI_ENTRY = resolve(import.meta.filename);
 
@@ -79,8 +80,12 @@ Commands:
              --token <zfagent_...>
              --runtime <gemini|claude|codex>
              [--cwd <directory>] [--model <model>] [--machine <name>]
-             [--access <full|contained>] [--command <cli-path>]
+             [--access <owner|contained|full>] [--command <cli-path>]
              [--zo-token <token>] [--install]
+  access <id> Change access for an existing runner
+  Local create, connect and access accept --access owner (default), contained or full.
+  Owner uses your Zo CLI sign-in for your direct Pronto posts. Choose a saved profile
+  with --zo-profile <name>. Full keeps legacy local execution without a Zo sign-in.
   run <id>   Run the agent poll loop in the foreground
   mcp <id>   Run the stdio Pronto + Zo Workspace MCP bridge
   list       List configured local agents and their launchd status
@@ -146,6 +151,7 @@ async function main() {
       }
       const session = loadOwnerSession(strFlag(flags, "app"));
       const { workspace, session: s2 } = await resolveWorkspace(session, strFlag(flags, "workspace"));
+      const access = localAccess(flags.access, Boolean(flags["zo-token"]));
       const cwd = strFlag(flags, "cwd") ? resolve(strFlag(flags, "cwd")!) : undefined;
       const machineName =
         strFlag(flags, "machine") ?? (runtime === "muse" || runtime === "custom" ? undefined : defaultMachineName());
@@ -163,6 +169,7 @@ async function main() {
         ...(machineName ? { machineName } : {}),
         ...(cwd ? { cwd } : {}),
         ...(model ? { model } : {}),
+        accessMode: access === "contained" ? "contained" : "full",
         everywhereRole: flags["no-everywhere"] ? null : "editor",
       });
       const endpoint = created.endpoint ?? "";
@@ -196,10 +203,21 @@ async function main() {
           machineName: localMachine,
           cwd: localCwd,
           model: model ?? created.agent.model ?? null,
-          accessMode: strFlag(flags, "access") === "contained" ? "contained" : "full",
+          accessMode: access === "contained" ? "contained" : "full",
+          containedOnly: access === "contained",
+          zoToken: strFlag(flags, "zo-token") ?? null,
           command: strFlag(flags, "command") ?? null,
         };
-        await pollOnce(config, false);
+        // Keep the one-time registration recoverable if Zo sign-in is interrupted.
+        if (access === "owner") {
+          saveAgentConfig({ ...config, containedOnly: true, accessMode: "contained" });
+          try {
+            config.zoOwner = await connectOwner(await pollOnce(config, false), endpoint, strFlag(flags, "zo-profile"));
+          } catch (error) {
+            console.error(`Registration saved. Finish with pronto-agent access ${config.id}, then start it.`);
+            throw error;
+          }
+        } else await pollOnce(config, false);
         const path = saveAgentConfig(config);
         console.log(`Connected locally & saved config: ${path}`);
         if (flags.install) {
@@ -213,7 +231,7 @@ async function main() {
         const machinePart = machineName ? ` --machine ${JSON.stringify(machineName)}` : "";
         console.log(`Endpoint: ${endpoint}`);
         console.log(`Token:    ${created.token}`);
-        console.log(`Connect:  pronto-agent connect --endpoint ${endpoint} --token ${created.token} --runtime ${runtime}${machinePart}${cwdPart}${modelPart} --install`);
+        console.log(`Connect:  pronto-agent connect --endpoint ${endpoint} --token ${created.token} --runtime ${runtime}${machinePart}${cwdPart}${modelPart} --access ${access} --install`);
       }
       break;
     }
@@ -228,7 +246,8 @@ async function main() {
       const cwd = resolve(strFlag(flags, "cwd") ?? homedir());
       const machineName = strFlag(flags, "machine") ?? defaultMachineName();
       const model = strFlag(flags, "model") ?? null;
-      const accessMode = strFlag(flags, "access") === "contained" ? "contained" : "full";
+      const access = localAccess(flags.access, Boolean(flags["zo-token"]));
+      const accessMode = access === "contained" ? "contained" : "full";
       const zoToken = strFlag(flags, "zo-token") ?? null;
       const zoApiOrigin = strFlag(flags, "zo-api") ?? null;
       const explicitCmd = strFlag(flags, "command") ?? null;
@@ -248,6 +267,7 @@ async function main() {
         accessMode,
       };
       const polled = await pollOnce(probe, false);
+      const contained = access === "contained" || polled.agent.accessMode === "contained";
       const resolvedRuntime = (
         ["gemini", "claude", "codex"].includes(runtimeRaw)
           ? runtimeRaw
@@ -267,8 +287,11 @@ async function main() {
         machineName,
         cwd,
         model: model ?? polled.agent.model ?? null,
-        accessMode,
-        zoToken,
+        accessMode: contained ? "contained" : "full",
+        containedOnly: contained,
+        ...(!contained && access === "owner"
+          ? { zoOwner: await connectOwner(polled, endpoint, strFlag(flags, "zo-profile")) } : {}),
+        zoToken: contained ? null : zoToken,
         zoApiOrigin,
         command: explicitCmd,
       };
@@ -283,6 +306,24 @@ async function main() {
         console.log(`Run now:    bun ${CLI_ENTRY} run ${config.id}`);
         console.log(`Background: bun ${CLI_ENTRY} start ${config.id}`);
       }
+      break;
+    }
+    case "access": {
+      const id = positional[0];
+      if (!id) throw new Error("Provide an agent id.");
+      const config = loadAgentConfig(id);
+      const access = localAccess(flags.access);
+      if (access === "owner") {
+        const poll = await pollOnce(config, false);
+        if (poll.agent.id !== config.id || poll.workspaceId !== config.workspaceId) throw new Error("Agent identity changed.");
+        config.zoOwner = await connectOwner(poll, config.endpoint, strFlag(flags, "zo-profile"));
+      } else delete config.zoOwner;
+      config.containedOnly = access === "contained";
+      config.accessMode = config.containedOnly ? "contained" : "full";
+      config.zoToken = null;
+      saveAgentConfig(config);
+      if (isLaunchAgentLoaded(config.id)) installLaunchAgent(config, CLI_ENTRY);
+      console.log(`Access set to ${access}. Restart any foreground runner to apply the change.`);
       break;
     }
     case "run": {
@@ -307,7 +348,7 @@ async function main() {
       }
       for (const a of agents) {
         const running = isLaunchAgentLoaded(a.id) ? "running (launchd)" : "stopped";
-        console.log(`${a.id}  ${a.runtime.padEnd(7)}  ${a.name}  [${running}]  ${a.workspaceName}  ${a.cwd}`);
+        console.log(`${a.id}  ${a.runtime.padEnd(7)}  ${a.name}  [${running}, ${a.zoOwner ? "owner" : a.accessMode}]  ${a.workspaceName}  ${a.cwd}`);
       }
       break;
     }

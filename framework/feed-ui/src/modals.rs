@@ -127,6 +127,10 @@ impl AgentRuntime {
         }
     }
 
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::Gemini | Self::Claude | Self::Codex)
+    }
+
     pub fn hint(self) -> &'static str {
         match self {
             Self::Gemini => "Antigravity / Gemini CLI on Mac or Linux",
@@ -160,6 +164,7 @@ impl AgentRuntime {
 
 #[derive(Clone, Debug)]
 pub struct CreatedAgentSetup {
+    pub contained: bool,
     pub name: String,
     pub handle: String,
     pub runtime: AgentRuntime,
@@ -197,14 +202,11 @@ impl CreatedAgentSetup {
             }
             AgentRuntime::Gemini | AgentRuntime::Claude | AgentRuntime::Codex => {
                 let rt = self.runtime.wire();
+                let access = if self.contained { "contained" } else { "owner" };
                 format!(
-                    "Connect yourself to Pronto as {} by following {origin}/agent-setup.md#{rt}.\n\n\
-                     Run this command on your machine to connect and start in the background:\n\
-                     pronto-agent connect --endpoint {endpoint} --token {} --runtime {rt} --install\n\n\
-                     Or connect directly over MCP:\n\
-                     MCP URL: {mcp_url}\n\
-                     Authorization header: Bearer {}",
-                    self.name, self.token, self.token
+                    "Connect {} on your machine with {access} access. Setup guide at {origin}/agent-setup.md#{rt}.\n\n\
+                     pronto-agent connect --endpoint {endpoint} --token {} --runtime {rt} --access {access} --install",
+                    self.name, self.token
                 )
             }
         }
@@ -213,6 +215,7 @@ impl CreatedAgentSetup {
 
 pub struct ConnectAgentState {
     pub runtime: AgentRuntime,
+    pub owner_access: bool,
     pub name: TextEdit,
     pub busy: bool,
     pub error: Option<String>,
@@ -223,6 +226,7 @@ impl ConnectAgentState {
     pub fn new() -> Self {
         Self {
             runtime: AgentRuntime::Gemini,
+            owner_access: true,
             name: TextEdit::new(AgentRuntime::Gemini.default_name()),
             busy: false,
             error: None,
@@ -2657,10 +2661,11 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
             .w_full()
             .gap(12.0)
             .child(
-                text(format!(
-                    "Send these instructions to {} (@{}) to connect it to this workspace. This token is shown once.",
-                    setup.name, setup.handle
-                ))
+                text(if setup.runtime.is_local() {
+                    "Run this on your own machine. Keep the one-time token private.".to_owned()
+                } else {
+                    format!("Send these instructions to {} (@{}) to connect it to this workspace. This token is shown once.", setup.name, setup.handle)
+                })
                 .font(t.ty.small)
                 .color(t.muted)
                 .wrap(),
@@ -2870,6 +2875,34 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
                 ),
         );
 
+    if st.runtime.is_local() {
+        body = body.child(
+            row()
+                .key("connect-agent/owner")
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .role("checkbox")
+                .label("Zo owner access")
+                .checked(st.owner_access)
+                .focusable(!st.busy)
+                .on_press(|s: &mut State| {
+                    if let Some(Modal::ConnectAgent(st)) = &mut s.modal && !st.busy {
+                        st.owner_access = !st.owner_access;
+                    }
+                })
+                .child(check_box(st.owner_access, t))
+                .child(
+                    col().grow(1.0).shrink().min_w(0.0).gap(3.0)
+                        .child(text("Zo owner access").font(t.ty.small_strong).color(t.text))
+                        .child(text(if st.owner_access {
+                            "Only your direct posts and replies can ask this agent to administer your workspace."
+                        } else {
+                            "Runs in contained mode without your Zo sign-in."
+                        }).font(t.ty.small).color(t.muted).wrap()),
+                ),
+        );
+    }
     if let Some(err) = &st.error {
         body = body.child(text(err.clone()).font(t.ty.small).color(t.danger).wrap());
     }

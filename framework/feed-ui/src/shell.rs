@@ -3,7 +3,7 @@
 //!   switcher, settings, primary & directory nav groups, Recent Spaces, Your agents, Your apps),
 //!   centered 640 pt feed column with contextual header controls (Latest/Topics menu, Space
 //!   notification bell, Activity All/Unread + Mark all read, + New space), and from 1152 pt
-//!   "Recently used" beside it.
+//!   "Active Spaces" beside it.
 //! - Narrow: top bar with menu/back, title/controls and your avatar, plus five-tab bottom bar.
 //! - Overlays: modals (Composer, Move, Delete, Likes, Space/Topic editors, Media lightbox) and toasts.
 
@@ -1479,7 +1479,7 @@ fn title(s: &State, feed: &FeedState) -> String {
     }
 }
 
-/// "Recently used": the Spaces opened lately, or the workspace's Spaces until there are some.
+/// Spaces with the latest conversations.
 fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
     let mut card = col()
         .key("recent")
@@ -1491,9 +1491,9 @@ fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
         .radius(20.0)
         .border(1.0, t.line)
         .role("complementary")
-        .label("Recently used")
+        .label("Active Spaces")
         .child(
-            text("Recently used")
+            text("Active Spaces")
                 .font(rune::TextStyle {
                     size: 17.0,
                     line_height: 22.0,
@@ -1504,7 +1504,7 @@ fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
                 .mx(6.0)
                 .mb(10.0),
         );
-    for space in recent_spaces(s, feed) {
+    for space in recent_spaces(feed) {
         let id = space.id.clone();
         card = card.child(
             row()
@@ -1554,22 +1554,9 @@ fn recently_used(s: &State, feed: &FeedState, t: &Theme, top: f32) -> El {
     card
 }
 
-fn recent_spaces<'a>(s: &State, feed: &'a FeedState) -> Vec<&'a feed_model::Actor> {
-    let mut spaces: Vec<&feed_model::Actor> = s
-        .recent
-        .iter()
-        .filter_map(|id| feed.actor(id))
-        .filter(|a| a.is_space() && !a.archived)
-        .collect();
-    for space in feed.spaces() {
-        if !spaces.iter().any(|existing| existing.id == space.id) {
-            spaces.push(space);
-        }
-    }
-    spaces.truncate(8);
-    spaces
+fn recent_spaces(feed: &FeedState) -> Vec<&feed_model::Actor> {
+    feed.spaces().into_iter().take(8).collect()
 }
-
 /// Computes a snug open width for the hover sidebar based on the labels actually shown,
 /// clamped so it never swallows more of the window than needed.
 fn sidebar_open_width(s: &State, feed: &FeedState, t: &Theme, viewport_w: f32) -> f32 {
@@ -1603,7 +1590,7 @@ fn sidebar_open_width(s: &State, feed: &FeedState, t: &Theme, viewport_w: f32) -
     ] {
         widest_label = widest_label.max(estimate_tab_label_width(label, 15.0, true));
     }
-    for actor in recent_spaces(s, feed)
+    for actor in recent_spaces(feed)
         .into_iter()
         .chain(feed.agents.iter())
         .chain(feed.apps().into_iter())
@@ -1750,7 +1737,7 @@ fn sidebar(
             .on_press(|s: &mut State| s.go(Route::Contacts)),
         );
     if open {
-        let spaces: Vec<&feed_model::Actor> = recent_spaces(s, feed);
+        let spaces: Vec<&feed_model::Actor> = recent_spaces(feed);
         let agents: Vec<&feed_model::Actor> = feed.agents.iter().collect();
         let apps: Vec<&feed_model::Actor> = feed.apps();
         for (label, actors) in [("Spaces", spaces), ("Agents", agents), ("Apps", apps)] {
@@ -3096,7 +3083,7 @@ fn phone_sidebar(
         ])));
 
     // Section 2: Spaces (all spaces).
-    let spaces = recent_spaces(s, feed);
+    let spaces = recent_spaces(feed);
     if !spaces.is_empty() {
         let space_rows: Vec<El> = spaces
             .into_iter()

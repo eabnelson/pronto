@@ -132,9 +132,9 @@ pub fn thread_request_with_versions(
     request_with_versions(
         workspace,
         "studio.post.thread.read",
-        json!({ "postId": post_id }),
+        json!({ "postId": post_id, "conversation": true }),
         known_digest,
-        versions,
+        versions.map(|v| &v[..v.len().min(500)]),
     )
 }
 
@@ -580,12 +580,22 @@ pub struct CreatedLocalAgent {
 
 /// Register a local or external MCP agent (workspace owners only).
 pub fn create_local_agent_request(workspace: &str, name: &str, runtime: &str) -> Request {
+    create_local_agent_with_access(workspace, name, runtime, false)
+}
+
+pub fn create_local_agent_with_access(
+    workspace: &str,
+    name: &str,
+    runtime: &str,
+    contained: bool,
+) -> Request {
     action_request(
         workspace,
         "cloud.local_agent.create",
         json!({
             "name": name,
             "runtime": runtime,
+            "accessMode": if contained { "contained" } else { "full" },
             "everywhereRole": "editor",
         }),
         None,

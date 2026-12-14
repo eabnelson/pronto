@@ -6,6 +6,7 @@ import {
   type AgentConfig,
 } from "./config";
 import { runAgentTurn, type TurnAttachment } from "./runtimes";
+import { checkOwnerTurn, verifyOwnerProfile } from "./owner";
 
 export type PollTurn = {
   turnId: string;
@@ -14,6 +15,7 @@ export type PollTurn = {
   spaceId: string;
   spaceName: string;
   askedBy: string;
+  directPost?: boolean;
   prompt: string;
   createdAt: string;
   isFollowUp: boolean;
@@ -37,6 +39,7 @@ export type PollResponse = {
     machineName: string | null;
     cwd: string | null;
     accessMode: "full" | "contained";
+    createdBy?: string;
     paused: boolean;
   };
   turns: PollTurn[];
@@ -117,20 +120,26 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
     `Started ${config.runtime} agent "${config.name}" (${config.id}) on ${config.machineName} in ${config.cwd} -> ${config.endpoint}`,
   );
 
-  const handleTurn = async (turn: PollTurn) => {
+  const handleTurn = async (turn: PollTurn, poll: PollResponse) => {
     const previous = threadLocks.get(turn.rootId) ?? Promise.resolve();
     const run = previous
       .catch(() => undefined)
       .then(async () => {
         if (stopping) return;
         const sessions = loadThreadSessions(config.id);
-        const existingSession = turn.isFollowUp && !turn.guestMode ? (sessions[turn.rootId] ?? null) : null;
+        const sessionKey = config.zoOwner ? `owner:${config.zoOwner.id}:${turn.rootId}` : turn.rootId;
+        const existingSession = turn.isFollowUp && !turn.guestMode ? (sessions[sessionKey] ?? null) : null;
         log(
           config,
           `Running turn ${turn.turnId} in #${turn.spaceName}${turn.guestMode ? " [guest-contained]" : ""} (thread ${turn.rootId.slice(0, 8)}${existingSession ? ", resuming" : ""})`,
         );
         try {
-          const out = await runAgentTurn(config, {
+          const current = { ...config };
+          if (current.zoOwner) {
+            checkOwnerTurn(current, poll, turn);
+            await verifyOwnerProfile(current.workspaceId, current.zoOwner);
+          }
+          const out = await runAgentTurn(current, {
             prompt: turn.prompt,
             rootId: turn.rootId,
             sessionId: existingSession,
@@ -141,7 +150,7 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
             boundSpaceId: turn.boundSpaceId ?? null,
             inboundAttachments: turn.inboundAttachments ?? [],
           });
-          if (out.sessionId && !turn.guestMode) saveThreadSession(config.id, turn.rootId, out.sessionId);
+          if (out.sessionId && !turn.guestMode) saveThreadSession(config.id, sessionKey, out.sessionId);
           const posted = await completeTurn(config, {
             turnId: turn.turnId,
             status: "answered",
@@ -176,15 +185,15 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
       const polled = await pollOnce(config, true);
       // Sync remote settings changed from Web / Mac / iOS.
       let changed = false;
-      if (polled.agent.model && polled.agent.model !== config.model) {
+      if (!config.zoOwner && polled.agent.model && polled.agent.model !== config.model) {
         config.model = polled.agent.model;
         changed = true;
       }
-      if (polled.agent.cwd && polled.agent.cwd !== config.cwd) {
+      if (!config.zoOwner && polled.agent.cwd && polled.agent.cwd !== config.cwd) {
         config.cwd = polled.agent.cwd;
         changed = true;
       }
-      if (polled.agent.accessMode && polled.agent.accessMode !== config.accessMode) {
+      if (!config.containedOnly && polled.agent.accessMode && polled.agent.accessMode !== config.accessMode) {
         config.accessMode = polled.agent.accessMode;
         changed = true;
       }
@@ -198,7 +207,7 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
         if (inFlight.has(turn.turnId)) continue;
         inFlight.add(turn.turnId);
         lastActivityAt = Date.now();
-        void handleTurn(turn);
+        void handleTurn(turn, polled);
       }
     } catch (error) {
       const status = (error as { status?: number }).status;

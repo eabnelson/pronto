@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use zo_model::{default_true, null_default};
 
 pub mod protocol;
@@ -27,6 +27,8 @@ pub struct Typing {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedState {
+    #[serde(default)]
+    pub space_activity: Option<HashMap<String, i64>>,
     #[serde(default)]
     pub protocol: protocol::Protocol,
     #[serde(default)]
@@ -407,7 +409,7 @@ pub struct MediaPresentation {
     pub height: Option<f32>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Artifact {
     pub id: String,
@@ -473,6 +475,8 @@ pub struct Notification {
     #[serde(default)]
     pub body: Option<String>,
     #[serde(default)]
+    pub body_mentions: Option<Vec<(usize, usize)>>,
+    #[serde(default)]
     pub actor: Option<Actor>,
     #[serde(default)]
     pub visual_actor: Option<Actor>,
@@ -485,6 +489,18 @@ pub struct Notification {
     #[serde(default, deserialize_with = "null_default")]
     pub read: bool,
     pub created_at: String,
+}
+
+impl Notification {
+    /// Cached notifications and older adapters may still use the original wording.
+    pub fn display_title(&self) -> String {
+        if self.kind == "post.reply"
+            && let Some(who) = self.title.strip_suffix(" replied to your post")
+        {
+            return format!("{who} replied to you");
+        }
+        self.title.clone()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -601,25 +617,70 @@ pub struct ActorSpacePlace {
 
 impl FeedState {
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
+        let mut feed: Self = serde_json::from_str(json)?;
+        feed.infer_space_activity(None);
+        Ok(feed)
     }
 
-    /// The Spaces in the sidebar: Home first, then by name, archived ones left out.
+    /// Earlier adapters only include the current page. Remember activity already
+    /// seen in other Spaces when changing scopes, without retaining their posts.
+    pub fn infer_space_activity(&mut self, previous: Option<&Self>) {
+        if self.space_activity.is_some() {
+            return;
+        }
+        let mut activity = HashMap::new();
+        if let Some(old) = previous
+            .filter(|f| f.studio_id == self.studio_id && f.me.id == self.me.id)
+            .and_then(|f| f.space_activity.as_ref())
+        {
+            for space in self.actors.iter().filter(|a| a.is_space() && !a.archived) {
+                if let Some(&at) = old.get(&space.id) {
+                    activity.insert(space.id.clone(), at);
+                }
+            }
+        }
+        for post in &self.posts {
+            Self::record_activity(&mut activity, &post.destination.id, &post.created_at);
+        }
+        for notification in &self.notifications {
+            if matches!(notification.kind.as_str(), "post.created" | "post.reply" | "post.mention")
+                && let Some(space) = &notification.space_actor_id
+            {
+                Self::record_activity(&mut activity, space, &notification.created_at);
+            }
+        }
+        self.space_activity = Some(activity);
+    }
+
+    fn record_activity(activity: &mut HashMap<String, i64>, space: &str, created: &str) {
+        if let Some(at) = parse_iso_ms(created) {
+            let last = activity.entry(space.to_owned()).or_default();
+            *last = (*last).max(at);
+        }
+    }
+
+    pub fn note_activity(&mut self, post: &Post) {
+        Self::record_activity(self.space_activity.get_or_insert_default(), &post.destination.id, &post.created_at);
+    }
+
+    /// Latest message or reply first. Break ties by Home, then name.
     pub fn spaces(&self) -> Vec<&Actor> {
         let mut spaces: Vec<&Actor> = self
             .actors
             .iter()
             .filter(|a| a.is_space() && !a.archived)
             .collect();
+        let latest = |space: &Actor| self.space_activity.as_ref().and_then(|m| m.get(&space.id));
         spaces.sort_by(|a, b| {
-            b.home
-                .cmp(&a.home)
+            latest(b).cmp(&latest(a))
+                .then_with(|| b.home.cmp(&a.home))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
         });
         spaces
     }
 
-    /// Spaces this person can post into, Home first.
+    /// Spaces this person can post into, in activity order.
     pub fn writable_spaces(&self) -> Vec<&Actor> {
         self.spaces().into_iter().filter(|s| s.can_post).collect()
     }
@@ -774,6 +835,25 @@ mod tests {
     const SAMPLE: &str = include_str!("../fixtures/sample-feed.json");
 
     #[test]
+    fn scoped_pages_preserve_space_order_until_a_new_reply_or_authoritative_refresh() {
+        let previous = FeedState::from_json(SAMPLE).unwrap();
+        let mut scoped = previous.clone();
+        scoped.space_activity = None;
+        scoped.notifications.clear();
+        scoped.posts.clear();
+        scoped.infer_space_activity(Some(&previous));
+        assert_eq!(scoped.space_activity, previous.space_activity);
+        let mut reply = previous.posts.iter().find(|p| p.is_reply()).unwrap().clone();
+        reply.destination = previous.spaces().pop().unwrap().clone();
+        reply.created_at = "2030-01-01T00:00:00Z".into();
+        scoped.note_activity(&reply);
+        assert_eq!(scoped.spaces()[0].id, reply.destination.id);
+        scoped.space_activity = Some(HashMap::new());
+        scoped.infer_space_activity(Some(&previous));
+        assert!(scoped.space_activity.unwrap().is_empty());
+    }
+
+    #[test]
     fn reads_the_sample_feed_a_server_sent() {
         let feed = FeedState::from_json(SAMPLE).unwrap();
         assert_eq!(feed.studio_name, "Studio Four");
@@ -783,12 +863,12 @@ mod tests {
             spaces,
             [
                 "Home",
+                "Research",
                 "Draft",
-                "Onedo",
                 "Open Caption",
                 "Pronto",
-                "Research",
-                "Savor"
+                "Savor",
+                "Onedo"
             ]
         );
         let agents: Vec<&str> = feed.agents.iter().map(|a| a.name.as_str()).collect();

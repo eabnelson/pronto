@@ -1,4 +1,4 @@
-//! Zo Feed for Mac: the shared screens in a window.
+//! Pronto for Mac. Use `bun run dev:mac` for the separate Pronto Next app.
 //!
 //! It opens the workspace through the Zo Feed web app at `ZO_FEED_URL` (read when it starts,
 //! or baked in when it was built), signing in through the browser. Without one, or with

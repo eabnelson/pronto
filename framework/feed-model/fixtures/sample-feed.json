@@ -964,7 +964,7 @@
       "studioId": "wsp_local",
       "studioName": "Studio Four",
       "kind": "post.reply",
-      "title": "Devon Brooks replied to your post",
+      "title": "Devon Brooks replied to you",
       "body": "WidgetKit timeline refreshes in under 40 ms now — zero measurable battery impact on iOS.",
       "actor": {
         "id": "usr_devon",
@@ -1037,7 +1037,7 @@
       "studioId": "wsp_local",
       "studioName": "Studio Four",
       "kind": "post.reply",
-      "title": "Sam Okafor replied to your post",
+      "title": "Sam Okafor replied to you",
       "body": "Used it all morning. Having just \"Finalize Friday demo rundown\" pinned in the corner stopped me from tab-hopping twenty times.",
       "actor": {
         "id": "usr_sam",

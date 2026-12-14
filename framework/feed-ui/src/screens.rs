@@ -3,7 +3,7 @@
 //! with thread connector lines and inline reply composer), Activity (All/Unread filter +
 //! mark read), Spaces (searchable), Contacts (searchable), and Search (local + server).
 
-use feed_model::{Actor, ActorKind, FeedState, Post, SpaceResource, relative_time};
+use feed_model::{Actor, ActorKind, FeedState, Notification, Post, SpaceResource, relative_time};
 use rune::{
     Color, Curve, Easing, El, GrowthSpec, Icon, Spring, Transition, col, el, icon, row, text,
     text_input,
@@ -45,22 +45,21 @@ pub fn screen(s: &State, feed: &FeedState, t: &Theme, width: f32) -> El {
         Route::Channel(id) => channel_detail(s, feed, id, t, phone),
         Route::Settings => settings(s, feed, t, phone),
     };
-    if !s.submissions().is_empty() {
-        let mut content = None;
-        for item in s.submissions().iter().rev() {
-            if item.parent.is_some() && matches!(s.route, Route::Thread(_)) && item.error.is_none()
-            {
-                continue;
-            }
-            content = Some(
-                content
-                    .unwrap_or_else(|| col().w_full())
-                    .child(submission(s, feed, item, t, phone)),
-            );
+    // Keep failed writes reachable even if the reader has navigated away.
+    let mut failures = s
+        .submissions()
+        .iter()
+        .rev()
+        .filter(|item| item.error.is_some())
+        .peekable();
+    if failures.peek().is_some()
+        && (s.layout.navigation == crate::Navigation::Deck || s.route != Route::Feed)
+    {
+        let mut content = col().w_full();
+        for item in failures {
+            content = content.child(submission(s, feed, item, t, phone));
         }
-        if let Some(content) = content {
-            return content.child(page);
-        }
+        return content.child(page);
     }
     page
 }
@@ -73,6 +72,28 @@ pub fn submission(
     t: &Theme,
     phone: bool,
 ) -> El {
+    let Some(error) = &item.error else {
+        let Some(post) = s.net.as_ref().and_then(|net| net.previews.get(&item.id)) else {
+            return el();
+        };
+        let in_space = matches!(&s.route, Route::Profile(id) if id == &post.destination.id);
+        return col()
+            .key(format!("sending/{}", item.id))
+            .w_full()
+            .role("status")
+            .label("Posting…")
+            .child(post_card(
+                s,
+                post,
+                t,
+                Place::Posting,
+                phone,
+                ThreadRail::default(),
+                None,
+                in_space,
+            ))
+            .child(rule(t));
+    };
     let label = item
         .destination
         .as_deref()
@@ -89,53 +110,41 @@ pub fn submission(
                 .truncate(),
         )
         .child(text(item.text.clone()).font(t.ty.body).color(t.text).wrap());
-    if let Some(error) = &item.error {
-        let retry = item.id.clone();
-        let dismiss = item.id.clone();
-        body = body
-            .child(
-                text(if item.queued {
-                    "Queued · Will retry when connected".to_owned()
-                } else {
-                    error.clone()
-                })
-                .font(t.ty.small)
-                .color(if item.queued { t.muted } else { t.danger })
-                .wrap(),
-            )
-            .child(
-                row()
-                    .gap(16.0)
-                    .child(
-                        text("Retry")
-                            .font(t.ty.small_strong)
-                            .color(t.link)
-                            .py(8.0)
-                            .role("button")
-                            .focusable(true)
-                            .on_press(move |s: &mut State| link::send_submission(s, &retry)),
-                    )
-                    .child(
-                        text("Dismiss")
-                            .font(t.ty.small)
-                            .color(t.muted)
-                            .py(8.0)
-                            .role("button")
-                            .focusable(true)
-                            .on_press(move |s: &mut State| s.dismiss_failed(&dismiss)),
-                    ),
-            );
-    } else {
-        body = body.child(
-            text(if item.accepted {
-                "Posted"
+    let retry = item.id.clone();
+    let dismiss = item.id.clone();
+    body = body
+        .child(
+            text(if item.queued {
+                "Queued · Will retry when connected".to_owned()
             } else {
-                "Posting…"
+                error.clone()
             })
             .font(t.ty.small)
-            .color(t.muted),
+            .color(if item.queued { t.muted } else { t.danger })
+            .wrap(),
+        )
+        .child(
+            row()
+                .gap(16.0)
+                .child(
+                    text("Retry")
+                        .font(t.ty.small_strong)
+                        .color(t.link)
+                        .py(8.0)
+                        .role("button")
+                        .focusable(true)
+                        .on_press(move |s: &mut State| link::send_submission(s, &retry)),
+                )
+                .child(
+                    text("Dismiss")
+                        .font(t.ty.small)
+                        .color(t.muted)
+                        .py(8.0)
+                        .role("button")
+                        .focusable(true)
+                        .on_press(move |s: &mut State| s.dismiss_failed(&dismiss)),
+                ),
         );
-    }
     row()
         .key(format!("sending/{}", item.id))
         .w_full()
@@ -154,7 +163,15 @@ pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) 
             if !feed.writable_spaces().is_empty() {
                 out = out.child(intake(s, feed, t, false, None));
             }
-            out.child(posts(s, feed.threads(None), t, false, "Nothing here yet."))
+            out.child(feed_posts(
+                s,
+                feed.threads(None),
+                t,
+                false,
+                "Nothing here yet.",
+                None,
+                None,
+            ))
         }
         FeedColumn::Topic(topic_name) => {
             let mut out = col().w_full();
@@ -168,12 +185,14 @@ pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) 
             else {
                 return out.child(empty_note("This Topic is unavailable.", t));
             };
-            out.child(posts(
+            out.child(feed_posts(
                 s,
                 feed.threads_in_topic(topic),
                 t,
                 false,
                 "No Posts in this Topic yet.",
+                None,
+                Some(topic),
             ))
         }
         FeedColumn::Profile(id) => {
@@ -198,19 +217,28 @@ pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) 
                             ),
                     );
                 }
-                out.child(posts_in_space(
+                out.child(feed_posts(
                     s,
                     feed.threads(Some(id)),
                     t,
                     false,
                     "No Posts here yet.",
                     Some(id),
+                    None,
                 ))
             } else {
                 if actor.id == feed.me.id && !feed.writable_spaces().is_empty() {
                     out = out.child(intake(s, feed, t, false, None));
                 }
-                out.child(posts(s, feed.posts_by(id), t, false, "No Posts yet."))
+                out.child(feed_posts(
+                    s,
+                    feed.posts_by(id),
+                    t,
+                    false,
+                    "No Posts yet.",
+                    Some(id),
+                    None,
+                ))
             }
         }
         FeedColumn::Activity => activity(s, feed, t, false),
@@ -248,7 +276,7 @@ pub fn timeline(mut out: El, s: &State, feed: &FeedState, t: &Theme, phone: bool
     } else {
         "Nothing here yet."
     };
-    out = out.child(posts(s, list, t, phone, empty));
+    out = out.child(feed_posts(s, list, t, phone, empty, None, active_topic_obj));
     if feed.next_cursor.is_some() && s.net.is_some() {
         let loading = s.loading_more;
         out = out.child(
@@ -315,6 +343,47 @@ pub fn intake(s: &State, feed: &FeedState, t: &Theme, phone: bool, space_id: Opt
 
 fn posts(s: &State, list: Vec<&Post>, t: &Theme, phone: bool, empty: &str) -> El {
     posts_in_space(s, list, t, phone, empty, None)
+}
+
+/// Keep local rows below the composer and outside the server-backed virtual list.
+fn feed_posts(
+    s: &State,
+    list: Vec<&Post>,
+    t: &Theme,
+    phone: bool,
+    empty: &str,
+    profile: Option<&str>,
+    topic: Option<&feed_model::Topic>,
+) -> El {
+    let mut out = col().w_full();
+    let mut sending = false;
+    if let Some(feed) = &s.feed {
+        for item in s.submissions().iter().rev() {
+            if item.parent.is_none()
+                && item.error.is_none()
+                && profile
+                    .is_none_or(|id| id == feed.me.id || Some(id) == item.destination.as_deref())
+                && topic.is_none_or(|topic| {
+                    let text = item.text.to_lowercase();
+                    topic
+                        .tags
+                        .iter()
+                        .any(|tag| text.contains(&format!("#{}", tag.to_lowercase())))
+                })
+            {
+                out = out.child(submission(s, feed, item, t, phone));
+                sending = true;
+            }
+        }
+    }
+    out.child(posts_in_space(
+        s,
+        list,
+        t,
+        phone,
+        if sending { "" } else { empty },
+        profile,
+    ))
 }
 
 fn posts_in_space(
@@ -702,19 +771,28 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                             ),
                     );
                 }
-                page.child(posts_in_space(
+                page.child(feed_posts(
                     s,
                     feed.threads(Some(id)),
                     t,
                     phone,
                     "No Posts here yet.",
                     Some(id),
+                    None,
                 ))
             } else {
                 if actor.id == feed.me.id && !feed.writable_spaces().is_empty() {
                     page = page.child(intake(s, feed, t, phone, None));
                 }
-                page.child(posts(s, feed.root_posts_by(id), t, phone, "No Posts yet."))
+                page.child(feed_posts(
+                    s,
+                    feed.root_posts_by(id),
+                    t,
+                    phone,
+                    "No Posts yet.",
+                    Some(id),
+                    None,
+                ))
             }
         }
         ProfileTab::Replies => {
@@ -1018,6 +1096,108 @@ fn reply_row(
 // Activity
 // ---------------------------------------------------------------------------
 
+fn activity_title_spans(n: &Notification, title: &str, t: &Theme) -> Vec<rune::Span> {
+    let mut spans = Vec::new();
+    if let Some(actor) = n.actor.as_ref().map(|a| a.name.trim())
+        && !actor.is_empty()
+        && title
+            .strip_prefix(actor)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+    {
+        spans.push(t.mention_span(0, actor.len()));
+    }
+    if matches!(
+        n.kind.as_str(),
+        "post.mention" | "post.created" | "space.added" | "post.like" | "post.new"
+    ) && let Some(space) = n.space_name.as_deref().map(str::trim)
+        && !space.is_empty()
+        && let Some(prefix) = title.strip_suffix(space)
+        && prefix.ends_with(' ')
+    {
+        spans.push(t.mention_span(prefix.len(), title.len()));
+    }
+    spans
+}
+
+fn activity_body_spans(
+    feed: &FeedState,
+    n: &Notification,
+    body: &str,
+    t: &Theme,
+) -> Vec<rune::Span> {
+    let mut fallback = Vec::new();
+    let ranges = n.body_mentions.as_deref().unwrap_or_else(|| {
+        // Older adapters expand @handles into plain names. Only recover names
+        // tagged on this post, never arbitrary matches from the whole directory.
+        if let Some(post) = n.post_id.as_deref().and_then(|id| feed.post(id)) {
+            for tag in &post.tags {
+                if tag.name.is_empty() {
+                    continue;
+                }
+                for (start, name) in body.match_indices(&tag.name) {
+                    let end = start + name.len();
+                    if !body[..start].ends_with(char::is_alphanumeric)
+                        && !body[end..].starts_with(char::is_alphanumeric)
+                    {
+                        fallback.push((start, end));
+                    }
+                }
+            }
+        }
+        fallback.extend(composer::recognized_tag_ranges(
+            body,
+            |h| feed.actor_by_handle(h).is_some(),
+            |_| false,
+        ));
+        fallback.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+        &fallback
+    });
+    let mut last = 0;
+    ranges
+        .iter()
+        .filter_map(|&(start, end)| {
+            if start < last || start >= end || body.get(start..end).is_none() {
+                return None;
+            }
+            last = end;
+            Some(t.mention_span(start, end))
+        })
+        .collect()
+}
+
+#[test]
+fn activity_uses_post_highlights_and_handles_older_notifications() {
+    let state = State::sample();
+    let feed = state.feed.as_ref().unwrap();
+    let t = Theme::new(true);
+    let mut note = feed.notifications[0].clone();
+    let title = note.display_title();
+    let person = note.actor.as_ref().unwrap().name.len();
+    let space = title.len() - note.space_name.as_ref().unwrap().len();
+    assert_eq!(
+        activity_title_spans(&note, &title, &t),
+        vec![
+            t.mention_span(0, person),
+            t.mention_span(space, title.len()),
+        ]
+    );
+    note.title = "Alex Rivera replied to your post".into();
+    note.kind = "post.reply".into();
+    assert_eq!(note.display_title(), "Alex Rivera replied to you");
+
+    note.post_id = None;
+    note.body_mentions = Some(vec![(1, 3), (5, 9), (8, 12), (10, 200)]);
+    assert_eq!(
+        activity_body_spans(feed, &note, "👋 Home again", &t),
+        vec![t.mention_span(5, 9)]
+    );
+    note.body_mentions = None;
+    assert_eq!(
+        activity_body_spans(feed, &note, "@home mail@home.test", &t),
+        vec![t.mention_span(0, 5)]
+    );
+}
+
 fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
     let mut list = col().w_full().growth(GrowthSpec {
         spring: Spring::new(0.40, 0.04),
@@ -1054,8 +1234,10 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             meta.push(post.destination.name.clone());
         }
         meta.push(relative_time(&n.created_at, s.now_ms));
+        let title = n.display_title();
         let mut lines = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(
-            text(n.title.clone())
+            text(title.clone())
+                .spans(activity_title_spans(n, &title, t))
                 .font(rune::TextStyle {
                     line_height: 20.0,
                     weight: if is_read { 500.0 } else { 600.0 },
@@ -1067,6 +1249,7 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         if let Some(body) = &n.body {
             lines = lines.child(
                 text(body.clone())
+                    .spans(activity_body_spans(feed, n, body, t))
                     .font(rune::TextStyle {
                         size: 14.0,
                         line_height: 19.0,
@@ -1101,7 +1284,7 @@ fn activity(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             .gap(14.0)
             .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
             .role("button")
-            .label(n.title.clone())
+            .label(title)
             .focusable(true)
             .hover_fill(t.hover)
             .child(leading)

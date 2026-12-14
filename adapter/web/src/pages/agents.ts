@@ -78,12 +78,17 @@ ${renderOgMeta({
       ? agents.map((a) => "<div class='card row'><div><strong>" + esc(a.name) + "</strong> <span class='muted'>@" + esc(a.handle) + " · " + esc(a.runtime) + " · " + (a.online ? "online" : "offline") + (a.paused ? " · paused" : "") + "</span></div><div><button class='ghost' data-del='" + esc(a.id) + "'>Remove</button></div></div>").join("")
       : "<p class='muted'>No external or local agents connected yet.</p>";
     el.innerHTML = secretBox +
-      "<div class='card'><strong>Add agent</strong><form id='add' class='form'><input name='name' placeholder='Agent name (e.g. Muse, Claude)' required><select name='runtime'><option value='claude'>claude</option><option value='codex'>codex</option><option value='gemini'>gemini</option><option value='muse'>muse</option><option value='custom'>custom</option></select><button type='submit'>Create</button></form></div>" +
+      "<div class='card'><strong>Add agent</strong><form id='add' class='form'><input name='name' placeholder='Agent name (e.g. Muse, Claude)' required><select name='runtime'><option value='claude'>claude</option><option value='codex'>codex</option><option value='gemini'>gemini</option><option value='muse'>muse</option><option value='custom'>custom</option></select><button type='submit'>Create</button>" +
+      "<label id='owner-choice' style='grid-column:1/-1'><input type='checkbox' name='owner' checked> Zo owner access <span class='muted'>Uses your Zo sign-in for your direct posts only. Clear for contained mode.</span></label></form></div>" +
       list;
+    const runtime = document.querySelector("#add select");
+    const ownerChoice = document.getElementById("owner-choice");
+    runtime.onchange = () => { ownerChoice.hidden = ["muse", "custom"].includes(runtime.value); };
     document.getElementById("add")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const created = await act("cloud.local_agent.create", { name: fd.get("name"), runtime: fd.get("runtime"), everywhereRole: "editor" });
+      const accessMode = ownerChoice.hidden || fd.has("owner") ? "full" : "contained";
+      const created = await act("cloud.local_agent.create", { name: fd.get("name"), runtime: fd.get("runtime"), accessMode, everywhereRole: "editor" });
       if (created.ok) render(created.value?.data);
       else alert(created.message || "Failed to create agent");
     });

@@ -79,9 +79,15 @@ Pronto is the social feed client. Zo operates the workspace and stores its data.
 
 Requires [Rust](https://rustup.rs) (toolchain pinned in `rust-toolchain.toml`), [Bun](https://bun.sh) 1.4+, and Node 22+.
 
+On macOS, use **Pronto Next** to try this checkout alongside the installed Pronto app. Quit Next first, then run the following from the repository root. It builds and opens the blue-icon app in Applications. Next connects to the live Pronto gateway, so changes you make in a workspace are real.
+
+```sh
+bun run dev:mac
+```
+
 ```sh
 # Native Mac app on the built-in sample workspace (no server needed)
-cargo run -p zo-feed-mac
+ZO_FEED_SAMPLE=1 cargo run -p zo-feed-mac
 ```
 
 ```sh
@@ -117,7 +123,7 @@ Run `cargo run -p zo-feed-mac --example inbox` for a [standalone client](clients
 | **macOS `.app` bundle** (`target/mac/Pronto.app`) | `scripts/mac-app --release` |
 | **iOS Simulator `.app`** | `scripts/ios-app clients/pronto/ios --target sim` |
 | **WebGPU canvas** (`adapter/web/public/app`) | `scripts/build-canvas.sh` |
-| **Headless screenshot** (`--list-scenes`) | `target/debug/zo-feed --snap out.png --scene dark --settle` |
+| **Headless screenshot** (`--list-scenes`) | `target/debug/Pronto --snap out.png --scene dark --settle` |
 
 ## Architecture
 

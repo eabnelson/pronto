@@ -175,6 +175,8 @@ export type PullTurn = {
   spaceId: string;
   spaceName: string;
   askedBy: string;
+  /** A signed-in person's own Pronto post, never a channel or automation. */
+  directPost?: boolean;
   prompt: string;
   createdAt: string;
   isFollowUp: boolean;
@@ -415,7 +417,9 @@ const postJson = (row: string, viewer: string) => `json_build_object(
   'created_at', ${row}.created_at, 'edited_at', ${row}.edited_at,
   'likes', (select count(*) from post_like l where l.post_id = ${row}.id),
   'liked', exists (select 1 from post_like l where l.post_id = ${row}.id and l.actor_id = ${viewer}),
-  'replies', (select count(*) from post r where r.parent_id = ${row}.id),
+  'replies', case when ${row}.parent_id is null
+    then (select count(*) from post r where r.root_id = ${row}.id and r.id <> ${row}.id)
+    else (select count(*) from post r where r.parent_id = ${row}.id) end,
   'files', (select json_agg(json_build_object('id', f.id, 'name', f.name, 'mime_type', f.mime_type, 'size', f.size, 'media', f.media,
               'preview_id', (select pv.id from file pv where pv.preview_of = f.id and pv.store_file_id is not null limit 1))
             order by f.position, f.id) from file f where f.post_id = ${row}.id),
@@ -1264,16 +1268,36 @@ export function createServer(deps: {
         .filter(isTag)
         .map((tag) => [tag.handle, (ctx.actors.get(tag.id) ?? ctx.unseen.get(tag.id))?.name ?? tag.label]),
     );
-    return text
-      .replace(/@([A-Za-z0-9_]{1,40})/gu, (whole, handle: string) => (names.has(handle) ? names.get(handle)! : whole))
+    const plain = text
       .replace(/```[a-z]*/giu, "")
       .replace(/!?\[([^\]]+)\]\([^)\s]+\)/gu, "$1")
       .replace(/\*\*(?=\S)(.+?)\*\*/gu, "$1")
       .replace(/`([^`]+)`/gu, "$1")
       .replace(/^\s{0,3}(?:#{1,6}|>)\s+/gmu, "")
       .replace(/\s+/gu, " ")
-      .trim()
-      .slice(0, 200);
+      .trim();
+    // Resolve after stripping formatting so the byte ranges refer to exactly
+    // the text Rune receives. Only tag bindings on this Post count.
+    const mentions: [number, number][] = [];
+    const utf8 = new TextEncoder();
+    const limit = 200;
+    let body = "";
+    let cursor = 0;
+    for (const match of plain.matchAll(MENTION)) {
+      if (body.length + match.index - cursor >= limit) break;
+      const name = names.get(match[1]!.toLowerCase());
+      if (!name) continue;
+      body += plain.slice(cursor, match.index);
+      cursor = match.index + match[0].length;
+      if (body.length + name.length <= limit) {
+        const start = utf8.encode(body).length;
+        mentions.push([start, start + utf8.encode(name).length]);
+      }
+      body += name;
+      if (body.length >= limit) break;
+    }
+    if (body.length < limit) body += plain.slice(cursor, cursor + limit - body.length);
+    return { body: body.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, ""), mentions };
   }
 
   /**
@@ -1312,10 +1336,11 @@ export function createServer(deps: {
       const space = ctx.actors.get(row.space_id);
       if (!space || !isFeedNotification(row.kind)) return [];
       const actor = ctx.actors.get(row.actor_id) ?? ctx.unseen.get(row.actor_id) ?? null;
+      const quote = row.text === null ? null : excerptOf(ctx, row.text, row.refs ?? []);
       const copy = ACTIVITY_NOTIFICATIONS[row.kind].render({
         actorName: actor?.name ?? null,
         spaceName: space.name,
-        excerpt: row.text === null ? null : excerptOf(ctx, row.text, row.refs ?? []),
+        excerpt: quote?.body ?? null,
         ...(row.kind === "post.decided" && row.decision
           ? { title: `${actor?.name ?? "Someone"} ${row.decision} “${row.asked ?? "your request"}”` }
           : {}),
@@ -1328,6 +1353,7 @@ export function createServer(deps: {
           kind: row.kind,
           title: copy.title,
           body: copy.body,
+          ...(quote && quote.body === copy.body ? { bodyMentions: quote.mentions } : {}),
           actor,
           visualActor: space,
           spaceName: space.name,
@@ -1452,6 +1478,14 @@ export function createServer(deps: {
               and p.id not in (select id from page)
           )
           select json_build_object(
+            'spaceActivity', (
+              select coalesce(json_object_agg(visible.id, floor(extract(epoch from latest.created_at) * 1000)), '{}')
+              from unnest($1::text[]) as visible(id)
+              cross join lateral (
+                select created_at from post where space_id = visible.id
+                order by created_at desc, id desc limit 1
+              ) latest
+            ),
             'typing', ${
               scope?.kind === "space"
                 ? `(select coalesce(json_agg(json_build_object('id', person_id, 'until', expires_at) order by person_id), '[]') from chat_presence
@@ -1480,7 +1514,13 @@ export function createServer(deps: {
     const [[data, told], channelSnapshot] = await Promise.all([
       db.run(ctx.caller.kind === "person" ? [page, activityQuery(ctx)] : [page]) as Promise<
         [
-          { posts: PostRow[]; parents: PostRow[]; topics: TopicRow[]; typing: { id: string; until: string }[] },
+          {
+            posts: PostRow[];
+            parents: PostRow[];
+            topics: TopicRow[];
+            typing: { id: string; until: string }[];
+            spaceActivity: Record<string, number>;
+          },
           Activity?,
         ]
       >,
@@ -1500,6 +1540,7 @@ export function createServer(deps: {
     return {
       ...baseState(ctx),
       ...activity(ctx, told),
+      spaceActivity: data.spaceActivity,
       ...(scope?.kind === "space" && ctx.visible.includes(scope.id) && data.typing.length
         ? {
             typing: {
@@ -3133,15 +3174,17 @@ export function createServer(deps: {
   }
 
   async function readThread(ctx: Context, raw: Record<string, unknown>, single: boolean) {
-    const postId = single
-      ? cloudActionSchemas["cloud.post.read"].parse(raw).postId
-      : cloudActionSchemas["cloud.post.thread.read"].parse(raw).postId;
+    const input = single
+      ? cloudActionSchemas["cloud.post.read"].parse(raw)
+      : cloudActionSchemas["cloud.post.thread.read"].parse(raw);
+    const { postId } = input;
+    const wholeThread = "conversation" in input && input.conversation === true;
     const [rows] = (await db.run([
       {
         sql: `with target as (select root_id from post where id = $1 and space_id = any($2::text[])),
               conversation as (
                 select p.* from post p where ${single ? "p.id = $1 and p.space_id = any($2::text[])" : "p.root_id in (select root_id from target)"}
-                order by p.created_at, p.id limit 500
+                order by p.created_at, p.id ${wholeThread ? "" : "limit 500"}
               )
               select coalesce(json_agg(${postJson("conversation", "$3")} order by conversation.created_at, conversation.id), '[]')::text as data
               from conversation`,
@@ -4386,6 +4429,9 @@ export function createServer(deps: {
                     'spaceId', p.space_id,
                     'spaceName', s.name,
                     'askedBy', t.asked_by,
+                    'directPost', coalesce(p.author_kind = 'person' and p.author_id = t.asked_by
+                      and p.via->>'kind' = 'web' and t.channel_id is null and not t.guest_mode
+                      and t.bound_space_id is null and not t.used_fallback, false),
                     'prompt', coalesce(t.prompt_text, p.text),
                     'createdAt', t.created_at,
                     'guestMode', coalesce(t.guest_mode, false),

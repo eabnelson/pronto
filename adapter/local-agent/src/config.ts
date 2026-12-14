@@ -16,6 +16,9 @@ export type AgentConfig = {
   cwd: string;
   model?: string | null;
   accessMode: "full" | "contained";
+  /** Bound during local setup only. A heartbeat cannot elevate an existing runner. */
+  zoOwner?: { id: string; profile: string };
+  containedOnly?: boolean;
   /** Optional Zo workspace bearer token (user or Service Account) for direct Zo Knowledge/DB/Function tools. */
   zoToken?: string | null;
   zoApiOrigin?: string | null;

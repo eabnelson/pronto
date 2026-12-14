@@ -37,6 +37,8 @@ Mac, iOS and WebGPU builds use the same template registry in `clients/views/src/
 | Chat | `HomePage::BySpace` | Select a Space, fetch its root posts and open replies in a thread |
 | Board | `HomePage::Roots` | Group the loaded root posts by Space, with one shared pagination cursor |
 
+Use `FeedState::spaces()` for activity order. The adapter includes `spaceActivity` on every state page, even when the current query only returns one Space's root posts. Each value is the latest visible message or reply time in Unix milliseconds. With older adapters the shared host combines activity from pages, notifications and threads it has seen.
+
 Run the standalone [Inbox example](../clients/pronto/mac/examples/inbox.rs) with `cargo run -p zo-feed-mac --example inbox`. It opens the sample workspace, displays summaries, links to settings and threads, and shows how to page through discussions. It stays out of the shipping registry.
 
 For an independent host, select one view at launch. Rust checks this example during `cargo test -p client-views --doc`.

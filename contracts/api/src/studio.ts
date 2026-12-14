@@ -1885,6 +1885,8 @@ export type ThreadDelta = {
 
 export interface CloudState {
   protocol?: WorkspaceProtocol;
+  /** Latest Post or reply per readable Space, in Unix milliseconds, independent of the page. */
+  spaceActivity?: Record<string, number>;
   typing?: { spaceId: string; names: string[]; until: string };
   /** The workspace's Topics, by name. */
   topics?: CloudTopic[];

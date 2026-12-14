@@ -23,6 +23,14 @@ Every doc page is also served as raw Markdown for pasting into an agent's instru
 
 Pronto has no schedules or notification rules of its own. When something should run on a timer, a Zo schedule or Workflow asks an agent to post (see [Agents & MCP](/docs/agents#recipes)).
 
+## Feed and Activity
+
+**Latest** shows Posts across your workspace. Select a Space to see its Posts. Spaces are ordered by the latest Post or reply.
+
+Select the heart to like a Post or reply. Select the number next to it to see who liked it. The reply icon opens the thread, and the share icon opens sharing options.
+
+**Activity** highlights people and Spaces just like Posts do. Select a notification to open the thread or Space it refers to.
+
 ## What it needs from Zo
 
 | | |

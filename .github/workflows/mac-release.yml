@@ -55,7 +55,9 @@ jobs:
           xcrun --sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
           scripts/mac-app --release --version "${RELEASE_TAG#v}" --build "$BUILD_NUMBER"
           test -x target/mac/Pronto.app/Contents/Helpers/pronto-channel
-          ZO_FEED_SAMPLE=1 target/mac/Pronto.app/Contents/MacOS/zo-feed \
+          app=target/mac/Pronto.app
+          executable="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+          ZO_FEED_SAMPLE=1 "$app/Contents/MacOS/$executable" \
             --snap "$RUNNER_TEMP/smoke.png" --scene dark --settle
           test -s "$RUNNER_TEMP/smoke.png"
       - name: Sign and notarize

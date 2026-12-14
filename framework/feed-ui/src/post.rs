@@ -4,7 +4,7 @@
 
 use feed_model::{Artifact, Post, Reference, relative_time};
 use rune::{
-    Color, Drag, El, Icon, LinkPaint, Phase, Span, SurfaceFit, TextStyle, col, el, icon, row, text,
+    Color, Drag, El, Icon, LinkPaint, Phase, SurfaceFit, TextStyle, col, el, icon, row, text,
 };
 use rune_kit::{Markdown, MarkdownStyle};
 
@@ -21,6 +21,8 @@ pub enum Place {
     Feed,
     /// The Post a thread is about: a little larger, full text, and not a link to itself.
     Focus,
+    /// A submission waiting for a server post and its interaction targets.
+    Posting,
     /// A reply under it.
     Reply,
 }
@@ -43,6 +45,12 @@ pub fn post_card(
     replying_to: Option<&str>,
     in_space: bool,
 ) -> El {
+    let posting = place == Place::Posting;
+    let place = match place {
+        Place::Posting if post.is_reply() => Place::Reply,
+        Place::Posting => Place::Feed,
+        other => other,
+    };
     let gutter = if phone { 16.0 } else { t.size.gutter };
     let top = if rail.incoming {
         10.0
@@ -93,34 +101,37 @@ pub fn post_card(
     if post.edited_at.is_some() {
         heading = heading.child(text("Edited").font(t.ty.meta).color(t.muted));
     }
-    // Spacer + post options button (`…`).
-    let menu_open = s.post_menu.as_deref() == Some(post.id.as_str());
-    let menu_pid = post.id.clone();
-    heading = heading.child(el().grow(1.0)).child(
-        row()
-            .key(format!("post/{}/more", post.id))
-            .size(30.0, 28.0)
-            .radius(8.0)
-            .center()
-            .fill(if menu_open {
-                t.raised
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover_fill(t.raised)
-            .role("button")
-            .label("Post options")
-            .focusable(true)
-            .on_press(move |s: &mut State| {
-                s.post_menu = if s.post_menu.as_deref() == Some(menu_pid.as_str()) {
-                    None
+    if posting {
+        heading = heading.min_h(28.0);
+    } else {
+        // Spacer + post options button (`…`).
+        let menu_open = s.post_menu.as_deref() == Some(post.id.as_str());
+        let menu_pid = post.id.clone();
+        heading = heading.child(el().grow(1.0)).child(
+            row()
+                .key(format!("post/{}/more", post.id))
+                .size(30.0, 28.0)
+                .radius(8.0)
+                .center()
+                .fill(if menu_open {
+                    t.raised
                 } else {
-                    Some(menu_pid.clone())
-                };
-            })
-            .child(icon(&glyphs::MORE, 18.0).color(t.muted)),
-    );
-
+                    Color::TRANSPARENT
+                })
+                .hover_fill(t.raised)
+                .role("button")
+                .label("Post options")
+                .focusable(true)
+                .on_press(move |s: &mut State| {
+                    s.post_menu = if s.post_menu.as_deref() == Some(menu_pid.as_str()) {
+                        None
+                    } else {
+                        Some(menu_pid.clone())
+                    };
+                })
+                .child(icon(&glyphs::MORE, 18.0).color(t.muted)),
+        );
+    }
     let mut body = col().grow(1.0).shrink().min_w(0.0);
     let reply_label = replying_to.map(str::to_owned).or_else(|| {
         if post.is_reply() && place == Place::Feed {
@@ -143,7 +154,17 @@ pub fn post_card(
     body = body.child(heading.mb(3.0));
 
     body = body.child(post_content(s, post, t, place, phone));
-    body = body.child(actions(s, post, t, place));
+    body = body.child(if posting {
+        row()
+            .key(format!("posting/{}", post.id))
+            .w_full()
+            .mt(6.0)
+            .h(40.0)
+            .center_y()
+            .child(text("Posting…").font(t.ty.small).color(t.muted))
+    } else {
+        actions(s, post, t, place)
+    });
 
     // Failed agent replies (expandable warning).
     let failed: Vec<&feed_model::AgentReply> = post.failed_agent_replies().collect();
@@ -203,7 +224,9 @@ pub fn post_card(
         .role("article")
         .label(format!("{}: {}", post.author.name, first_line(&post.text)));
 
-    if matches!(place, Place::Focus | Place::Reply) {
+    if posting {
+        card.opacity(0.70).inert()
+    } else if matches!(place, Place::Focus | Place::Reply) {
         card
     } else {
         let root = post.root_id.clone();
@@ -551,7 +574,7 @@ fn post_text(src: &str, post: &Post, t: &Theme, focus: bool) -> El {
         .link(t.link)
         .paragraph_margin(0.0, 10.0);
     let link_color = t.link;
-    let mention_bg = t.mention_bg;
+    let mention = t.mention_span(0, 0);
     let mention_hover = t.mention_hover;
     let post_tags: Vec<(String, String, String)> = post
         .tags
@@ -574,10 +597,7 @@ fn post_text(src: &str, post: &Post, t: &Theme, focus: bool) -> El {
         .link_style(move |url| {
             if url.starts_with("zofeed:") {
                 Some((
-                    Span::new(0, 0)
-                        .color(link_color)
-                        .weight(500.0)
-                        .bg(mention_bg, 3.0),
+                    mention.clone(),
                     LinkPaint::new().color(link_color).bg(mention_hover),
                 ))
             } else {
@@ -1072,7 +1092,11 @@ fn video_attachment(
             video::toggle_play(s, &toggle_url);
         });
 
-    if clip.is_none() && a.poster.as_deref().is_none_or(str::is_empty) && s.images.is_some() {
+    if clip.is_none()
+        && !url.starts_with("pending:")
+        && a.poster.as_deref().is_none_or(str::is_empty)
+        && s.images.is_some()
+    {
         let src = url.clone();
         frame = frame.on_mount(move |s: &mut State, _| {
             if s.videos.get(&src).is_none()
@@ -1618,14 +1642,16 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
     let can_reply = post.destination.can_post;
     let ink = if liked { t.liked } else { t.muted };
 
+    // Give each group the same outer padding. Only the count that exists takes up space.
+    let pad = 8.0;
+    let count_gap = 5.0;
     let mut bar = row().w_full().mt(6.0).center_y().child(
         row()
             .key(format!("post/{}/like", post.id))
             .h(40.0)
-            .min_w(if likes > 0 { 26.0 } else { 36.0 })
-            .pl(6.0)
-            .ml(-6.0)
-            .pr(if likes > 0 { 3.0 } else { 12.0 })
+            .pl(pad)
+            .pr(if likes > 0 { 2.0 } else { pad })
+            .ml(-pad)
             .center_y()
             .role("button")
             .label(if liked { "Unlike" } else { "Like" })
@@ -1649,30 +1675,36 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
             row()
                 .key(format!("post/{}/likes-btn", post.id))
                 .h(40.0)
-                .pl(2.0)
-                .pr(18.0)
+                .pl(count_gap - 2.0)
+                .pr(pad)
                 .center_y()
                 .role("button")
                 .label(format!("See who liked this Post ({likes})"))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.open_likes(&likes_pid))
-                .child(text(likes.to_string()).font(t.ty.small).color(ink)),
+                .child(
+                    text(likes.to_string())
+                        .key(format!("post/{}/like-count", post.id))
+                        .font(t.ty.small)
+                        .color(ink),
+                ),
         );
     }
 
     let mut reply_btn = row()
         .key(format!("post/{}/reply", post.id))
         .h(40.0)
-        .min_w(if post.replies > 0 { 0.0 } else { 36.0 })
-        .gap(5.0)
+        .px(pad)
+        .gap(count_gap)
         .center_y()
         .role("button")
         .label(if can_reply { "Reply" } else { "View replies" })
         .focusable(true)
         .child(icon(&glyphs::REPLY, 20.0).color(t.muted));
     if post.replies > 0 {
-        reply_btn = reply_btn.pr(18.0).child(
+        reply_btn = reply_btn.child(
             text(post.replies.to_string())
+                .key(format!("post/{}/reply-count", post.id))
                 .font(t.ty.small)
                 .color(t.muted),
         );
@@ -1692,7 +1724,7 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
         row()
             .key(format!("post/{}/share", post.id))
             .h(40.0)
-            .min_w(36.0)
+            .px(pad)
             .center_y()
             .role("button")
             .label("Share")
@@ -2437,6 +2469,54 @@ fn x_post_preview_card(
 #[cfg(test)]
 mod tests {
     use super::{link_tags, links_in_text, post_preview, strip_previewed_links};
+
+    #[test]
+    fn post_actions_keep_equal_gaps_after_each_icon_and_its_own_count() {
+        let mut state = crate::State::sample();
+        let feed = state.feed.as_mut().unwrap();
+        let mut post = feed.threads(None)[0].clone();
+        post.text = "Hello".into();
+        post.references.clear();
+        post.artifacts.clear();
+        let id = post.id.clone();
+        feed.posts = vec![post];
+        let mut rt =
+            rune::Runtime::new(state, crate::view, (390., 844.), rune::Env::new(false, 2.));
+        for (likes, replies) in [(0, 0), (0, 1), (1, 0), (0, 12), (123, 4), (1, 2345)] {
+            rt.update(|s, _| {
+                let post = &mut s.feed.as_mut().unwrap().posts[0];
+                post.likes = likes;
+                post.liked = false;
+                post.replies = replies;
+            });
+            for _ in 0..30 {
+                rt.frame(1. / 60.);
+            }
+            let icon_x =
+                |action: &str| rt.presented(&format!("post/{id}/{action}")).unwrap().0[0] + 8.;
+            let group_end = |action: &str, has_count: bool| {
+                let end = icon_x(action) + 20.;
+                let count = rt.presented(&format!("post/{id}/{action}-count"));
+                assert_eq!(count.is_some(), has_count);
+                if let Some((rect, _)) = count {
+                    assert!((rect[0] - end - 5.).abs() < 0.6);
+                    rect[0] + rect[2]
+                } else {
+                    end
+                }
+            };
+            let first = icon_x("reply") - group_end("like", likes > 0);
+            let second = icon_x("share") - group_end("reply", replies > 0);
+            assert!(
+                (first - 16.).abs() < 0.6 && (second - 16.).abs() < 0.6,
+                "{first} vs {second}"
+            );
+            assert_eq!(
+                rt.presented(&format!("post/{id}/likes-btn")).is_some(),
+                likes > 0
+            );
+        }
+    }
 
     #[test]
     fn tags_become_links() {

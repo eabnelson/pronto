@@ -20,7 +20,7 @@ Workspace owners add channels from the **`+`** button next to **Channels** in th
 
 1. **Pick a channel** — choose **iMessage**, **WhatsApp**, or **Slack**.
 2. **Choose a trigger tag** — for example `@pronto` or `@cloud`. Mentioning this tag in any chat invokes your agent.
-3. **Pick primary & fallback agents** — choose which agent answers messages on this channel (Zo agent, local `Claude Code` / `Codex` / `Gemini`, or `Muse`), plus an optional fallback agent if the primary agent is offline.
+3. **Pick primary & fallback agents** — choose a Zo agent, a contained local runner or Muse. Personal runners with Zo owner access decline channel requests, including fallbacks.
 4. **Connect the host:**
    - **iMessage:** Open the channel in **Pronto for Mac** (`Pronto.app`), grant **Full Disk Access** (so the bundled `pronto-channel` helper can read `~/Library/Messages/chat.db`) and **Messages Automation** (so it can send replies), and toggle **Run iMessage in Pronto** on.
    - **WhatsApp:** Open the channel in **Pronto for Mac**, start the built-in relay, and scan the scannable QR code shown directly in the app from **WhatsApp → Linked Devices**.

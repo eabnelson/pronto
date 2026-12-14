@@ -469,7 +469,24 @@ impl State {
     pub fn dismiss_failed(&mut self, id: &str) {
         if let Some(net) = &mut self.net {
             net.client.dismiss_failed(id);
+            self.prune_previews();
         }
+    }
+
+    fn prune_previews(&mut self) {
+        let Some(net) = &mut self.net else { return };
+        net.previews.retain(|id, post| {
+            if net.client.submissions().iter().any(|item| item.id == *id) {
+                return true;
+            }
+            for file in &post.artifacts {
+                if file.url.starts_with("pending:") {
+                    self.photos.remove(&file.url);
+                    self.photos_asked.remove(&file.url);
+                }
+            }
+            false
+        });
     }
 
     pub fn pending_in<'a>(
@@ -680,6 +697,9 @@ impl State {
     /// another screen), or holds it in `pending_new_posts` when the reader is scrolled down so
     /// the floating "New post(s)" pill can reveal it without jumping their scroll position.
     pub fn enqueue_or_insert_live_post(&mut self, post: Post) {
+        if let Some(feed) = &mut self.feed {
+            feed.note_activity(&post);
+        }
         let should_buffer = !self.near_feed_top() && self.post_matches_current_view(&post);
         if should_buffer {
             self.pending_new_posts.push(post);
@@ -1459,18 +1479,16 @@ impl State {
         photos::want(self);
     }
 
-    fn sample_create_post(
-        &mut self,
+    /// A local render model only. Live timelines receive their posts from Zo.
+    fn local_post(
+        feed: &FeedState,
+        id: String,
         text: String,
         space_id: &str,
         parent_id: Option<String>,
         widgets: Vec<WidgetDefinition>,
-    ) {
-        self.sample_seq += 1;
-        let id = format!("post_local_{}", self.sample_seq);
-        let text_copy = text.clone();
-        let created_at = demo_live::current_iso(self);
-        let Some(feed) = &mut self.feed else { return };
+        created_at: String,
+    ) -> Post {
         let destination = feed
             .actor(space_id)
             .cloned()
@@ -1483,7 +1501,7 @@ impl State {
             .into_iter()
             .enumerate()
             .map(|(i, def)| {
-                let wid = format!("wdg_local_{}_{i}", self.sample_seq);
+                let wid = format!("wdg_local_{id}_{i}");
                 Artifact {
                     id: wid.clone(),
                     name: def.default_title().to_owned(),
@@ -1520,17 +1538,7 @@ impl State {
                 }
             })
             .collect();
-        if let Some(pid) = &parent_id {
-            if let Some(parent) = feed.posts.iter_mut().find(|p| p.id == *pid) {
-                parent.replies += 1;
-            }
-            if *pid != root_id
-                && let Some(root) = feed.posts.iter_mut().find(|p| p.id == root_id)
-            {
-                root.replies += 1;
-            }
-        }
-        let post = Post {
+        Post {
             id: id.clone(),
             client_id: None,
             author: feed.me.clone(),
@@ -1556,8 +1564,42 @@ impl State {
                 delete: true,
                 r#move: parent_id.is_none(),
             },
-        };
+        }
+    }
+
+    fn sample_create_post(
+        &mut self,
+        text: String,
+        space_id: &str,
+        parent_id: Option<String>,
+        widgets: Vec<WidgetDefinition>,
+    ) {
+        self.sample_seq += 1;
+        let id = format!("post_local_{}", self.sample_seq);
+        let text_copy = text.clone();
+        let created_at = demo_live::current_iso(self);
+        let Some(feed) = &mut self.feed else { return };
+        let post = Self::local_post(
+            feed,
+            id.clone(),
+            text,
+            space_id,
+            parent_id.clone(),
+            widgets,
+            created_at,
+        );
+        if let Some(pid) = &parent_id {
+            if let Some(parent) = feed.posts.iter_mut().find(|p| p.id == *pid) {
+                parent.replies += 1;
+            }
+            if *pid != post.root_id
+                && let Some(root) = feed.posts.iter_mut().find(|p| p.id == post.root_id)
+            {
+                root.replies += 1;
+            }
+        }
         let dest_name = post.destination.name.clone();
+        feed.note_activity(&post);
         feed.posts.insert(0, post);
         if let Some(pid) = parent_id.as_deref()
             && let Some(thread) = &mut self.loaded_thread
@@ -2190,7 +2232,8 @@ impl State {
         st.error = None;
         if self.net.is_some() {
             st.busy = true;
-            link::create_local_agent(self, name, runtime.wire().to_owned());
+            let contained = runtime.is_local() && !st.owner_access;
+            link::create_local_agent(self, name, runtime.wire().to_owned(), contained);
         } else {
             let handle = name
                 .to_lowercase()
@@ -2201,6 +2244,7 @@ impl State {
                 name,
                 handle,
                 runtime,
+                contained: runtime.is_local() && !st.owner_access,
                 token: "zfagent_example_demo_token_00000000".into(),
                 endpoint: Some("https://zo-feed-sample.example.test".into()),
                 mcp_url: Some("https://zo-feed-sample.example.test/mcp".into()),
@@ -3518,6 +3562,27 @@ fn encode_base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_setup_defaults_to_owner_and_allows_contained_access() {
+        let mut s = State::sample();
+        s.open_connect_agent();
+        let mut rt = rune::Runtime::new(s, crate::view, (390., 844.), rune::Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt.click("connect-agent/rt/codex");
+        assert!(matches!(&rt.state.modal, Some(Modal::ConnectAgent(st)) if st.owner_access));
+        rt.click("connect-agent/owner");
+        rt.click("connect-agent/submit");
+        let Some(Modal::ConnectAgent(st)) = &rt.state.modal else {
+            panic!("setup")
+        };
+        let setup = st.created.as_ref().unwrap();
+        assert!(
+            setup
+                .instructions("https://example.test")
+                .contains("--runtime codex --access contained")
+        );
+    }
 
     #[test]
     fn live_arrivals_wait_for_the_reader_and_respect_later_removals() {
