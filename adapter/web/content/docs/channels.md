@@ -1,6 +1,6 @@
 # Channels
 
-Channels connect **iMessage**, **WhatsApp**, and **Slack** directly to your Pronto workspace. Messages sent to your trigger tag (such as `@pronto` or `@cloud`) — or directly in a 1:1 chat — flow into Pronto as Posts, invoke your chosen agent, and deliver the agent's reply right back to the chat.
+Connect **iMessage**, **WhatsApp** or **Slack** to a Pronto workspace. Mention the channel's trigger tag (for example `@pronto`) to send a message to the selected agent. Its answer appears in the chat and in the same Pronto thread. Direct messages can also work without a tag if you enable that option.
 
 Raw Markdown of this page: [/docs/channels.md](/docs/channels.md).
 
@@ -24,7 +24,7 @@ Workspace owners add channels from the **`+`** button next to **Channels** in th
 4. **Connect the host:**
    - **iMessage:** Open the channel in **Pronto for Mac** (`Pronto.app`), grant **Full Disk Access** (so the bundled `pronto-channel` helper can read `~/Library/Messages/chat.db`) and **Messages Automation** (so it can send replies), and toggle **Run iMessage in Pronto** on.
    - **WhatsApp:** Open the channel in **Pronto for Mac**, start the built-in relay, and scan the scannable QR code shown directly in the app from **WhatsApp → Linked Devices**.
-   - **Slack:** Paste your Slack Bot Token (`xoxb-…`) and Signing Secret, and point Slack's Events API request URL to your workspace's `zo-feed` Website endpoint.
+   - **Slack.** Enter the Slack Bot Token and Signing Secret in channel settings. Set Slack's Events API request URL to `/channels/slack/events?channel=<channel-id>` on the workspace Website, replacing `<channel-id>` with the Pronto channel ID.
 
 ### Using multiple Macs
 
@@ -35,20 +35,26 @@ Only one Mac needs to host an iMessage or WhatsApp channel at a time. When you o
 
 ## How messages & Spaces route
 
-Pronto routes channel conversations cleanly so your feed stays organized:
+Pronto reuses the Space already linked to a conversation. For a new chat, the participants determine where the conversation goes.
 
-- **1:1 direct messages & self-chats** — route straight into your **Home** Space (no unnecessary extra Space is created). Your message appears as the root Post (marked with the channel icon), the agent answers as a reply underneath, and the reply is delivered straight back to the chat.
-- **Group chats** — automatically get a dedicated Space bound to that chat. Every triggered message and agent reply lives in that Space's feed, and all replies posted in the thread are queued back to the group chat via the channel outbox.
+- **Owner self-chat.** A chat with just yourself goes to your default Space, usually Home.
+- **Direct messages with someone else and group chats.** Each conversation gets its own Space. Reply to a message to keep the discussion under one Post. Agents can also [continue a recent thread](/docs/agents#interactive-replies) for a related follow-up. A new topic can start a new Post.
 - **Trigger matching** — messages match `@tag`, `#tag`, or `tag:` (case-insensitive). In 1:1 chats, you can optionally respond without requiring the tag (`dmWithoutTag`).
 - **Proactive messages from agents** — agents can also send updates or reminders into a bound channel chat using the `pronto_channel_send` MCP tool (controlled per chat by its notification toggle).
 
+## Shared checklists
+
+Try `@pronto make a checkable grocery list with 2 limes and tofu` in a connected chat. Check off the limes, then reply `@pronto add oat milk`. The agent can update the same native checklist, keeping your checkmarks and the conversation together.
+
+When the workspace has a public Website address, a shared checklist in a channel reply also gets a mobile link. People in Pronto and people using the link see the same changes. **Anyone with the link can view and check items for 30 days** from link creation, even if someone forwards it. The link grants no other Space access. Keep sensitive details out of the list. Other widgets require Space access.
+
 ## Guest containment
 
-When a group chat on iMessage, WhatsApp, or Slack includes people who are **not** linked to a Zo workspace member, Pronto automatically marks that chat as **Guest contained**:
+If a direct or group chat includes a participant who isn't linked to a Zo workspace member, Pronto treats the conversation as a guest chat.
 
-- **Strict Space boundary.** The agent's context and MCP access for that turn are locked strictly to that single Space. It cannot read other Spaces, workspace Knowledge, databases, or private workspace information.
-- **Safe mini-sites.** Even in guest-contained mode, an agent can still publish a self-contained static HTML/CSS/JS page for the group (for example a trip itinerary, poll summary, or scoreboard) using `pronto_space_site_publish` and share the public link right in the group chat.
-- **Full workspace access for workspace-only chats.** When every participant in a chat is linked to a Zo workspace member (including your own 1:1 chat), the chat runs in **Workspace** mode with full Space and Zo access.
+- **Pronto access.** Pronto limits the guest turn's feed context and chat-bound MCP tools to the conversation Space. Review any local tools or credentials you give a runner separately. Those permissions apply independently.
+- **Public mini-sites.** An agent can publish static HTML, CSS and JavaScript with `pronto_space_site_publish`. Only publish information intended for public access. A static page has no built-in shared state. Use a shared checklist for live checkmarks.
+- **Workspace chats.** When every participant is linked to a workspace member, the usual Space roles and Zo permissions apply.
 
 ## Contacts & owner auto-detection
 
@@ -60,6 +66,6 @@ Pronto tracks channel participants under **Contacts → Channel contacts** (visi
 
 ## Native Mac host details
 
-Pronto for Mac (`Pronto.app`) bundles a compiled `pronto-channel` helper binary inside `Contents/Helpers/pronto-channel` and signs the bundle with a persistent signing identity so macOS **Full Disk Access** and **Automation** permissions stay intact across app updates.
+Pronto for Mac includes a signed helper at `Pronto.app/Contents/Helpers/pronto-channel`. If iMessage stops working after an update or reinstall, check **Full Disk Access** and **Automation** in macOS **System Settings → Privacy & Security**.
 
 You can pause, resume, rotate channel tokens, edit trigger tags, switch primary/fallback agents, or remove a channel at any time from the channel's detail screen.

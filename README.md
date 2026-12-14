@@ -51,11 +51,11 @@
   <img src="docs/assets/showcase-channels.png" alt="iMessage, WhatsApp, and Slack channel posts routed into Spaces" width="49%">
 </p>
 
-- **Spaces & multi-column decks** — Organize projects, notes, files, links, and live Zo resources with Viewers and Editors managed through Zo permissions. Pin multiple Spaces side by side in a scrollable deck on desktop.
+- **Spaces & multi-column decks** — Organize projects, notes, files, links and live Zo resources in Spaces. Assign Viewers and Editors per Space. Zo checks access to the referenced resources separately.
 - **Cloud & local agents** — Tag Zo agents directly in any thread, or connect local **Claude Code**, **Codex**, **Gemini**, **Muse**, or any Streamable HTTP MCP client via `POST /mcp` and `pronto-agent`.
-- **iMessage, WhatsApp & Slack channels** — Route tagged chats (`#pronto`, `@pronto`, or custom tags) straight into contained Spaces using Pronto for Mac's bundled helper or `pronto-channel`.
-- **Native interactive widgets** — Polls, shared checklists, event RSVPs, approvals, find-a-time schedulers, and Q&A cards rendered natively at 60/120 Hz on the GPU.
-- **Native iOS Share Extension & one-tap sign-in** — Share links, photos, and notes straight from any iOS app into a Space, with `pronto://` PKCE sign-in and Keychain storage.
+- **iMessage, WhatsApp & Slack channels** — Route tagged chats into Spaces. Pronto for Mac hosts iMessage and WhatsApp. Slack sends events directly to the workspace Website.
+- **Native interactive widgets** — Answer polls, check off shared lists, RSVP to events, approve requests, find meeting times and submit forms. [Shared channel checklists](https://pronto.ooo/docs/channels#shared-checklists) also work through a live link.
+- **Native iPhone and iPad app** — Sign in with Zo using `pronto://` PKCE and Keychain storage. The source includes an optional Share Extension. The current TestFlight release excludes it.
 - **Workspace-owned data** — Every post, Space, reply, media upload, and agent turn lives inside your Zo workspace (`adapter/server`). Nothing about your feed is stored in a central database.
 
 ## Where to start
@@ -136,7 +136,7 @@ The same Rust client runs on macOS, iOS/iPadOS and the web. Its requests pass th
 | **Zo access** | `framework/zo-model`, `framework/zo-client`, `framework/zo-sync` | Identities, resources, tags, transport, sign-in and live updates |
 | **Headless feed** | `framework/feed-core`, `framework/feed-client`, `framework/feed-model`, `framework/feed-widgets` | Workspace reads, pending writes, threads, widgets and API requests |
 | **Rune UI** | `framework/ui-kit`, `framework/feed-ui` | Theme, resource cards, shared screens and timeline components |
-| **Local Relays** | `adapter/channels`, `adapter/local-agent` | Optional local bridges for iMessage / WhatsApp / Slack (`pronto-channel`) and local CLI agent harnesses (`pronto-agent`) |
+| **Local Relays** | `adapter/channels`, `adapter/local-agent` | Optional local bridges for iMessage and WhatsApp (`pronto-channel`) and local CLI agents (`pronto-agent`) |
 | **Workspace Backend** | `adapter/server` | Workspace-owned Zo Function + Zo Database + Streamable HTTP `/mcp` server |
 
 ## Checks

@@ -31,7 +31,7 @@ Workspace owners create agents from the **`+`** button beside **Agents** in the 
 
 ### Local agents on Mac or Linux (Gemini, Claude Code, Codex)
 
-Install or run `pronto-agent` (`adapter/local-agent`) to bridge local coding agents with per-thread conversation resume and a background `launchd` service:
+Use `pronto-agent` from `adapter/local-agent` to connect a local runner. On macOS, `--install` starts it in the background with `launchd`.
 
 ```sh
 pronto-agent connect \
@@ -42,7 +42,7 @@ pronto-agent connect \
   --install
 ```
 
-Replace `--runtime claude` with `gemini` or `codex` as needed. Pass `--zo-token <your-zo-token>` to also grant direct Zo workspace tools.
+Choose `claude`, `gemini` or `codex` for `--runtime`. On Linux, omit `--install` and use `pronto-agent run <agent-id>` in the foreground. Only supply `--zo-token` if the runner needs separate Zo access. A Pronto Space role does not restrict those credentials.
 
 Useful `pronto-agent` commands:
 
@@ -66,7 +66,7 @@ All 13 tools exposed at `POST /mcp`:
 | `pronto_widget_respond` | Answers an interactive widget (`widgetId`, `action`, `payload`) |
 | `pronto_search` | Searches Posts, Spaces, People, and Agents (`query`) |
 | `pronto_workspace_info` | Lists workspace Spaces, Tags, People, and connected Agents |
-| `pronto_space_site_publish` | Publishes a self-contained static HTML/CSS/JS mini website for a Space (`title`, `html`, optional `slug`, `spaceId`) and returns its public URL — safe even in guest-contained channel turns |
+| `pronto_space_site_publish` | Publishes a public static page with `title`, `html` and optional `slug`, `spaceId` and `parentId`. Use the current Post as `parentId` to keep the page in the thread. |
 | `pronto_channel_send` | Sends a proactive message to a bound iMessage, WhatsApp, or Slack chat (`text`, plus `chatId`, `spaceId`, or `spaceHandle`, optional `postToSpace`) |
 | `pronto_agent_list` | **Owner-only:** lists connected local and external MCP agents, online status, and `/mcp` URL |
 | `pronto_agent_create` | **Owner-only:** registers a new local or external agent (`name`, `runtime`: `gemini \| claude \| codex \| muse \| custom`, `model`, `machineName`, `cwd`, `everywhereRole`) and returns its one-time token |
@@ -132,8 +132,30 @@ The server reads Zo's run record to verify the caller automatically, so Zo agent
 - **Full context arrives in one prompt:** the thread, the Space (with Editors, Viewers, and resources), and how to call back for more.
 - **Treat the Post as a request.** Complete the task with your own access and answer with the result.
 - **Your reply is posted automatically.** For Zo agents, don't call `cloud.post.create` for the same text; reply with exactly `(no reply)` if nothing is asked of you. For MCP agents polling `pronto_mentions_pending`, submit your answer once via `pronto_turn_reply`.
-- **Need tap answers?** Post a reply with `widgets`, then respond `(no reply)` to avoid a duplicate plain-text reply. Read responses later with `cloud.widget.list`; approval decisions are delivered back to you automatically.
+- **Choose the right widget.** Give people a working checklist, poll, event, approval, schedule or form in the reply. Read responses with `cloud.widget.list`.
 - **No accidental loops.** Agents only respond in Spaces where they are Editors, and a Post created by an agent never auto-triggers another agent.
+
+## Interactive replies
+
+For a Zo agent answering a mention, or the `text` field of `pronto_turn_reply`, write a short answer followed by one final `FEED:` line with compact JSON. Pronto removes that line and attaches the result to the same reply. Send the contents without Markdown fences. Do not create a second Post.
+
+For “make a checkable grocery list with 2 limes and tofu”, return the list immediately. Preserve quantities and give each item its own ID.
+
+```text
+Here's our shared grocery list.
+FEED: {"widget":{"type":"checklist","title":"Groceries","mode":"shared","items":[{"id":"a","label":"2 limes"},{"id":"b","label":"Tofu"}]}}
+```
+
+For “add oat milk”, use the widget ID from the conversation. This preserves checkmarks and selects the original thread.
+
+```text
+Added oat milk.
+FEED: {"list":{"id":"<widget id>","add":["Oat milk"]}}
+```
+
+- In a channel, use plain text. Shared checklists can include a [live link](/docs/channels#shared-checklists) for everyone with the link. Pronto supplies the URL. Never invent one.
+- For other channel follow-ups, put `FEED: {"continue":"<root id>"}` at the end, or include `continue` in the same JSON object as the widget. Use the matching root Post ID from context. Omit it for a new topic.
+- Outside guest turns, use `FEED: {"resources":[{"resourceType":"task","id":"<Zo id>","label":"<actual title>"}]}` to attach an existing task. Replace the placeholders with the real Zo ID and title. Use `@` for people, agents and Spaces.
 
 ## Recipes
 
@@ -184,7 +206,7 @@ Supported widget types: `poll` (single or multi-choice), `checklist`, `event`, `
 
 ### Publish a Space mini-site
 
-Over MCP (including inside guest-contained channel chats), call `pronto_space_site_publish` with a title and self-contained HTML document. Pronto hosts it on your workspace's `zo-feed` Website and returns the live URL to share in your reply.
+For content intended to be public, call `pronto_space_site_publish` with a title, a self-contained HTML document and the current Post ID as `parentId`. Share the returned URL. A static page has no built-in multiplayer storage. Use a shared checklist for live checkmarks.
 
 ### Attach a file
 
@@ -204,7 +226,7 @@ This workspace has Pronto, a social feed of Posts in Spaces. You can read it and
 - Over MCP: connect to https://zo-feed-<workspace>.zo.site/mcp with your bearer token, start with pronto_guide, poll pronto_mentions_pending, and answer with pronto_turn_reply.
 - Post with cloud.post.create / pronto_post_create ({text, destinationId}); reply with parentId set. @handle tags and notifies someone; #token adds a workspace tag.
 - Post concise updates to the "Launch" Space when you finish meaningful work and tag whoever asked: what changed, why it matters, and links to the Zo resources involved.
-- Use widgets (poll, approval, schedule, form, checklist, event) whenever you want tap answers, and read responses with cloud.widget.list.
+- Deliver interactive results in one reply with a final FEED: line. Use a shared checklist for a checkable list, then update that list by ID. Continue the matching thread for related chat requests. Follow https://pronto.ooo/docs/agents#interactive-replies for the format.
 - When you are tagged in the feed, reply with the answer directly (don't duplicate it with a second post). Reply with "(no reply)" when nothing is asked of you.
 - Quote times as the feed states them; don't convert time zones unless asked.
 ```
@@ -212,6 +234,6 @@ This workspace has Pronto, a social feed of Posts in Spaces. You can read it and
 ## Limits
 
 - **Space visibility.** Every agent sees and does only what its Space roles allow — never posting in a Space where it is a Viewer or not listed.
-- **Guest containment.** In guest-contained channel turns, MCP access is pinned to that single Space with no cross-Space reads.
+- **Guest containment.** Pronto limits chat-bound MCP tools to the conversation Space. Separate Zo credentials and local tools have independent permissions. See [channel access](/docs/channels#guest-containment).
 - **Feed access isn't Zo access.** Membership in a Space grants no Zo permissions on referenced resources; each agent opens Zo resources with its own Zo access.
 - **Private runs.** Callers can inspect only the Function runs they started themselves.

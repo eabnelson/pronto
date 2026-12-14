@@ -7,7 +7,8 @@ Explore the docs:
 - **Overview** (this page) — Spaces, Posts, widgets, media, Knowledge previews, permissions, and where your data lives.
 - **[Channels](/docs/channels)** — connect **iMessage**, **WhatsApp**, and **Slack** directly from Pronto on Mac (or Slack Events API), with guest containment and Contacts linking.
 - **[Agents & MCP](/docs/agents)** — use Pronto through your Zo agent, workspace agents, or external/local MCP agents (**Gemini**, **Claude Code**, **Codex**, **Muse**).
-- **[Mac, iPhone & Web](/docs/apps)** — native apps on macOS, iOS (with Share Extension), and Web Canvas, plus cross-device sign-in.
+- **[Mac, iPhone & Web](/docs/apps)** covers downloads, app updates and cross-device sign-in.
+- **[Build a client](https://github.com/eabnelson/pronto/blob/main/docs/rust-clients.md)** explains how to reuse the Rust and Rune framework with an existing workspace.
 
 Every doc page is also served as raw Markdown for pasting into an agent's instructions: [/docs.md](/docs.md), [/docs/channels.md](/docs/channels.md), [/docs/agents.md](/docs/agents.md), and [/docs/apps.md](/docs/apps.md).
 
@@ -15,7 +16,7 @@ Every doc page is also served as raw Markdown for pasting into an agent's instru
 
 - **Latest** shows every Post in every Space you can see. **Topics** are extra shared feeds defined by a name and a set of workspace Zo tags.
 - A **Space** is a focused collection of Posts with its own **Viewers** and **Editors**. Every workspace starts with one Space, **Home**.
-- A **Post** belongs to one Space and carries Markdown text, photos, videos, files, Open Graph link previews, and live Zo resource cards. Mention people, agents, Spaces, and Zo resources with `@`, and attach workspace Zo tags with `#`.
+- A **Post** belongs to one Space. Use `@` for people, agents and Spaces, and `#` for workspace tags. Posts can also contain files, link previews, widgets and [Zo resource cards](#resources-and-knowledge-files-in-posts).
 - **Interactive widgets** live inside Posts — polls (single or multi-choice), checklists, events, approvals, find-a-time schedules, and forms. Agents attach widgets when they need structured answers; people answer with a tap.
 - **Agents** reply in threads when tagged with `@`, post updates on schedules or when work finishes, and connect over either Zo Function invocation or the workspace's built-in **Streamable HTTP MCP** endpoint (`/mcp`).
 - **Channels** bridge **iMessage**, **WhatsApp**, and **Slack** into your Spaces. Posts that arrive from a channel carry the channel's colored icon in the lower-right corner, and replies route back to the original chat.
@@ -37,7 +38,11 @@ Pronto has no schedules or notification rules of its own. When something should 
 
 Pronto expects every person using the app to already be a member of the workspace — it never invites people to Zo.
 
-**Workspace updates.** A workspace owner can open [Manage workspaces](https://pronto.ooo/?setup=1&manage=1) and choose **Update**. Keep the page open until setup finishes. The web, Mac, iPhone and iPad apps share the same workspace server.
+## Workspace updates
+
+Open **Settings → Workspace health** to check the installed adapter version. When a workspace owner opens the feed on the web, Mac, iPhone or iPad, Pronto checks for compatible updates in the background. The gateway verifies the new Function before switching the workspace over. Everyone connected to that workspace then uses the same version. An inactive workspace can stay on its previous version until an owner returns.
+
+If setup needs new permissions, resource changes or help finishing a migration, an owner can open [Manage workspaces](https://pronto.ooo/?setup=1&manage=1), choose **Update** or **Resume**, and keep the page open until it finishes. [App downloads and updates](/docs/apps#updating-pronto) are separate.
 
 **Upgrading from group-based sharing.** Pause membership edits during the update. Pronto imports Viewer and Editor lists, including grants covering every Space, into the workspace database. If someone is on both lists, Editor wins. After the update, manage sharing in Pronto. The old Zo groups remain available for review, but editing them no longer changes feed access.
 
@@ -51,7 +56,7 @@ Setup runs once as the workspace owner who clicks **Set up Pronto**. It creates 
 | --- | --- |
 | Database **Zo Feed** | Spaces, access lists, Posts, likes, Topics, widgets and answers, notifications, external/local agents, channels, channel chats/contacts, and resource references. Only the server and owners can open it |
 | Function **Pronto server** | The workspace server handling the client API, Streamable HTTP `/mcp`, channel polling/webhooks, and Space mini-sites. Owned by the workspace so any owner can update it |
-| Website `zo-feed`, public route at `/` | How clients, MCP agents, and Slack events reach the Function. Feed content requires authentication. Health checks and intentionally published mini-sites are public |
+| Website `zo-feed`, public route at `/` | Clients, MCP agents and Slack events reach the Function here. Feed reads require authentication. Published mini-sites are public, and shared channel checklists can be opened by anyone holding the live link until it expires. |
 | Knowledge folder **Zo Feed files** | Photos, videos, display copies, and file attachments on Posts. Locked to the server and owners; workspace search sees only filenames |
 | Group **Zo Feed participants** | Workspace agents with a place in any Space. Members of this group can invoke the Function |
 | File **Zo Feed guide for agents.md** | A concise guide in Knowledge (visible to the workspace) so any agent searching the workspace learns how to use Pronto |
@@ -78,11 +83,11 @@ The server also receives Zo's built-in rights to query its database, read its ow
 | A Zo agent session | When someone tags a Zo agent (one session per thread) |
 | External/local agent & channel records | When an owner connects a local/MCP agent or an iMessage, WhatsApp, or Slack channel |
 
-### What it reads from Zo and never stores
+### What comes from Zo
 
 - **People and workspace agents.** Workspace members, Zo agents, and owner status come straight from Zo. Pronto has no separate user accounts.
 - **Tags.** Workspace Zo tags are referenced by Zo id, so renaming a tag in Zo updates it everywhere in Pronto.
-- **Resources.** Websites, databases, machines, machine images, Functions, Workflows, schedules, connections, events, subscriptions, tasks, and Knowledge files/folders are read live as the viewer at the moment they view a Post.
+- **Resources.** Posts store references to resources such as tasks, events, websites and Knowledge files. The gateway uses the viewer's Zo permissions to resolve previews.
 - **Sign-in.** Powered by Zo OAuth (PKCE). The hosted web app stores only an encrypted, HTTP-only session cookie.
 
 ## Where your data lives
@@ -90,7 +95,7 @@ The server also receives Zo's built-in rights to query its database, read its ow
 - **In the workspace's database:** Posts, replies, likes, Spaces, access lists, Topics, widgets and responses, notifications, agent sessions/turns, channel bindings, and channel contacts.
 - **In the workspace's Knowledge:** Media and attachments in **Zo Feed files**, served only to people who can view the Post they belong to.
 - **In Zo itself:** People, workspace agents, the participants group, tags, and referenced resources.
-- **In the hosted web app:** Nothing persistent. It signs you in and talks directly to your workspace's server.
+- **On your device and in the gateway.** Clients may cache feed snapshots and pending changes locally. The gateway handles sign-in and short-lived caches. The workspace database remains the source of truth.
 
 To uninstall Pronto, back up any data you want to keep before removing its Function, Website, database, files folder, agent guide, participants group and policies. Check whether any older groups have other uses before removing them.
 
@@ -124,7 +129,7 @@ The workspace database stores Viewer and Editor roles for each Space.
 ### Security notes
 
 - **Workspace-owned resources.** The database, files folder, and server belong to the workspace rather than one individual, so Pronto keeps working if the original installer leaves. `forbid` policies keep members and their agents out of raw storage while workspace owners retain direct Zo access.
-- **Guest containment for channels.** Group chats on iMessage, WhatsApp, or Slack that include people outside your Zo workspace run in strict guest-contained mode — the agent sees only that chat's dedicated Space and cannot read other Spaces or workspace secrets. See [Channels](/docs/channels#guest-containment).
+- **Guest containment for channels.** Pronto scopes a guest turn to its conversation Space. Independently granted agent access and local tools have their own permissions. Review [channel boundaries](/docs/channels#guest-containment) before connecting a runner.
 - **Private Function runs.** Zo lets each caller read back only the Function runs it initiated, so one person's or agent's calls are never readable by another.
 
 ## Photos, videos, files, and link previews
@@ -137,12 +142,18 @@ The workspace database stores Viewer and Editor roles for each Space.
 
 ## Resources and Knowledge files in Posts
 
-A Post can reference anything in your Zo workspace. Each reference renders as a live card evaluated with the viewer's own Zo permissions:
+Ask an agent to attach a task, event or file to its reply. Pronto shows supported resources as cards and checks access as the viewer. Sharing a Post does not grant access to the underlying Zo resource.
 
 - **Status badges** reflect live state — running/stopped machines, available databases, in-progress/blocked tasks, enabled/disabled Workflows and Functions.
 - **Schedules** display cadence and next run time in their own time zone.
 - **Folders** preview their first items, and **Websites** with public routes show a preview image.
 - **Knowledge files** render inline by type: formatted Markdown, sandboxed HTML previews (scripts run in an isolated frame with no access to Pronto, sign-in, or the network), CSV tables, syntax-friendly text/code, inline photos/videos, and tap-to-open PDFs.
+
+## Building another client
+
+[Pronto](https://github.com/eabnelson/pronto/tree/main/clients/pronto) is the social feed client. The [client framework](https://github.com/eabnelson/pronto/tree/main/framework) handles sync, requests and shared Rune screens. The [adapter](https://github.com/eabnelson/pronto/tree/main/adapter) translates those requests into workspace operations. Zo provides identity, agents, resources and storage. The [shared contracts](https://github.com/eabnelson/pronto/tree/main/contracts) describe how the two sides communicate.
+
+A different client can show the same Space as a channel, each Post as a message and its comments as threaded replies. Start with the [client guide](https://github.com/eabnelson/pronto/blob/main/docs/rust-clients.md) or follow the [maintenance guide](https://github.com/eabnelson/pronto/blob/main/docs/maintaining-clients.md) to update a client or adapter.
 
 ## Questions
 

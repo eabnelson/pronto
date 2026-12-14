@@ -64,6 +64,14 @@ Each Function instance keeps up to 2 MiB of inline Space images. Postgres omits 
 2. Deploy from the repository root with the existing linked Vercel project. The configured project root is still `apps/web`. Its [deployment configuration](../apps/web/vercel.json) installs from the repository root and [stages the API and static assets](../scripts/stage-web.sh). Keep parent-directory access enabled. The [upload exclusions](../.vercelignore) omit native sources and local credentials. The build fails if the upload lacks the prebuilt canvas. Use `bash scripts/stage-web.sh` to check this locally before deploying.
 3. Check the production home page, sample page, sign-in and an authorized feed read on the test workspace. Confirm Workspace health and an existing thread before distributing dependent native builds. A web rollback changes the gateway and browser app. A Function already installed in Zo has a separate deployment lifecycle.
 
+## Release the native apps
+
+Start from the tested commit on `main`. Check the web release and workspace compatibility first. Keep signing identities, provisioning profiles and release credentials outside the repository.
+
+- **Mac.** Push a new `v0.1.<number>` tag on the release commit. Dispatch the [Mac release workflow](../.github/workflows/mac-release.yml) on that tag and complete the `release` environment review. Check the signed and notarized disk image through [the public download](https://pronto.ooo/download). Compare its SHA-256 with the release checksum and run `xcrun stapler validate` on the disk image. Older Sparkle installations have a separate bundle identity and may need a direct download.
+- **iPhone and iPad.** On a Mac configured for distribution, use [scripts/ios-testflight](../scripts/ios-testflight) with `--no-upload` for validation only. Run the script without that flag to sign, validate and upload the next build. It passes `--no-share-extension`. In App Store Connect, verify processing, beta approval and availability to the external group before announcing the [TestFlight build](https://testflight.apple.com/join/MqxUvxr3).
+- **Public docs.** Edit `adapter/web/content/docs` and `adapter/web/public/agent-setup.md`. Run `bun run check:adapter`, deploy the web host and compare each `/docs` page and its `.md` version with the source. Documentation-only changes can ship independently of the native binaries and the installed Zo Function.
+
 ## Keep the adapter current
 
 1. Check whether Zo already supplies the data, permission or event. Reuse Zo identities, resources, tags and grants. Keep the mapping from local Spaces to a future Zo organizing resource behind the adapter so existing thread IDs and visibility survive.
