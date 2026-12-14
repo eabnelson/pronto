@@ -13,8 +13,8 @@ import {
 } from "@zo-feed/contracts/feed";
 import { agentGuide } from "../src/server/agent-guide";
 import { MCP_TOOLS } from "../../server/src/mcp";
-import { DOC_ORDER, DOCS, renderDocHtml } from "../src/pages/docs";
-import { developerHtml, developerPages, route, type Chapter } from "../src/pages/developers";
+import { DOCS, renderDocHtml } from "../src/pages/docs";
+import { developerPages } from "../src/pages/developers";
 import { references } from "./zo-compat";
 
 const root = join(import.meta.dir, "../../..");
@@ -32,11 +32,11 @@ function chapter(file: string, revision: string) {
       const target = posix.normalize(posix.join(posix.dirname(file), href)).replace(/\/$/, "");
       if (target.startsWith("../") || !existsSync(join(root, target)))
         throw Error(file + " links to missing " + target);
-      const page = Object.entries(developerPages).find(([, p]) => p[1] === target);
+      const page = developerPages.find((p) => p.file === target);
       return (
         "](" +
         (page
-          ? route(page[0])
+          ? page.href
           : repo +
             "/" +
             (statSync(join(root, target)).isDirectory() ? "tree" : "blob") +
@@ -189,14 +189,19 @@ export async function generateDocs() {
   const tools = MCP_TOOLS.map((tool) => "| `" + tool.name + "` | " + tool.description.replaceAll("|", "\\|") + " |");
   const client: Files = {};
   const pages: [string, string][] = [];
-  for (const key of DOC_ORDER) {
-    const doc = DOCS[key];
+  const clientSite = {
+    origin: "https://pronto.ooo",
+    title: "Pronto Docs",
+    brand: "Pronto Docs",
+    pages: Object.values(DOCS),
+  };
+  for (const doc of clientSite.pages) {
     const source = read("adapter/web/content/docs/" + doc.file).replace(
       "<!-- generated:tools -->",
       ["| Tool | What it does |", "| --- | --- |", ...tools].join("\n"),
     );
     client[doc.raw] = source;
-    client[doc.href] = await renderDocHtml(key, source, revision);
+    client[doc.href] = await renderDocHtml(clientSite, doc, source, revision);
     pages.push([doc.label, doc.raw]);
   }
   client["/docs/workspace.md"] =
@@ -209,7 +214,7 @@ export async function generateDocs() {
   for (const example of examples) agentReplySchema.parse(JSON.parse(example.slice(5)));
   for (const tool of MCP_TOOLS)
     if (!client["/docs/agents.md"]!.includes("`" + tool.name + "`")) throw Error("Missing " + tool.name);
-  discovery(client, "https://pronto.ooo", "Pronto client", revision, pages, {
+  discovery(client, clientSite.origin, "Pronto client", revision, pages, {
     widgets: types,
     tools: MCP_TOOLS,
     reply: schema(agentReplySchema),
@@ -284,8 +289,16 @@ export async function generateDocs() {
   }
   const developer: Files = {};
   const guides: [string, string][] = [];
-  for (const key of Object.keys(developerPages) as Chapter[]) {
-    const [label, file] = developerPages[key];
+  const developerSite = {
+    origin: "https://zo.pronto.ooo",
+    title: "Building clients on Zo",
+    brand: "Zo Client Docs",
+    pages: developerPages,
+    protocol: workspaceProtocol.version,
+    repository: repo,
+  };
+  for (const doc of developerSite.pages) {
+    const { key, file } = doc;
     const source =
       key === "reference"
         ? reference
@@ -294,11 +307,11 @@ export async function generateDocs() {
           : key === "changelog"
             ? changeLog()
             : chapter(file, revision);
-    developer["/" + key + ".md"] = source;
-    developer[route(key)] = developerHtml(key, source, revision, workspaceProtocol.version);
-    guides.push([label, "/" + key + ".md"]);
+    developer[doc.raw] = source;
+    developer[doc.href] = await renderDocHtml(developerSite, doc, source, revision);
+    guides.push([doc.label, doc.raw]);
   }
-  discovery(developer, "https://zo.pronto.ooo", "Building clients on Zo", revision, guides, {
+  discovery(developer, developerSite.origin, developerSite.title, revision, guides, {
     protocol: workspaceProtocol,
     historyLimit,
     operations,

@@ -2,19 +2,28 @@ import { expect, test } from "bun:test";
 import { workspaceProtocol } from "@zo-feed/contracts/feed";
 import { MCP_TOOLS } from "../../server/src/mcp";
 import app from "../src/server-app";
-import { developerPages, route } from "../src/pages/developers";
+import { developerPages } from "../src/pages/developers";
 
 const zo = "https://zo.pronto.ooo";
 const client = "https://pronto.ooo";
 
 test("the developer host isolates workspace routes and serves every chapter in both formats", async () => {
-  for (const key of Object.keys(developerPages)) {
-    const page = await app.request(zo + route(key));
-    const raw = await app.request(zo + "/" + key + ".md");
+  const overview = await (await app.request(client + "/docs")).text();
+  const theme = overview.match(/<style>[\s\S]*?<\/style>/)?.[0];
+  expect(theme).toBeDefined();
+  for (const doc of developerPages) {
+    const page = await app.request(zo + doc.href);
+    const raw = await app.request(zo + doc.raw);
     expect(page.status).toBe(200);
     expect(raw.headers.get("content-type")).toContain("text/markdown");
     expect(await raw.text()).toStartWith("# ");
-    expect(await page.text()).toContain("Building clients on Zo");
+    const html = await page.text();
+    expect(html).toContain("Building clients on Zo");
+    expect(html).toContain(theme!);
+    expect(html).toContain(`rel="canonical" href="${zo}${doc.href}"`);
+    expect(html).toContain(`href="${doc.href}" class="active" aria-current="page"`);
+    expect(html).toContain(`href="${doc.raw}">Raw Markdown`);
+    expect(html).toContain(`href="${client}/demo"`);
   }
   for (const path of ["/api/session", "/docs", "/agent-setup.md", "/api/auth/start"])
     expect((await app.request(zo + path)).status).toBe(404);

@@ -32,8 +32,15 @@ export const DOCS = {
   },
 } as const;
 
-export type DocName = keyof typeof DOCS;
-export const DOC_ORDER: readonly DocName[] = ["index", "channels", "agents", "apps"];
+type DocPage = { href: string; raw: string; label: string; subtitle: string };
+type DocSite = {
+  pages: readonly DocPage[];
+  brand: string;
+  title: string;
+  origin: string;
+  protocol?: number;
+  repository?: string;
+};
 
 export function slug(text: string): string {
   return text
@@ -107,20 +114,35 @@ export const marked = new Marked({
   },
 });
 
-export async function renderDocHtml(name: DocName, source: string, revision: string): Promise<string> {
-  const doc = DOCS[name];
+export async function renderDocHtml(site: DocSite, doc: DocPage, source: string, revision: string): Promise<string> {
   const body = await marked.parse(source);
   const sections = extractSections(source);
+  const title = `${doc.label} — ${site.title}`;
+  const description = `${doc.subtitle} — ${site.brand}.`;
+  const app = site.origin === "https://pronto.ooo" ? "" : "https://pronto.ooo";
 
-  const navItems = DOC_ORDER.map((key) => {
-    const item = DOCS[key];
-    const active = key === name ? ' class="active"' : "";
-    return `<a href="${item.href}"${active}><span class="nav-title">${escapeHtml(item.label)}</span><span class="nav-sub">${escapeHtml(item.subtitle)}</span></a>`;
-  }).join("");
+  const navItems = site.pages
+    .map((item) => {
+      const active = item.href === doc.href ? ' class="active" aria-current="page"' : "";
+      return `<a href="${item.href}"${active}><span class="nav-title">${escapeHtml(item.label)}</span><span class="nav-sub">${escapeHtml(item.subtitle)}</span></a>`;
+    })
+    .join("");
 
   const tocItems = sections
     .map((sec) => `<a href="#${sec.id}" class="toc-${sec.level}">${escapeHtml(sec.title)}</a>`)
     .join("");
+
+  const next = site.pages[site.pages.indexOf(doc) + 1];
+  const footer = [
+    site.protocol ? `Protocol v${site.protocol}` : "Pronto",
+    escapeHtml(revision.slice(0, 8)),
+    '<a href="/llms.txt">Agent index</a>',
+    '<a href="/capabilities.json">Capabilities</a>',
+    site.repository && `<a href="${site.repository}">GitHub</a>`,
+    next && `<a href="${next.href}">Next · ${escapeHtml(next.label)} →</a>`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return `<!doctype html>
 <html lang="en">
@@ -128,13 +150,10 @@ export async function renderDocHtml(name: DocName, source: string, revision: str
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>${escapeHtml(doc.label)} — Pronto Docs</title>
-<meta name="description" content="${escapeHtml(doc.subtitle)} — Pronto documentation.">
-${renderOgMeta({
-  title: `${doc.label} — Pronto Docs`,
-  description: `${doc.subtitle} — Pronto documentation.`,
-  path: doc.href,
-})}
+<title>${escapeHtml(title)}</title>
+<meta name="description" content="${escapeHtml(description)}">
+${renderOgMeta({ title, description, path: doc.href, pageOrigin: site.origin })}
+<link rel="alternate" type="text/markdown" href="${doc.raw}">
 <link rel="icon" href="/icon-light.png" media="(prefers-color-scheme: light)">
 <link rel="icon" href="/icon-dark.png" media="(prefers-color-scheme: dark)">
 <style>
@@ -152,12 +171,14 @@ ${renderOgMeta({
   .top-links a:hover { color:var(--fg); }
   .layout { max-width:1200px; margin:0 auto; padding:28px 20px 64px; display:grid; grid-template-columns:230px minmax(0,1fr) 210px; gap:36px; align-items:start; }
   .side { position:sticky; top:72px; display:flex; flex-direction:column; gap:6px; }
+  .side, .toc { max-height:calc(100dvh - 88px); overflow-y:auto; }
   .side a { display:flex; flex-direction:column; padding:9px 12px; border-radius:10px; text-decoration:none; color:var(--fg); border:1px solid transparent; }
   .side a:hover { background:var(--surface); }
   .side a.active { background:var(--surface); border-color:var(--border); }
   .nav-title { font-weight:600; font-size:14px; }
   .nav-sub { font-size:12px; color:var(--muted); }
-  article { min-width:0; }
+  article, .toc { min-width:0; overflow-wrap:anywhere; }
+  article img { max-width:100%; }
   article h1 { margin:0 0 18px; font-size:32px; line-height:1.15; letter-spacing:-0.03em; }
   article h2 { margin:36px 0 12px; font-size:21px; line-height:1.25; letter-spacing:-0.02em; scroll-margin-top:76px; }
   article h3 { margin:24px 0 8px; font-size:16px; scroll-margin-top:76px; }
@@ -168,7 +189,7 @@ ${renderOgMeta({
   article pre { background:var(--code); border:1px solid var(--border); border-radius:12px; padding:14px 16px; overflow:auto; }
   article pre code { background:none; padding:0; font-size:13px; }
   .table-wrap { overflow-x:auto; border:1px solid var(--border); border-radius:12px; margin:16px 0; }
-  table { width:100%; border-collapse:collapse; font-size:14px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; overflow-wrap:normal; }
   th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--border); }
   tr:last-child td { border-bottom:0; }
   blockquote { margin:16px 0; padding:8px 16px; border-left:3px solid var(--border); color:var(--muted); }
@@ -178,23 +199,33 @@ ${renderOgMeta({
   .toc a:hover { color:var(--fg); }
   .toc-3 { padding-left:12px; font-size:12px; }
   @media (max-width: 1024px) { .layout { grid-template-columns:220px minmax(0,1fr); } .toc { display:none; } }
-  @media (max-width: 720px) { .layout { grid-template-columns:1fr; gap:20px; } .side { position:static; flex-direction:row; overflow-x:auto; } .nav-sub { display:none; } }
+  @media (max-width: 720px) {
+    .layout { grid-template-columns:minmax(0,1fr); gap:20px; }
+    .side { position:static; flex-direction:row; overflow-x:auto; max-height:none; }
+    .side a { flex:none; }
+    .nav-sub { display:none; }
+  }
+  @media (max-width: 460px) {
+    .top-in { flex-wrap:wrap; gap:4px 16px; }
+    .top-links { flex-wrap:wrap; }
+    article h2, article h3 { scroll-margin-top:96px; }
+  }
 </style>
 </head>
 <body>
   <header class="top">
     <div class="top-in">
-      <a class="brand" href="/">Pronto Docs</a>
+      <a class="brand" href="/">${escapeHtml(site.brand)}</a>
       <div class="top-links">
         <a href="${doc.raw}">Raw Markdown</a>
-        <a href="/demo">Demo</a>
-        <a href="/">Open app</a>
+        <a href="${app}/demo">Demo</a>
+        <a href="${app}/">Open app</a>
       </div>
     </div>
   </header>
   <div class="layout">
     <nav class="side" aria-label="Documentation">${navItems}</nav>
-    <article>${body}<footer style="margin-top:3rem;font-size:13px;color:var(--muted)">Pronto · ${escapeHtml(revision.slice(0, 8))} · <a href="/llms.txt">Agent index</a> · <a href="/capabilities.json">Capabilities</a></footer></article>
+    <article>${body}<footer style="margin-top:3rem;font-size:13px;color:var(--muted)">${footer}</footer></article>
     <aside class="toc" aria-label="On this page">
       <div class="toc-head">On this page</div>
       ${tocItems}

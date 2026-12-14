@@ -16,6 +16,7 @@ export type OgMetaOptions = {
   title?: string;
   description?: string;
   path?: string;
+  pageOrigin?: string;
   includeVideo?: boolean;
 };
 
@@ -23,7 +24,7 @@ export function renderOgMeta(options: OgMetaOptions = {}): string {
   const title = escapeAttr(options.title ?? DEFAULT_OG_TITLE);
   const description = escapeAttr(options.description ?? DEFAULT_OG_DESCRIPTION);
   const pagePath = options.path ? (options.path.startsWith("/") ? options.path : `/${options.path}`) : "/";
-  const url = escapeAttr(`${SITE_ORIGIN}${pagePath}`);
+  const url = escapeAttr(`${options.pageOrigin ?? SITE_ORIGIN}${pagePath}`);
   const imageUrl = escapeAttr(`${SITE_ORIGIN}/og.png`);
   const videoUrl = escapeAttr(`${SITE_ORIGIN}/og.mp4`);
   const imageAlt = escapeAttr("Pronto — Your personal feed");
