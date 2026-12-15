@@ -4,11 +4,11 @@ function chapter(key: string, label: string, subtitle: string, file = "") {
 
 export const developerPages = [
   chapter("index", "Overview", "Building clients on Zo", "docs/building-clients.md"),
-  chapter("quickstart", "Quickstart", "Build a Rust & Rune client", "docs/rust-clients.md"),
-  chapter("architecture", "Architecture", "Data flow, access & sync", "ARCHITECTURE.md"),
-  chapter("adapter", "Zo adapter", "Gateway & workspace Function", "adapter/README.md"),
+  chapter("quickstart", "Quickstart", "Remix Pronto with Rust & Rune", "docs/rust-clients.md"),
+  chapter("architecture", "Architecture", "One Zo Cloud, many clients", "ARCHITECTURE.md"),
+  chapter("adapter", "Zo adapter", "Web gateway & Zo Function", "adapter/README.md"),
   chapter("framework", "Client framework", "Shared state, transport & UI", "framework/README.md"),
-  chapter("protocol", "Workspace protocol", "Records & capabilities", "docs/workspace-protocol.md"),
+  chapter("protocol", "Client protocol", "Records & capabilities", "docs/workspace-protocol.md"),
   chapter("pronto", "Pronto example", "The social feed client", "clients/pronto/README.md"),
   chapter("reference", "Actions & schemas", "Requests, inputs & Zo versions"),
   chapter("rust", "Rust API", "Signatures & source links"),

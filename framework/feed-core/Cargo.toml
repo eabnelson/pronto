@@ -9,6 +9,9 @@ version.workspace = true
 async-channel = "2.5"
 feed-client.workspace = true
 feed-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
 zo-sync.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -16,7 +19,6 @@ js-sys = "0.3"
 
 [dev-dependencies]
 pollster = "1"
-serde_json.workspace = true
 
 [lints]
 workspace = true

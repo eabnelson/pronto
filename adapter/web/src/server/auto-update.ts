@@ -148,7 +148,7 @@ export function scheduleUpdate(workspaceId: string, personId: string, task: () =
   running.add(workspaceId);
   return task()
     .catch(() => {
-      console.warn("Workspace adapter update deferred. See Workspace health.");
+      console.warn("Cloud adapter update deferred. See Cloud health.");
     })
     .finally(() => {
       running.delete(workspaceId);

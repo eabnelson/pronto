@@ -208,6 +208,7 @@ pub struct Updates {
     reading: bool,
     dirty: bool,
     burst: Option<i64>,
+    last_burst: Option<i64>,
     next: Option<i64>,
 }
 
@@ -222,12 +223,20 @@ impl Updates {
         }
     }
 
+    /// Returns an absolute deadline. Start immediately after idle, then limit
+    /// refresh starts during continuous traffic without postponing the last one.
     pub fn schedule(&mut self, now: i64, delay: i64) -> Option<i64> {
         if self.reading {
             self.dirty |= delay == BURST_MS;
             return None;
         }
-        let due = now + delay;
+        let due = if delay == BURST_MS {
+            self.last_burst
+                .filter(|last| *last <= now)
+                .map_or(now, |last| now.max(last + BURST_MS))
+        } else {
+            now + delay
+        };
         let slot = self.timer(delay);
         if slot.is_some_and(|next| next <= due) {
             return None;
@@ -269,6 +278,9 @@ impl Updates {
             return false;
         }
         *slot = None;
+        if delay == BURST_MS && !self.reading {
+            self.last_burst = Some(due);
+        }
         !self.reading
     }
 }
@@ -280,16 +292,23 @@ mod tests {
     fn bursts_share_a_refresh_and_keep_the_idle_check() {
         let mut updates = Updates::default();
         assert_eq!(updates.schedule(0, RECONCILE_MS), Some(RECONCILE_MS));
-        assert_eq!(updates.schedule(10, BURST_MS), Some(10 + BURST_MS));
+        assert_eq!(updates.schedule(10, BURST_MS), Some(10));
         assert_eq!(updates.schedule(20, BURST_MS), None);
         assert_eq!(updates.next, Some(RECONCILE_MS));
-        updates.reading = true;
-        updates.burst = None;
+        assert!(updates.take_wake(BURST_MS, 10));
+        updates.begin();
+        for now in 21..31 {
+            assert_eq!(updates.schedule(now, BURST_MS), None);
+        }
+        updates.finish();
+        assert_eq!(updates.delay(true, false), BURST_MS);
+        assert_eq!(updates.schedule(31, BURST_MS), Some(10 + BURST_MS));
+        assert_eq!(updates.schedule(35, BURST_MS), None);
+        assert!(updates.take_wake(BURST_MS, 10 + BURST_MS));
+        updates.begin();
         assert_eq!(updates.schedule(200, BURST_MS), None);
-        assert_eq!(updates.schedule(250, BURST_MS), None);
-        assert!(updates.dirty);
-        updates.reading = false;
-        assert_eq!(updates.schedule(300, BURST_MS), Some(300 + BURST_MS));
+        updates.finish();
+        assert_eq!(updates.schedule(300, BURST_MS), Some(300));
         assert_eq!(updates.schedule(310, AGENT_MS), Some(310 + AGENT_MS));
     }
 }

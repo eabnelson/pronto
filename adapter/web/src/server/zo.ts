@@ -103,7 +103,7 @@ export async function zoSession(accessToken: string): Promise<ZoSession> {
     headers: { authorization: `Bearer ${accessToken}` },
     cache: "no-store",
   });
-  if (!response.ok) throw new ZoError(response.status, "session_failed", "Zo did not return the sign-in's workspaces.");
+  if (!response.ok) throw new ZoError(response.status, "session_failed", "Zo did not return the sign-in's Clouds.");
   return (await response.json()) as ZoSession;
 }
 

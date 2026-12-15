@@ -22,23 +22,22 @@ use feed_model::{
 use rune::{App, AppSpec, Cx, El, Image, ImageCache, TextEdit, Tx};
 use serde_json::json;
 
-pub mod app_icon;
-pub mod app_update;
 mod avatar;
 mod composer;
-mod demo_live;
 pub mod desktop_notify;
 pub mod download;
 pub use ui_kit::glyphs;
 mod link;
-mod loader;
 mod mac_channels;
-mod mac_tray;
 mod modals;
+mod outbox;
 mod photos;
 mod post;
 mod qr;
 mod screens;
+mod services;
+pub use services::{ClientServices, Dialog, SidebarAction};
+pub use mac_channels::stop_all_relays;
 pub mod share;
 mod shell;
 pub use ui_kit::theme;
@@ -46,7 +45,7 @@ pub mod video;
 mod widget;
 
 pub use link::Link;
-pub use modals::Modal;
+pub use modals::{Modal, Viewport};
 pub use screens::Feed;
 pub use theme::Theme;
 
@@ -150,6 +149,7 @@ pub enum Navigation {
 /// Supply a home screen while retaining sign-in, settings, the composer, overlays and threads.
 pub trait ClientView {
     const NAME: &'static str;
+    const COMPOSER_PROMPT: &'static str = "Write a post…";
     const PAGE: HomePage = HomePage::Latest;
     const NAVIGATION: Navigation = Navigation::Stack;
     fn home(state: &State, feed: &FeedState, theme: &Theme, width: f32) -> El;
@@ -158,10 +158,11 @@ pub trait ClientView {
 #[derive(Clone, Copy)]
 pub struct Layout {
     name: &'static str,
+    prompt: &'static str,
+    services: fn() -> Box<dyn ClientServices>,
     page: HomePage,
     navigation: Navigation,
     home: fn(&State, &FeedState, &Theme, f32) -> El,
-    sample: fn() -> State,
 }
 
 impl Layout {
@@ -173,13 +174,20 @@ impl Layout {
         self.page
     }
 
+    /// Install optional product behavior for this launch only.
+    pub const fn with_services<S: ClientServices + Default>(mut self) -> Self {
+        self.services = || Box::new(S::default());
+        self
+    }
+
     pub const fn of<C: ClientView>() -> Self {
         Self {
             name: C::NAME,
+            prompt: C::COMPOSER_PROMPT,
+            services: || Box::new(()),
             page: C::PAGE,
             navigation: C::NAVIGATION,
             home: C::home,
-            sample: State::sample_for::<C>,
         }
     }
 }
@@ -187,11 +195,13 @@ impl Layout {
 /// Building blocks available to any client using the Rune host.
 pub mod components {
     pub use crate::avatar::avatar;
+    pub use crate::modals::dialog_shell;
+    pub use crate::qr::qr_card;
     pub use crate::composer::{
         SuggestionEntry, active_token_at, replace_active_token, suggestions,
     };
     pub use crate::post::{Place, post_content, post_preview, post_summary};
-    pub use crate::screens::{intake, submission, timeline};
+    pub use crate::screens::{intake, intake_with_prompt, post_rows, submission, timeline};
     pub use crate::shell::{icon_button, rule};
     pub use crate::widget::widget;
 }
@@ -300,21 +310,9 @@ pub struct State {
     pub link_previews_in_flight: usize,
     /// Native macOS channel host state (Full Disk Access / Messages Automation / bundled relays).
     pub mac_channels: mac_channels::MacChannelHost,
-    /// Desktop Dock / App Switcher icon choice (Light black-on-white vs Dark white-on-black).
-    pub app_icon: app_icon::AppIconStyle,
-    /// Native macOS menu bar status item (unread count + live local channels).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    mac_tray: Option<mac_tray::MacTray>,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    mac_tray_attempted: bool,
+    services: Box<dyn ClientServices>,
     /// Native desktop notification delivery & Dock badge tracker.
     desktop_notify: desktop_notify::DesktopNotifyState,
-    /// Newer Pronto desktop release discovered via `/download/appcast.xml`.
-    pub available_update: Option<app_update::AvailableUpdate>,
-    /// In-place desktop update download & restart status.
-    pub update_install: app_update::UpdateInstallState,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) update_checked: bool,
     /// Input buffer for pasting a cross-device approval code on sign-in.
     pub remote_auth_code: TextEdit,
     /// Current vertical scroll offset of the active feed/space viewport (stored as `f32::to_bits`).
@@ -328,9 +326,25 @@ pub struct State {
 impl State {
     /// The made-up sample workspace, as the demo and screenshots show it.
     pub fn sample() -> State {
-        let mut link_previews = BTreeMap::new();
+        Self::sample_for::<Feed>()
+    }
+
+    pub fn sample_for<C: ClientView>() -> Self {
+        Self::sample_with(Layout::of::<C>())
+    }
+
+    /// Build the sample Cloud with the same services as the selected client.
+    pub fn sample_with(layout: Layout) -> Self {
+        let mut state = Self::empty(layout);
+        state.feed = FeedState::from_json(SAMPLE_FEED).ok();
+        if let Some(feed) = &mut state.feed {
+            state.services.prepare_sample(feed);
+        }
+        state.link = Link::Sample;
+        state.now_ms = SAMPLE_NOW_MS;
+        state.choose_initial_space();
         let sample_x_url = "https://x.com/tessa_lindqvist/status/1901234567890123456";
-        link_previews.insert(
+        state.link_previews.insert(
             sample_x_url.into(),
             LinkPreviewState::Ready(feed_client::LinkPreview {
                 url: sample_x_url.into(),
@@ -349,16 +363,20 @@ impl State {
                 ..Default::default()
             }),
         );
+        state
+    }
+
+    fn empty(layout: Layout) -> Self {
         State {
-            feed: FeedState::from_json(SAMPLE_FEED).ok(),
-            layout: Layout::of::<Feed>(),
+            feed: None,
+            layout,
             drafts: BTreeMap::new(),
             selected_space: None,
             quick_message: TextEdit::new(""),
             route: Route::Feed,
             back: Vec::new(),
             appearance: Appearance::System,
-            now_ms: SAMPLE_NOW_MS,
+            now_ms: 0,
             active_topic: None,
             profile_tab: ProfileTab::Posts,
             activity_filter: ActivityFilter::All,
@@ -413,7 +431,7 @@ impl State {
             contacts_filter: TextEdit::new(""),
             notice: None,
             notice_seq: 0,
-            link: Link::Sample,
+            link: Link::Connecting,
             handle: None,
             net: None,
             images: None,
@@ -422,17 +440,12 @@ impl State {
             decoding_photos: Vec::new(),
             composer_photos_ready: 0,
             videos: video::VideoPool::default(),
-            link_previews,
+            link_previews: BTreeMap::new(),
             link_preview_queue: VecDeque::new(),
             link_previews_in_flight: 0,
-            mac_channels: mac_channels::MacChannelHost::init(),
-            app_icon: app_icon::load_saved(),
-            mac_tray: None,
-            mac_tray_attempted: false,
+            mac_channels: Default::default(),
+            services: (layout.services)(),
             desktop_notify: desktop_notify::DesktopNotifyState::default(),
-            available_update: None,
-            update_install: app_update::UpdateInstallState::Idle,
-            update_checked: false,
             remote_auth_code: TextEdit::new(""),
             feed_scroll_y: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
             pending_new_posts: Vec::new(),
@@ -440,24 +453,22 @@ impl State {
         }
     }
 
-    /// A workspace reached through `net`; empty until the first read lands.
-    fn live(net: link::Net, handle: rune::AppHandle<State>) -> State {
-        State {
-            feed: None,
-            now_ms: link::now_ms(),
-            link: Link::Connecting,
-            handle: Some(handle),
-            net: Some(net),
-            ..State::sample()
-        }
+    /// A live session starts without parsing or caching anything from the sample Cloud.
+    fn live(layout: Layout, net: link::Net) -> State {
+        let mut state = Self::empty(layout);
+        state.now_ms = link::now_ms();
+        state.handle = Some(net.handle.clone());
+        state.net = Some(net);
+        state
     }
 
-    /// Start an alternate client with the same fixture as the social client.
-    pub fn sample_for<C: ClientView>() -> Self {
-        let mut state = Self::sample();
-        state.layout = Layout::of::<C>();
-        state.choose_initial_space();
-        state
+    /// Access client-owned window state from a Rune event or async completion.
+    pub fn services_mut<S: ClientServices>(&mut self) -> Option<&mut S> {
+        (&mut *self.services as &mut dyn std::any::Any).downcast_mut()
+    }
+
+    pub fn origin(&self) -> Option<&str> {
+        self.net.as_ref().map(|net| net.server.origin.as_str())
     }
 
     pub fn submissions(&self) -> &[feed_core::Submission] {
@@ -475,6 +486,7 @@ impl State {
 
     fn prune_previews(&mut self) {
         let Some(net) = &mut self.net else { return };
+        crate::outbox::save(net);
         net.previews.retain(|id, post| {
             if net.client.submissions().iter().any(|item| item.id == *id) {
                 return true;
@@ -493,9 +505,11 @@ impl State {
         &'a self,
         space: &'a str,
     ) -> impl Iterator<Item = &'a feed_core::Submission> {
-        self.submissions()
-            .iter()
-            .filter(move |item| item.parent.is_none() && item.destination.as_deref() == Some(space))
+        self.submissions().iter().filter(move |item| {
+            item.error.is_none()
+                && item.parent.is_none()
+                && item.destination.as_deref() == Some(space)
+        })
     }
 
     pub fn load_more(&mut self) {
@@ -574,6 +588,15 @@ impl State {
             self.sample_create_post(message, &space, None, vec![]);
         }
         self.quick_message = TextEdit::new("");
+    }
+
+    pub fn request_photos(&mut self) {
+        photos::want(self);
+    }
+
+    /// Timestamp for local submissions using the sample clock.
+    pub fn sample_timestamp(&self) -> String {
+        format_sample_iso(self.now_ms)
     }
 
     pub fn next_local_id(&mut self) -> u64 {
@@ -764,6 +787,16 @@ impl State {
         if matches!(&self.route, Route::Channel(_)) && self.mac_channels.supported {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
+        }
+    }
+
+    pub(crate) fn open_resource(&mut self, resource: &feed_model::SpaceResource, tx: &mut Tx) {
+        if self.link == Link::Sample {
+            self.modal = Some(Modal::ResourcePreview(resource.clone()));
+        } else if let Some(href) = resource.href.as_deref().filter(|u| u.starts_with("https://")) {
+            tx.open_url(href).ok();
+        } else {
+            self.show_notice(format!("{} opens in Zo.", resource.label));
         }
     }
 
@@ -1353,8 +1386,11 @@ impl State {
     }
 
     pub fn sync_share_context(&self) {
+        if self.link == Link::Sample {
+            return;
+        }
         #[cfg(target_os = "ios")]
-        share::sync_destinations(self.net.as_ref().and_then(|net| {
+        self.services.sync_destinations(self.net.as_ref().and_then(|net| {
             Some(share::destinations(
                 self.feed.as_ref()?,
                 Some(&net.server.origin),
@@ -1479,6 +1515,44 @@ impl State {
         photos::want(self);
     }
 
+    /// Build the same interactive artifact for local posts, sample replies and pending writes.
+    pub fn local_widget(wid: String, viewer_id: &str, def: WidgetDefinition) -> Artifact {
+        Artifact {
+            id: wid.clone(),
+            name: def.default_title().to_owned(),
+            kind: "native_widget".into(),
+            url: String::new(),
+            mime_type: None,
+            size: None,
+            width: None,
+            height: None,
+            presentation: None,
+            poster: None,
+            link_url: None,
+            native_widget: Some(Widget {
+                artifact_id: wid,
+                version_id: "1".into(),
+                viewer_principal_id: Some(viewer_id.to_owned()),
+                definition: def,
+                can_participate: true,
+                can_edit: true,
+                can_add: true,
+                can_decide: true,
+                own_response: serde_json::Value::Null,
+                own_responses: Vec::new(),
+                counts: Some(BTreeMap::new()),
+                response_count: 0,
+                participants: Vec::new(),
+                completed: BTreeMap::new(),
+                completed_by: BTreeMap::new(),
+                approvers: Vec::new(),
+                decision: None,
+                own_answers: BTreeMap::new(),
+                responses: Some(Vec::new()),
+            }),
+        }
+    }
+
     /// A local render model only. Live timelines receive their posts from Zo.
     fn local_post(
         feed: &FeedState,
@@ -1497,47 +1571,9 @@ impl State {
             .as_deref()
             .and_then(|pid| feed.post(pid).map(|p| p.root_id.clone()))
             .unwrap_or_else(|| id.clone());
-        let artifacts: Vec<Artifact> = widgets
-            .into_iter()
-            .enumerate()
-            .map(|(i, def)| {
-                let wid = format!("wdg_local_{id}_{i}");
-                Artifact {
-                    id: wid.clone(),
-                    name: def.default_title().to_owned(),
-                    kind: "native_widget".into(),
-                    url: String::new(),
-                    mime_type: None,
-                    size: None,
-                    width: None,
-                    height: None,
-                    presentation: None,
-                    poster: None,
-                    link_url: None,
-                    native_widget: Some(Widget {
-                        artifact_id: wid,
-                        version_id: "1".into(),
-                        viewer_principal_id: Some(feed.me.id.clone()),
-                        definition: def,
-                        can_participate: true,
-                        can_edit: true,
-                        can_add: true,
-                        can_decide: true,
-                        own_response: serde_json::Value::Null,
-                        own_responses: Vec::new(),
-                        counts: Some(BTreeMap::new()),
-                        response_count: 0,
-                        participants: Vec::new(),
-                        completed: BTreeMap::new(),
-                        completed_by: BTreeMap::new(),
-                        approvers: Vec::new(),
-                        decision: None,
-                        own_answers: BTreeMap::new(),
-                        responses: Some(Vec::new()),
-                    }),
-                }
-            })
-            .collect();
+        let artifacts = widgets.into_iter().enumerate().map(|(i, def)| {
+            Self::local_widget(format!("wdg_local_{id}_{i}"), &feed.me.id, def)
+        }).collect();
         Post {
             id: id.clone(),
             client_id: None,
@@ -1576,8 +1612,7 @@ impl State {
     ) {
         self.sample_seq += 1;
         let id = format!("post_local_{}", self.sample_seq);
-        let text_copy = text.clone();
-        let created_at = demo_live::current_iso(self);
+        let created_at = self.sample_timestamp();
         let Some(feed) = &mut self.feed else { return };
         let post = Self::local_post(
             feed,
@@ -1598,7 +1633,6 @@ impl State {
                 root.replies += 1;
             }
         }
-        let dest_name = post.destination.name.clone();
         feed.note_activity(&post);
         feed.posts.insert(0, post);
         if let Some(pid) = parent_id.as_deref()
@@ -1610,7 +1644,7 @@ impl State {
                 thread.replies.push(created);
             }
         }
-        demo_live::on_user_post(self, &id, &text_copy, &dest_name);
+        self.services.sample_post(self, &id);
         if matches!(&self.route, Route::Channel(_)) && self.mac_channels.supported {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
@@ -1662,12 +1696,6 @@ impl State {
             post_id: post_id.to_owned(),
         });
         link::load_likes(self, post_id);
-    }
-
-    pub fn set_app_icon(&mut self, style: app_icon::AppIconStyle) {
-        self.app_icon = style;
-        app_icon::save(style);
-        app_icon::apply(style);
     }
 
     pub fn unread_notifications(&self, feed: &FeedState) -> usize {
@@ -2304,7 +2332,7 @@ impl State {
         };
         let raw_tag = st.trigger_tag.text.trim();
         let trigger_tag = if raw_tag.is_empty() {
-            "@pronto".to_owned()
+            feed_client::DEFAULT_CHANNEL_TRIGGER.to_owned()
         } else if raw_tag.starts_with('@') || raw_tag.starts_with('#') {
             raw_tag.to_owned()
         } else {
@@ -2496,7 +2524,7 @@ impl State {
                 self.mac_channels.relays.insert(
                     channel_id.to_owned(),
                     mac_channels::LocalRelayStatus::QrReady(
-                        "2@demo-pronto-whatsapp-qr-example-payload-0001".into(),
+                        "2@demo-whatsapp-qr-example-payload-0001".into(),
                     ),
                 );
             } else {
@@ -2831,7 +2859,7 @@ pub const SCENES: &[Scene] = &[
     ("remote-sign-in", |s| {
         s.feed = None;
         s.link = Link::RemoteSignIn {
-            url: "https://pronto.ooo/api/auth/native?mode=copy&state=sample_state_0123456789&challenge=sample_challenge_012345678901234567890123456".into(),
+            url: "https://feed.example.test/api/auth/native?mode=copy&state=sample_state_0123456789&challenge=sample_challenge_012345678901234567890123456".into(),
             copied: false,
             busy: false,
             error: None,
@@ -2841,7 +2869,7 @@ pub const SCENES: &[Scene] = &[
         seed_channels_showcase(s);
         s.mac_channels.supported = true;
         s.mac_channels.helper_ready = true;
-        s.mac_channels.app_bundle_path = Some("/Applications/Pronto.app".into());
+        s.mac_channels.app_bundle_path = Some(format!("/Applications/{}.app", s.layout.name));
         s.mac_channels.full_disk_access = false;
         s.mac_channels.messages_automation = mac_channels::AutomationStatus::Unknown;
         s.open_setup_channel();
@@ -2867,7 +2895,7 @@ pub const SCENES: &[Scene] = &[
         s.mac_channels.relays.insert(
             "chn_whatsapp".into(),
             mac_channels::LocalRelayStatus::QrReady(
-                "2@example-pronto-whatsapp-pairing-code-0001,sample-key-0002,sample-id-0003".into(),
+                "2@example-whatsapp-pairing-code-0001,sample-key-0002,sample-id-0003".into(),
             ),
         );
         s.open_setup_channel();
@@ -2888,7 +2916,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("native-app", |s| {
         seed_channels_showcase(s);
-        s.modal = Some(Modal::NativeApp);
+        s.modal = s.services.downloads().map(Modal::Client);
     }),
 ];
 
@@ -2970,7 +2998,7 @@ fn seed_channels_showcase(s: &mut State) {
                 id: "chn_imessage".into(),
                 kind: "imessage".into(),
                 name: "iMessage".into(),
-                trigger_tag: "@pronto".into(),
+                trigger_tag: feed_client::DEFAULT_CHANNEL_TRIGGER.into(),
                 agent_id: agent_id.clone(),
                 agent_name: agent_name.clone(),
                 fallback_agent_id: fallback_id.clone(),
@@ -2989,7 +3017,7 @@ fn seed_channels_showcase(s: &mut State) {
                 id: "chn_whatsapp".into(),
                 kind: "whatsapp".into(),
                 name: "WhatsApp".into(),
-                trigger_tag: "@pronto".into(),
+                trigger_tag: feed_client::DEFAULT_CHANNEL_TRIGGER.into(),
                 agent_id: agent_id.clone(),
                 agent_name: agent_name.clone(),
                 fallback_agent_id: None,
@@ -3008,7 +3036,7 @@ fn seed_channels_showcase(s: &mut State) {
                 id: "chn_slack".into(),
                 kind: "slack".into(),
                 name: "Slack".into(),
-                trigger_tag: "@pronto".into(),
+                trigger_tag: feed_client::DEFAULT_CHANNEL_TRIGGER.into(),
                 agent_id,
                 agent_name,
                 fallback_agent_id: fallback_id,
@@ -3045,13 +3073,13 @@ fn seed_channels_showcase(s: &mut State) {
                 channel_id: "chn_imessage".into(),
                 channel_kind: "imessage".into(),
                 channel_name: "iMessage".into(),
-                trigger_tag: "@pronto".into(),
+                trigger_tag: feed_client::DEFAULT_CHANNEL_TRIGGER.into(),
                 chat_id: Some("cch_pickem".into()),
                 chat_title: Some("Sunday Pick'em Group".into()),
                 space_id: Some(space_id.clone()),
                 space_name: Some("Draft".into()),
                 space_handle: Some("draft".into()),
-                tag: "@pronto".into(),
+                tag: feed_client::DEFAULT_CHANNEL_TRIGGER.into(),
                 title: "Wednesday picks reminder".into(),
                 schedule_label: "Wednesdays · 9:00 AM ET".into(),
                 description: "Reminds everyone in the group chat to get their weekly picks in."
@@ -3066,13 +3094,13 @@ fn seed_channels_showcase(s: &mut State) {
                 channel_id: "chn_imessage".into(),
                 channel_kind: "imessage".into(),
                 channel_name: "iMessage".into(),
-                trigger_tag: "@pronto".into(),
+                trigger_tag: feed_client::DEFAULT_CHANNEL_TRIGGER.into(),
                 chat_id: Some("cch_pickem".into()),
                 chat_title: Some("Sunday Pick'em Group".into()),
                 space_id: Some(space_id),
                 space_name: Some("Draft".into()),
                 space_handle: Some("draft".into()),
-                tag: "@pronto".into(),
+                tag: feed_client::DEFAULT_CHANNEL_TRIGGER.into(),
                 title: "Game-day missing picks callout".into(),
                 schedule_label: "First game day · before kickoff".into(),
                 description: "Checks who hasn't submitted picks yet and calls them out by name."
@@ -3412,7 +3440,7 @@ fn seed_widgets_showcase(s: &mut State) {
 /// Where a platform's app finds its workspace.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
-    /// The Pronto web app: `https://…` on the Mac, `""` (the page's own) in the browser.
+    /// The gateway origin: `https://…` on the Mac, `""` (the page's own) in the browser.
     /// None shows the made-up sample workspace.
     pub origin: Option<String>,
     /// Optional shared App Group directory (iOS) for inline Share Extension context & outbox.
@@ -3429,11 +3457,11 @@ fn spec(title: &'static str) -> AppSpec<State> {
             s.videos.waker = Some(waker.clone());
             s.images = Some(ImageCache::new(waker));
             photos::want(s);
-            mac_tray::sync(s);
+            s.services.sync(s);
             desktop_notify::sync(s);
         }),
         poll: Some(|s: &mut State, _, _: &mut Tx| {
-            mac_tray::sync(s);
+            s.services.sync(s);
             desktop_notify::sync(s);
             photos::poll(s) | s.poll_outbox() | video::poll(s)
         }),
@@ -3458,9 +3486,14 @@ pub fn run_layout(config: Config, layout: Layout) {
 
 /// Keep product branding independent of the stable view name.
 pub fn run_named(config: Config, layout: Layout, title: &'static str) {
-    let mut spec = spec(title);
-    spec.init = layout.sample;
-    launch(config, spec, layout);
+    launch(
+        config,
+        spec(title),
+        Layout {
+            name: title,
+            ..layout
+        },
+    );
 }
 
 fn launch(config: Config, spec: AppSpec<State>, layout: Layout) {
@@ -3524,15 +3557,18 @@ fn launch(config: Config, spec: AppSpec<State>, layout: Layout) {
     let init_handle = handle.clone();
     app.init(move || {
         let mut s = match origin {
-            Some(origin) => State::live(link::Net::new(init_handle.clone(), origin), init_handle),
+            Some(origin) => State::live(layout, link::Net::new(init_handle, origin)),
             None => State {
                 handle: Some(init_handle),
-                ..State::sample()
+                ..State::sample_with(layout)
             },
         };
-        s.layout = layout;
-        s.choose_initial_space();
-        s.share_dir = share_dir;
+        if live && s.services.local_channels() && !rune::is_headless() {
+            s.mac_channels = mac_channels::MacChannelHost::init();
+        }
+        if live {
+            s.share_dir = share_dir;
+        }
         if appearance != Appearance::System {
             s.appearance = appearance;
         }
@@ -3541,17 +3577,29 @@ fn launch(config: Config, spec: AppSpec<State>, layout: Layout) {
     .on_open_url(|s, url, tx| s.handle_deep_link(url, tx))
     .on_ready(move |_| {
         handle.update(move |s, _| {
+            s.services.ready(s);
             if live {
                 link::start(s);
             } else {
-                s.sync_share_context();
-                s.drain_share_outbox();
-                demo_live::start(s);
                 link::notify_web_ready();
             }
         });
     })
     .run();
+}
+
+/// Formats timestamps within a few hours of `SAMPLE_NOW_MS` (`2026-01-12T16:00:00.000Z`)
+/// as valid ISO-8601 UTC strings without pulling in a date crate.
+fn format_sample_iso(ms: i64) -> String {
+    let delta_secs = (ms - SAMPLE_NOW_MS).max(0) / 1000;
+    let total_secs = 16 * 3600 + delta_secs;
+    let day_offset = total_secs / 86_400;
+    let rem = total_secs % 86_400;
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    let day = 12 + day_offset.min(18);
+    format!("2026-01-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z")
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
@@ -3562,6 +3610,17 @@ fn encode_base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_clients_start_without_demo_records_or_cached_previews() {
+        let app = rune::App::new(spec("Example"));
+        let net = link::Net::new(app.handle(), "https://feed.example.test".into());
+        let s = State::live(Layout::of::<Feed>(), net);
+        assert_eq!(s.link, Link::Connecting);
+        assert!(s.feed.is_none());
+        assert!(s.link_previews.is_empty());
+        assert_eq!(s.origin(), Some("https://feed.example.test"));
+    }
 
     #[test]
     fn local_setup_defaults_to_owner_and_allows_contained_access() {
@@ -3711,7 +3770,7 @@ mod tests {
         let mut s = State::sample();
         s.feed = None;
         s.link = Link::RemoteSignIn {
-            url: "https://pronto.ooo/auth/native?mode=copy".into(),
+            url: "https://feed.example.test/auth/native?mode=copy".into(),
             copied: false,
             busy: false,
             error: Some("Paste the approval code from your browser first.".into()),
@@ -4142,7 +4201,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_page_renders_like_feed_and_switches_appearance_and_icon() {
+    fn settings_support_appearance_without_client_services() {
         let mut s = State::sample();
         s.sidebar_open = true;
         let mut rt = rune::Runtime::new(s, view, (1280.0, 860.0), rune::Env::new(false, 2.0));
@@ -4157,31 +4216,6 @@ mod tests {
         assert!(rt.presented("screen/settings").is_some());
         assert!(rt.presented("settings/update").is_none());
 
-        // When a newer download is available, both the sidebar indicator and Settings card appear.
-        rt.update(|s, _| {
-            s.available_update = Some(app_update::AvailableUpdate {
-                version: "0.1.2005".into(),
-                build: 200501,
-                download_url: "https://downloads.pronto.ooo/mac/releases/200501/Pronto-0.1.2005.dmg"
-                    .into(),
-            });
-        });
-        rt.frame(1.0 / 60.0);
-        assert!(rt.presented("nav/update").is_some());
-        assert!(rt.presented("settings/update").is_some());
-        assert_eq!(
-            rt.state.update_install,
-            app_update::UpdateInstallState::Idle
-        );
-        rt.click("settings/update");
-        rt.frame(1.0 / 60.0);
-        // Clicking Update runs the in-place updater instead of opening a browser download;
-        // outside Pronto.app (cargo test binary) it reports that cleanly.
-        assert_ne!(
-            rt.state.update_install,
-            app_update::UpdateInstallState::Idle
-        );
-
         // Switching Appearance updates state directly.
         rt.click("settings/dark");
         rt.frame(1.0 / 60.0);
@@ -4190,14 +4224,9 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.appearance, Appearance::Light);
 
-        // On macOS, desktop App Icon options render and toggle AppIconStyle.
-        if cfg!(target_os = "macos") {
-            assert!(rt.presented("settings/icon/light").is_some());
-            assert!(rt.presented("settings/icon/dark").is_some());
-            assert_eq!(app_icon::AppIconStyle::parse("dark"), Some(app_icon::AppIconStyle::Dark));
-            assert_eq!(app_icon::AppIconStyle::parse("light"), Some(app_icon::AppIconStyle::Light));
-            assert_eq!(app_icon::AppIconStyle::parse("next"), Some(app_icon::AppIconStyle::Next));
-        }
+        assert!(rt.presented("settings/icon/light").is_none());
+        assert!(rt.presented("settings/native-app").is_none());
+        assert!(!rt.state.mac_channels.supported);
 
         // Mobile sidebar also routes cleanly to Route::Settings.
         let mut ps = State::sample();
@@ -4494,75 +4523,6 @@ mod tests {
         assert!(
             (f1_5 - f1_4).abs() < 1.0,
             "wheel over Feed 2 header must not scroll Feed 1 (before={f1_4}, after={f1_5})"
-        );
-    }
-
-    #[test]
-    fn connecting_splash_uses_animated_wavy_pronto_mark_matching_web() {
-        let mut state = State::sample();
-        state.feed = None;
-        state.link = Link::Connecting;
-        let mut rt = rune::Runtime::new(state, view, (900.0, 600.0), rune::Env::new(false, 2.0));
-        rt.set_system_reduced_motion(false);
-        rt.frame(1.0 / 60.0);
-
-        let (mark, _) = rt
-            .presented("status/loading-mark")
-            .expect("animated loading mark presented while connecting");
-        assert!(
-            (mark[2] - loader::MARK_SIZE).abs() < 0.5 && (mark[3] - loader::MARK_SIZE).abs() < 0.5,
-            "loading mark should be 80×80 matching web, got {}×{}",
-            mark[2],
-            mark[3]
-        );
-        assert!(
-            ((mark[0] + mark[2] * 0.5) - 450.0).abs() < 1.0
-                && ((mark[1] + mark[3] * 0.5) - 300.0).abs() < 1.0,
-            "loading mark should be centered in viewport, got rect {mark:?}"
-        );
-
-        let (w0_start, _) = rt
-            .presented("status/loading-wave-0-track")
-            .expect("upper wave track presented");
-        let (cap0_start, _) = rt
-            .presented("status/loading-cap-0l")
-            .expect("upper left wave cap presented");
-        assert!(rt.presented("status/loading-wave-1-track").is_some());
-        assert!(rt.presented("status/loading-cap-1r").is_some());
-
-        for _ in 0..20 {
-            rt.frame(1.0 / 60.0);
-        }
-        let (w0_later, _) = rt
-            .presented("status/loading-wave-0-track")
-            .expect("upper wave track still presented");
-        let (cap0_later, _) = rt
-            .presented("status/loading-cap-0l")
-            .expect("upper left wave cap still presented");
-        assert!(
-            (w0_later[0] - w0_start[0]).abs() > 1.0,
-            "wave track should slide horizontally across frames ({} -> {})",
-            w0_start[0],
-            w0_later[0]
-        );
-        assert!(
-            (cap0_later[1] - cap0_start[1]).abs() > 0.5,
-            "wave end cap should bob vertically in sync ({} -> {})",
-            cap0_start[1],
-            cap0_later[1]
-        );
-
-        // Under Reduce Motion, fall back to the static Pronto mark without animated waves.
-        let mut rm_state = State::sample();
-        rm_state.feed = None;
-        rm_state.link = Link::Connecting;
-        let mut rm_rt = rune::Runtime::new(rm_state, view, (900.0, 600.0), rune::Env::new(true, 2.0));
-        rm_rt.set_system_reduced_motion(true);
-        rm_rt.frame(1.0 / 60.0);
-        assert!(rm_rt.presented("status/loading-mark").is_some());
-        assert!(
-            rm_rt.presented("status/loading-wave-0-track").is_none(),
-            "reduced motion should render static mark without wave tracks"
         );
     }
 }

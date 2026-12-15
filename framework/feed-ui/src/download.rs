@@ -313,7 +313,7 @@ fn start_native(s: &mut State, resolved: Vec<(String, String)>, anchor_key: Stri
                 tx.open_url(url).ok();
                 s.show_notice("Opening original…");
             } else {
-                s.show_notice("Sample media has no workspace original to download.");
+                s.show_notice("Sample media has no original file in Zo Cloud.");
             }
             return;
         }
@@ -456,7 +456,7 @@ fn write_downloads_file(filename: &str, bytes: &[u8]) -> Result<String, String> 
 
 #[cfg(target_os = "ios")]
 fn write_temp_file(filename: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
-    let dir = std::env::temp_dir().join("pronto-downloads");
+    let dir = std::env::temp_dir().join("feed-downloads");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = unique_path(&dir, filename);
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
@@ -501,19 +501,19 @@ mod tests {
             Some("/artifacts/abc-123?download=1".into())
         );
         assert_eq!(
-            original_download_url_for_origin("https://pronto.ooo", "/artifacts/abc-123?v=preview"),
-            Some("https://pronto.ooo/artifacts/abc-123?download=1".into())
+            original_download_url_for_origin("https://feed.example.test", "/artifacts/abc-123?v=preview"),
+            Some("https://feed.example.test/artifacts/abc-123?download=1".into())
         );
         assert_eq!(
-            original_download_url_for_origin("https://pronto.ooo", "/knowledge/k1?workspace=ws1"),
-            Some("https://pronto.ooo/knowledge/k1?workspace=ws1&download=1".into())
+            original_download_url_for_origin("https://feed.example.test", "/knowledge/k1?workspace=ws1"),
+            Some("https://feed.example.test/knowledge/k1?workspace=ws1&download=1".into())
         );
         assert_eq!(
             original_download_url_for_origin("", "/artifacts/abc-123?download=1"),
             Some("/artifacts/abc-123?download=1".into())
         );
         assert_eq!(
-            original_download_url_for_origin("https://pronto.ooo", "https://cdn.example.test/video.mp4?sig=xyz"),
+            original_download_url_for_origin("https://feed.example.test", "https://cdn.example.test/video.mp4?sig=xyz"),
             Some("https://cdn.example.test/video.mp4?sig=xyz".into())
         );
         assert_eq!(original_download_url_for_origin("", ""), None);
@@ -526,11 +526,11 @@ mod tests {
             Some("/artifacts/abc-123?open=1".into())
         );
         assert_eq!(
-            open_original_url_for_origin("https://pronto.ooo", "/artifacts/abc-123?v=preview"),
-            Some("https://pronto.ooo/artifacts/abc-123?open=1".into())
+            open_original_url_for_origin("https://feed.example.test", "/artifacts/abc-123?v=preview"),
+            Some("https://feed.example.test/artifacts/abc-123?open=1".into())
         );
         assert_eq!(
-            open_original_url_for_origin("https://pronto.ooo", "https://cdn.example.test/v.mp4"),
+            open_original_url_for_origin("https://feed.example.test", "https://cdn.example.test/v.mp4"),
             Some("https://cdn.example.test/v.mp4".into())
         );
     }

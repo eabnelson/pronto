@@ -52,7 +52,7 @@ export function setupDeps(session: Session, workspaceId: string, background = fa
       });
       const body = (await response.json().catch(() => ({}))) as { left?: unknown; copiedFrom?: unknown };
       if (!response.ok || typeof body.left !== "number")
-        throw new Error("The workspace's server could not finish migrating access and files. Retry setup.");
+        throw new Error("The Cloud's server could not finish migrating access and files. Retry setup.");
       return {
         left: body.left,
         copiedFrom: Array.isArray(body.copiedFrom) ? body.copiedFrom.filter((id) => typeof id === "string") : [],

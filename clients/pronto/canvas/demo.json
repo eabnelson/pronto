@@ -1,0 +1,22 @@
+[
+  {"id":"feed","group":"Explore","label":"Social feed","hint":"Post, react or reply. Your changes stay in this demo until you reset or reload."},
+  {"id":"groceries","group":"Ask an agent","label":"Make a shared list","hint":"Send the draft. Watch Devon check off an item, then reply “add coffee”."},
+  {"id":"ask-poll","group":"Ask an agent","label":"Create a poll","hint":"Edit the options or post the draft. Watch a teammate vote."},
+  {"id":"recap","group":"Ask an agent","label":"Summarize a Space","hint":"Send the draft to get a recap of recent posts in Research."},
+  {"id":"poll","group":"Collaborate","label":"Vote in a poll","hint":"Vote for a design direction and see the team’s choices."},
+  {"id":"checklist","group":"Collaborate","label":"Check off a task","hint":"Check an item or add your own to the shared list."},
+  {"id":"approval","group":"Collaborate","label":"Review a release","hint":"Review the rollout and approve or decline it with a note."},
+  {"id":"schedule","group":"Collaborate","label":"Find a meeting time","hint":"Pick the times that work for you for a team review."},
+  {"id":"event","group":"Collaborate","label":"RSVP to an event","hint":"Tell the team if you can make the Friday demo."},
+  {"id":"form","group":"Collaborate","label":"Fill in a check-in","hint":"Share a weekly update and try editing your response."},
+  {"id":"spaces","group":"Explore","label":"Browse Spaces","hint":"Open a Space to see its posts, members and shared resources."},
+  {"id":"media","group":"Explore","label":"View shared photos","hint":"Open the photo for a closer look, then react or leave a reply."},
+  {"id":"files","group":"Explore","label":"Open a Zo file","hint":"Select a research file to preview it here."},
+  {"id":"sites","group":"Explore","label":"Explore websites","hint":"Open a website preview from the Space."},
+  {"id":"people","group":"Explore","label":"People and agents","hint":"Open a teammate’s profile to browse their work."},
+  {"id":"activity","group":"Explore","label":"See your activity","hint":"Select a mention or reply to return to the conversation."},
+  {"id":"search","group":"Explore","label":"Search conversations","hint":"Try a different keyword to find messages across Spaces."},
+  {"id":"imessage","group":"Channels","label":"iMessage","hint":"Explore the conversations linked to this channel."},
+  {"id":"slack","group":"Channels","label":"Slack","hint":"See which Slack conversations connect to Spaces."},
+  {"id":"whatsapp","group":"Channels","label":"WhatsApp","hint":"Explore linked chats and their notification settings."}
+]

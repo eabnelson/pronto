@@ -313,7 +313,7 @@ pub fn post_content(s: &State, post: &Post, t: &Theme, place: Place, phone: bool
     if !resources.is_empty() {
         let mut cards = col().w_full().mt(6.0).gap(8.0);
         for res in resources {
-            cards = cards.child(resource_card(res, t));
+            cards = cards.child(resource_card(s, res, t));
         }
         body = body.child(cards);
     }
@@ -1575,8 +1575,19 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 pub use ui_kit::zo_resource_meta;
-fn resource_card(res: &Reference, t: &Theme) -> El {
-    ui_kit::resource_card(res, t, |s: &mut State, message| s.notice = Some(message))
+fn resource_card(s: &State, res: &Reference, t: &Theme) -> El {
+    if s.link != crate::Link::Sample {
+        return ui_kit::resource_card(res, t, |s: &mut State, message| s.notice = Some(message));
+    }
+    let resource = feed_model::SpaceResource {
+        id: res.id.clone(),
+        label: res.label.clone(),
+        resource_type: res.resource_type.clone().unwrap_or_default(),
+        description: res.description.clone(),
+        detail: res.detail.clone(),
+        href: None,
+    };
+    ui_kit::resource_card_with_action(res, t, move |s: &mut State, tx| s.open_resource(&resource, tx))
 }
 
 fn agent_reply_warning(

@@ -112,15 +112,22 @@ fn conversation(s: &State, feed: &FeedState, space: &Actor, t: &Theme, compact: 
     if feed.next_cursor.is_some() {
         messages = messages.child(super::more(s, t));
     }
-    let mut empty = true;
-    for post in feed
+    let posts: Vec<_> = feed
         .posts
         .iter()
         .rev()
         .filter(|p| !p.is_reply() && p.destination.id == space.id)
-    {
-        empty = false;
-        messages = messages.child(message(s, post, t, compact));
+        .collect();
+    let mut empty = posts.is_empty();
+    if !empty {
+        let theme = t.clone();
+        messages = messages.child(post_rows(
+            col().w_full().key(format!("chat/history/{}", space.id)),
+            s,
+            posts,
+            110.,
+            move |s, post| message(s, post, &theme, compact).py(6.),
+        ));
     }
     for item in s.pending_in(&space.id) {
         empty = false;

@@ -68,7 +68,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
 
         buildUI()
         guard let context, context.token != nil, let first = spaces.first else {
-            showError("Open Pronto and sign in to a workspace with a Space you can post to, then share again.")
+            showError("Open Pronto and sign in to a Zo Cloud with a Space you can post to, then share again.")
             return
         }
         spaceHeading.text = "Post to \(context.workspaceName)"
@@ -452,7 +452,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     @objc private func postTapped() {
         guard postButton.isEnabled, let context, let token = context.token,
               ShareContext.current() == context else {
-            showError("Your workspace changed. Close this sheet and share again.")
+            showError("Your Zo Cloud changed. Close this sheet and share again.")
             return
         }
         let gateway = ShareGateway(context: context, token: token)
@@ -477,7 +477,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
             } catch {
                 isPosting = false
                 showError((error as? URLError)?.code == .userAuthenticationRequired
-                    ? "Reopen Pronto to check your sign-in and workspace, then share again."
+                    ? "Reopen Pronto to check your sign-in and Cloud, then share again."
                     : "Couldn't confirm the post. Check your connection and tap Post to retry.")
             }
         }

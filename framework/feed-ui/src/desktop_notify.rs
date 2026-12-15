@@ -103,7 +103,7 @@ fn sync_with(s: &mut State, notifier: &dyn DesktopNotifier) {
             n.actor
                 .as_ref()
                 .map(|a| a.name.clone())
-                .unwrap_or_else(|| "Pronto".to_owned())
+                .unwrap_or_else(|| s.layout.name.to_owned())
         } else {
             n.display_title().trim().to_owned()
         };
@@ -193,7 +193,7 @@ mod tests {
                     body_mentions: None,
                     actor: None,
                     visual_actor: None,
-                    space_name: Some("Pronto".into()),
+                    space_name: Some("General".into()),
                     space_actor_id: None,
                     post_id: Some("post_123".into()),
                     read: false,
@@ -208,7 +208,7 @@ mod tests {
             assert_eq!(delivered.len(), 1);
             assert_eq!(delivered[0].id, "notif_live_test");
             assert_eq!(delivered[0].title, "Alex Rivera mentioned you");
-            assert_eq!(delivered[0].subtitle.as_deref(), Some("Pronto"));
+            assert_eq!(delivered[0].subtitle.as_deref(), Some("General"));
             assert_eq!(delivered[0].post_id.as_deref(), Some("post_123"));
         }
 

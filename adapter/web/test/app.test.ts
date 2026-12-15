@@ -20,7 +20,7 @@ describe("Hono web host routes", () => {
     expect(setCookies.some((c) => c.startsWith("b=;") && c.includes("Max-Age=0"))).toBe(true);
   });
 
-  test("signed-out root renders landing HTML, /demo redirects to Rust sample, /app redirects to /", async () => {
+  test("landing and full demo load the same signed-out sample, /app redirects to /", async () => {
     const root = await app.request("https://pronto.ooo/");
     expect(root.status).toBe(200);
     const body = await root.text();
@@ -31,8 +31,17 @@ describe("Hono web host routes", () => {
     expect(body).toContain('name="twitter:card" content="summary_large_image"');
 
     const demo = await app.request("https://pronto.ooo/demo");
-    expect(demo.status).toBe(307);
-    expect(demo.headers.get("location")).toBe("/app/index.html?sample=1");
+    expect(demo.status).toBe(200);
+    const full = await demo.text();
+    expect(full).toContain('data-full="true"');
+    for (const page of [body, full]) {
+      expect(page).toContain("/app/index.html?sample=1&theme=");
+      expect(page).toContain('id="demo-reset"');
+      expect(page).toContain('value="groceries"');
+      expect(page).toContain("Simulated activity");
+      expect(page).not.toContain("initialSession =");
+      for (const script of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(script[1]!);
+    }
 
     const appRoute = await app.request("https://pronto.ooo/app");
     expect(appRoute.status).toBe(307);
@@ -74,6 +83,19 @@ describe("Hono web host routes", () => {
     expect(html).toContain("/app/app_bg.wasm?v=v-test");
     expect(html).toContain("Alex \\u003c/script>");
     expect(html).not.toContain("Alex </script>");
+  });
+
+  test("only the shipping canvas includes the product launch artwork", () => {
+    const shipping = renderCanvasHtml("test", null, "");
+    expect(shipping).toContain("Loading Pronto");
+    expect(shipping).toContain('class="mark-pulse"');
+    const remix = renderCanvasHtml("test", null, "my-feed");
+    expect(remix).toContain("<title>my-feed</title>");
+    expect(remix).toContain("window.__zoClientReady");
+    expect(remix).not.toContain("Loading Pronto");
+    expect(remix).not.toContain('class="mark-pulse"');
+    expect(remix).not.toContain("/icon-light.png");
+    expect(renderCanvasHtml("test", null, "</title><script>")).not.toContain("</title><script>");
   });
 
   test("Mac downloads switch when the disk image goes public and preserve the older signed appcast", async () => {

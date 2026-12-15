@@ -24,6 +24,8 @@ const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encodi
 const digest = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex").slice(0, 16);
 const schema = (s: z.ZodType) => z.toJSONSchema(s, { io: "input", unrepresentable: "any" });
 type Files = Record<string, string>;
+const diagram = "docs/assets/zo-cloud.svg";
+const diagramUrl = "/zo-cloud.svg";
 
 function chapter(file: string, revision: string) {
   return read(file)
@@ -32,6 +34,7 @@ function chapter(file: string, revision: string) {
       const target = posix.normalize(posix.join(posix.dirname(file), href)).replace(/\/$/, "");
       if (target.startsWith("../") || !existsSync(join(root, target)))
         throw Error(file + " links to missing " + target);
+      if (target === diagram) return "](" + diagramUrl + ")";
       const page = developerPages.find((p) => p.file === target);
       return (
         "](" +
@@ -53,7 +56,7 @@ function chapter(file: string, revision: string) {
 function rustReference(revision: string) {
   const sources = {
     "Headless client": "framework/feed-core/src/client.rs",
-    "Workspace state": "framework/feed-core/src/lib.rs",
+    "Cloud state": "framework/feed-core/src/lib.rs",
     "Feed requests": "framework/feed-client/src/lib.rs",
     "Zo transport": "framework/zo-client/src/lib.rs",
     "Live updates": "framework/zo-sync/src/lib.rs",
@@ -206,7 +209,7 @@ export async function generateDocs() {
   }
   client["/docs/workspace.md"] =
     agentGuide("https://pronto.ooo") + "\nClient reference version " + digest(client["/docs/agents.md"]) + "\n";
-  pages.push(["Workspace agent guidance", "/docs/workspace.md"]);
+  pages.push(["Zo Cloud agent guidance", "/docs/workspace.md"]);
   client["/agent-setup.md"] = read("adapter/web/content/docs/agent-setup.md");
   pages.push(["Connect an agent", "/agent-setup.md"]);
   const examples = [client["/docs/agents.md"], client["/agent-setup.md"]].join("\n").match(/FEED: \{[^\n`]+\}/g) ?? [];
@@ -255,7 +258,7 @@ export async function generateDocs() {
   const reference =
     [
       "# Actions and schemas",
-      "Workspace protocol **v" +
+      "Client protocol **v" +
         workspaceProtocol.version +
         "** · " +
         fields.length +
@@ -265,13 +268,13 @@ export async function generateDocs() {
       "Use [capabilities.json](/capabilities.json) for input schemas and feature negotiation. This describes the repository at this revision. Check the installed Function’s guide and the caller’s permissions before invoking a feature.",
       "## Request format",
       "Send an authenticated POST to `/api/studio/actions` with `Content-Type: application/json` and `x-studio-four-content: 1`. Use the client library for sign-in and token renewal.",
-      '~~~json\n{"studioId":"<workspace id>","actionId":"studio.state.read","input":{}}\n~~~',
-      "Read `value.data` on success, preserve local state on `unchanged` and handle refusals when `ok` is false. Feed operations use `studio.*` at the gateway and `cloud.*` in the workspace Function. Upload actions retain their `artifact.*` names.",
+      '~~~json\n{"studioId":"<Zo Cloud id>","actionId":"studio.state.read","input":{}}\n~~~',
+      "Read `value.data` on success, preserve local state on `unchanged` and handle refusals when `ok` is false. Feed operations use `studio.*` at the gateway and `cloud.*` in the Zo Function. Upload actions retain their `artifact.*` names.",
       "## Features",
       workspaceProtocol.features.map((f) => "`" + f + "`").join(" · "),
       "## Widget types",
       types.join(" · "),
-      "## Workspace inputs",
+      "## Cloud inputs",
       "A question mark indicates an optional field. JSON Schema describes the input structure. The adapter applies additional validation and access checks.",
       ["| Action | Input fields |", "| --- | --- |", ...fields].join("\n"),
       "## Other server operations",
@@ -297,6 +300,7 @@ export async function generateDocs() {
     protocol: workspaceProtocol.version,
     repository: repo,
   };
+  developer[diagramUrl] = read(diagram);
   for (const doc of developerSite.pages) {
     const { key, file } = doc;
     const source =

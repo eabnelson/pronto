@@ -24,7 +24,11 @@ test("the developer host isolates workspace routes and serves every chapter in b
     expect(html).toContain(`href="${doc.href}" class="active" aria-current="page"`);
     expect(html).toContain(`href="${doc.raw}">Raw Markdown`);
     expect(html).toContain(`href="${client}/demo"`);
+    if (doc.key === "index" || doc.key === "architecture") expect(html).toContain('src="/zo-cloud.svg"');
   }
+  const diagram = await app.request(zo + "/zo-cloud.svg");
+  expect(diagram.headers.get("content-type")).toContain("image/svg+xml");
+  expect(await diagram.text()).toContain("One Zo Cloud powers multiple clients");
   for (const path of ["/api/session", "/docs", "/agent-setup.md", "/api/auth/start"])
     expect((await app.request(zo + path)).status).toBe(404);
   expect((await app.request(zo + "/api/studio/actions", { method: "POST" })).status).toBe(404);
@@ -46,6 +50,9 @@ test("agent discovery separates shipped tools from developer schemas", async () 
   const build = await read(zo);
   expect(how.body).not.toContain("bun run create-client");
   expect(build.body).toContain("bun run create-client");
+  const landing = await (await app.request(client + "/")).text();
+  expect(landing).toContain(`href="${zo}/quickstart"`);
+  expect(await (await app.request(zo + "/quickstart.md")).text()).toContain("bun run remix my-feed");
   expect(how.manifest.revision).toBe(build.manifest.revision);
   expect(how.manifest.tools).toEqual(JSON.parse(JSON.stringify(MCP_TOOLS)));
   expect(build.manifest.protocol).toEqual(workspaceProtocol);

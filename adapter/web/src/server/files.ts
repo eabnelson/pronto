@@ -53,7 +53,7 @@ export async function storeUpload(
       : { ok: false, status: 400, message: "That upload is unavailable. Attach the file again." };
   }
   const address = storeAddress(target.uploadUrl);
-  if (!address) return { ok: false, status: 502, message: "The workspace's server gave no place for the file." };
+  if (!address) return { ok: false, status: 502, message: "The Cloud's server gave no place for the file." };
   try {
     const sent = await fetch(address, {
       method: "PUT",
@@ -102,7 +102,7 @@ export async function storeUploadPiece(
       : { ok: false, status: 400, message: "That upload is unavailable. Attach the file again." };
   }
   const address = storeAddress(target.uploadUrl);
-  if (!address) return { ok: false, status: 502, message: "The workspace's server gave no place for the file." };
+  if (!address) return { ok: false, status: 502, message: "The Cloud's server gave no place for the file." };
   try {
     const sent = await fetch(address, {
       method: "PUT",

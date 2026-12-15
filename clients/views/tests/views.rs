@@ -3,6 +3,35 @@ use feed_ui::{Modal, Route, State, view};
 use rune::{Env, Runtime, TextEdit};
 
 #[test]
+fn a_remixed_feed_keeps_its_home_when_filtering_by_topic() {
+    use feed_ui::{ClientView, Navigation, Theme, model::FeedState};
+
+    struct Remix;
+    impl ClientView for Remix {
+        const NAME: &'static str = "Remix";
+        const NAVIGATION: Navigation = Navigation::Deck;
+
+        fn home(state: &State, feed: &FeedState, theme: &Theme, width: f32) -> rune::El {
+            social_feed::Feed::home(state, feed, theme, width).key("remix/home")
+        }
+    }
+
+    for width in [390., 1100.] {
+        let mut rt = Runtime::new(
+            State::sample_for::<Remix>(),
+            view,
+            (width, 800.),
+            Env::new(false, 1.),
+        );
+        rt.frame(1. / 60.);
+        assert!(rt.presented("remix/home").is_some());
+        rt.update(|s, _| s.select_topic(Some("news".into())));
+        rt.frame(1. / 60.);
+        assert!(rt.presented("remix/home").is_some());
+    }
+}
+
+#[test]
 fn social_home_opens_the_shared_composer() {
     let mut rt = Runtime::new(
         State::sample_for::<social_feed::Feed>(),
@@ -66,6 +95,36 @@ fn chat_keeps_drafts_in_their_space_and_opens_the_same_thread_on_mobile() {
     rt.click(&format!("chat/space/{}", spaces[0]));
     rt.frame(1. / 60.);
     assert_eq!(rt.state.quick_message.text, "A draft");
+}
+
+#[test]
+fn long_chat_history_window_opens_at_the_newest_message() {
+    let mut state = State::sample_for::<Chat>();
+    let feed = state.feed.as_mut().unwrap();
+    let space = feed
+        .actor(state.selected_space.as_deref().unwrap())
+        .unwrap()
+        .clone();
+    let mut root = feed.posts.iter().find(|p| !p.is_reply()).unwrap().clone();
+    root.destination = space;
+    feed.posts = (0..240)
+        .map(|index| {
+            let mut post = root.clone();
+            post.id = format!("message-{index}");
+            post.root_id = post.id.clone();
+            post.text = format!("Message {index}");
+            post
+        })
+        .collect();
+    let mut rt = Runtime::new(state, view, (390., 760.), Env::new(false, 2.));
+    for _ in 0..10 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.presented("client/thread/message-0").is_some());
+    assert!(rt.presented("client/thread/message-120").is_none());
+    rt.click("client/thread/message-0");
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.route, Route::Thread("message-0".into()));
 }
 
 #[test]

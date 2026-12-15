@@ -54,6 +54,11 @@ jobs:
       - name: Check WebGPU/WASM canvas
         run: cargo check -p zo-feed-canvas --target wasm32-unknown-unknown --locked
 
+      - name: Compile a remix from the shipping Pronto view
+        run: |
+          bun run remix ci-feed
+          ZO_FEED_STANDALONE=ci-feed cargo check -p zo-feed-canvas --target wasm32-unknown-unknown --locked
+
   desktop:
     name: Desktop (macOS)
     if: ${{ !github.event.pull_request.draft }}

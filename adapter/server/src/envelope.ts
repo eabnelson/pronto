@@ -100,7 +100,7 @@ export async function answer(
       return { ok: false, error: refusal, message: refusal.message, status: 400 };
     }
     report(actionId, error);
-    const message = "Something went wrong on the workspace's server. Try again.";
+    const message = "Something went wrong on the Cloud's server. Try again.";
     return { ok: false, error: { code: "execution_failed", message }, message, status: 500 };
   }
 }

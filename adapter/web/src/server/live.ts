@@ -90,10 +90,12 @@ export function watch(workspaceId: string, host: string, idToken: string): () =>
         const { mark, live: supported } = (await response.json()) as { mark?: unknown; live?: unknown };
         if (typeof mark === "string" && !pending.signal.aborted) {
           live = supported === true;
-          if (current.mark !== null && mark !== current.mark) {
-            const typingOnly = mark.includes(":") && current.mark.split(":")[0] === mark.split(":")[0];
+          // Reconcile the first mark too. It can include a remote write
+          // between opening the stream and receiving the initial cursor.
+          if (mark !== current.mark) {
+            const typingOnly = mark.includes(":") && current.mark?.split(":")[0] === mark.split(":")[0];
             publish(workspaceId, { type: typingOnly ? "typing" : "feed" });
-          } else if (mark === current.mark) current.delay = Math.min(IDLE_MS, current.delay + WATCH_MS);
+          } else current.delay = Math.min(IDLE_MS, current.delay + WATCH_MS);
           current.mark = mark;
         }
       }

@@ -55,6 +55,79 @@ fn scoped_reads_preserve_the_filter_and_reject_late_results() {
 }
 
 #[test]
+fn interrupted_writes_recover_only_in_the_original_client_account_and_cloud() {
+    use feed_core::{Outbox, Server};
+    let session = |person: &str| -> Session {
+        serde_json::from_value(json!({
+        "signedIn":true,"person":{"id":person,"name":"Member"},
+        "workspaces":[{"id":"one","name":"One","ready":true},{"id":"two","name":"Two","ready":true}]
+    })).unwrap()
+    };
+    let server = Server {
+        origin: "https://app.example.test".into(),
+        token: Some("example-credential".into()),
+    };
+    let alex = session("alex");
+    let store = Outbox::new("chat", &server, &alex, "one").unwrap();
+    let mut state = Workspace::default();
+    state.connect(&alex, Some("one"));
+    let id = state
+        .enqueue(
+            "Note".into(),
+            Some("home".into()),
+            None,
+            &["file".into()],
+            &[],
+        )
+        .unwrap();
+    let original = state.retry(&id).unwrap();
+    let reply = state.reply("root", "Following up").unwrap();
+    let bytes = store.snapshot(&state).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("example-credential"));
+    state.connect(&session("sam"), Some("one"));
+    assert_eq!(store.restore(&mut state, &bytes), 0);
+    state.connect(&alex, Some("two"));
+    assert_eq!(store.restore(&mut state, &bytes), 0);
+    state.connect(&alex, Some("one"));
+    let board = Outbox::new("board", &server, &alex, "one").unwrap();
+    assert_eq!(board.restore(&mut state, &bytes), 0);
+    assert_eq!(store.restore(&mut state, b"incomplete"), 0);
+    assert_eq!(store.restore(&mut state, &bytes), 2);
+    assert_eq!(store.restore(&mut state, &bytes), 0);
+    assert!(state.queued_ids().is_empty());
+    assert_eq!(state.retry(&id).unwrap().body, original.body);
+    let ack = Reply {
+        status: 200,
+        token: None,
+        body: json!({"ok":true,"value":{}}).to_string(),
+    };
+    state.complete(&id, Ok(&ack)).unwrap().unwrap();
+    assert_eq!(state.submissions()[1].parent.as_deref(), Some("root"));
+    state.dismiss_failed(&reply);
+    assert!(store.snapshot(&state).is_none());
+}
+
+#[test]
+fn an_older_read_cannot_erase_a_newly_accepted_post() {
+    let mut client = Workspace::default();
+    client.reset(Some("ready".into()));
+    let (old, _) = client.read(Scope::Latest, None, 0).unwrap();
+    let id = client.post("home", "Hello").unwrap();
+    client.retry(&id).unwrap();
+    let ack = Reply {
+        status: 200,
+        token: None,
+        body: json!({"ok":true,"value":{}}).to_string(),
+    };
+    client.complete(&id, Ok(&ack)).unwrap().unwrap();
+    let feed = client.apply(old, Ok(&page()), 1, false).unwrap().unwrap();
+    assert_eq!(client.submissions()[0].id, id);
+    let (new, _) = client.read(Scope::Latest, Some(&feed), 2).unwrap();
+    client.apply(new, Ok(&page()), 3, false).unwrap();
+    assert!(client.submissions().is_empty());
+}
+
+#[test]
 fn thread_hints_coalesce_and_writes_retry_with_the_same_id() {
     let mut client = Workspace::default();
     client.reset(Some("test".into()));

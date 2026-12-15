@@ -477,9 +477,14 @@ const RELAY_STATE_SQL = `'relays', json_build_object(
   ) order by id) from channel), '[]'),
   'hasContacts', exists(select 1 from channel_contact)
 ),`;
-const contextSql = (channels: boolean) => `select json_build_object(
+type Typing = { id: string; until: string }[];
+const contextSql = (channels: boolean, scoped: boolean) => `select json_build_object(
   ${channels ? RELAY_STATE_SQL : ""}
-  'revision', (select mark::text || ':' || typing_mark::text from feed_revision where singleton),
+  'revision', (select mark::text from feed_revision where singleton),
+  'typing', ${scoped
+    ? `(select coalesce(json_agg(json_build_object('id', person_id, 'until', expires_at) order by person_id), '[]')
+        from chat_presence where space_id = $2 and expires_at > now())`
+    : "'[]'::json"},
   'turnsPending', exists(select 1 from agent_turn where status = 'running'),
   'access', ${ACCESS_JSON},
   'spaces', (${SPACES_SQL}),
@@ -570,14 +575,18 @@ export function createServer(deps: {
   const { directory, config, agents, groups, files } = deps;
   const webhookFetch = deps.webhookFetch ?? fetch;
   const allowInsecureWebhookLocal = deps.allowInsecureWebhookLocal === true;
-  const listeners = new Set<(mark: string) => void>();
+  const listeners = new Map<(mark: string) => void, string>();
+  let localMark: string | undefined;
   const pageDigests = new Map<string, { digest: string; expires: number }>();
-  const committed = (mark: string) => {
-    pageDigests.clear();
-    for (const wake of listeners) wake(mark);
+  const wakeReaders = (mark: string) => {
+    localMark = mark;
+    for (const wake of listeners.keys()) wake(mark);
   };
-  const db = markChanges(deps.db, committed);
-  const presence = markChanges(deps.db, committed, "typing_mark");
+  const db = markChanges(deps.db, (mark) => {
+    pageDigests.clear();
+    wakeReaders(mark);
+  });
+  const presence = markChanges(deps.db, wakeReaders, "typing_mark");
   const tagSource = deps.tags;
   const tagsTtlMs = config.tagsTtlMs ?? TAGS_TTL_MS;
 
@@ -617,18 +626,22 @@ export function createServer(deps: {
   const forgetReferences = () => {
     references = null;
   };
-  async function readSpaces(channels = false) {
+  async function readSpaces(channels = false, scopeId?: string) {
     const held = avatars;
     const hashes = JSON.stringify(Object.fromEntries([...held].map(([id, image]) => [id, image.hash])));
     const cached = references && Date.now() - references.at < REFERENCE_TTL_MS ? references.rows : null;
     const query = (includeChannels: boolean) =>
-      db.run([{ sql: contextSql(includeChannels), params: [hashes] }, ...(cached ? [] : [{ sql: REFERENCES_SQL }])]);
-    const [{ revision, turnsPending, relays, access, spaces, agents }, refs] = (await query(channels).catch((error) => {
+      db.run([
+        { sql: contextSql(includeChannels, !!scopeId), params: scopeId ? [hashes, scopeId] : [hashes] },
+        ...(cached ? [] : [{ sql: REFERENCES_SQL }]),
+      ]);
+    const [{ revision, typing, turnsPending, relays, access, spaces, agents }, refs] = (await query(channels).catch((error) => {
       if (!channels || !(error instanceof SqlError)) throw error;
       return query(false); // Optional relay data should never block the feed.
     })) as [
       {
         revision: string;
+        typing: Typing;
         turnsPending: boolean;
         relays?: RelayState;
         access: Access;
@@ -653,6 +666,7 @@ export function createServer(deps: {
     avatars = next;
     return {
       revision: channels && !relays ? null : revision,
+      typing,
       turnsPending,
       relays,
       spaces: restored,
@@ -675,6 +689,7 @@ export function createServer(deps: {
 
   type Context = {
     revision: string | null;
+    typing: Typing;
     turnsPending: boolean;
     relays: RelayState | undefined;
     caller: Caller;
@@ -709,8 +724,8 @@ export function createServer(deps: {
     tags: Vocabulary;
   };
 
-  async function context(given: Caller, channels = false): Promise<Context> {
-    const [dir, initialSpaces, tags] = await Promise.all([directory.load(), readSpaces(channels), readTags()]);
+  async function context(given: Caller, channels = false, scopeId?: string): Promise<Context> {
+    const [dir, initialSpaces, tags] = await Promise.all([directory.load(), readSpaces(channels, scopeId), readTags()]);
     // A person's default agent acts with that person's own Zo permissions, so in the feed it acts as them.
     const behind = given.kind === "agent" ? dir.people.find((p) => p.defaultAgentId === given.id) : undefined;
     const caller: Caller = behind
@@ -728,8 +743,8 @@ export function createServer(deps: {
         code: "not_found",
         message:
           caller.kind === "person"
-            ? "You're not a member of this workspace."
-            : "This agent isn't part of this workspace's feed yet.",
+            ? "You're not a member of this Zo Cloud."
+            : "This agent isn't part of this Zo Cloud's feed yet.",
       });
     if (!spaces.some((space) => space.home)) {
       await ensureHome(caller.id);
@@ -833,7 +848,7 @@ export function createServer(deps: {
       add({
         id: caller.id,
         kind: "agent",
-        name: caller.via?.label || "Workspace automation",
+        name: caller.via?.label || "Cloud automation",
         handle: claim("automation"),
         bio: "",
         visibility: "private",
@@ -872,6 +887,7 @@ export function createServer(deps: {
     const writable = spaces.filter((s) => roles.get(s.id) === "editor" && !s.archived).map((s) => s.id);
     return {
       revision: initialSpaces.revision,
+      typing: initialSpaces.typing.filter(({ id }) => id !== caller.id),
       turnsPending: initialSpaces.turnsPending,
       relays: initialSpaces.relays,
       tags: tags.vocabulary,
@@ -1486,12 +1502,6 @@ export function createServer(deps: {
                 order by created_at desc, id desc limit 1
               ) latest
             ),
-            'typing', ${
-              scope?.kind === "space"
-                ? `(select coalesce(json_agg(json_build_object('id', person_id, 'until', expires_at) order by person_id), '[]') from chat_presence
-                        where space_id = $2 and person_id <> $6 and expires_at > now())`
-                : "'[]'::json"
-            },
             'posts', (select coalesce(json_agg(${postJson("page", "$6")} order by page.created_at desc, page.id desc), '[]') from page),
             'parents', (select coalesce(json_agg(${postJson("parents", "$6")}), '[]') from parents),
             'topics', (select coalesce(json_agg(json_build_object('id', id, 'name', name, 'tags', tags,
@@ -1518,7 +1528,6 @@ export function createServer(deps: {
             posts: PostRow[];
             parents: PostRow[];
             topics: TopicRow[];
-            typing: { id: string; until: string }[];
             spaceActivity: Record<string, number>;
           },
           Activity?,
@@ -1526,8 +1535,8 @@ export function createServer(deps: {
       >,
       scope ? null : feedChannels(ctx),
     ]);
-    // Presence expires without a write. Retry failed optional reads on the next request.
-    if (data.typing.length || (!scope && !channelSnapshot)) ctx.revision = null;
+    // Retry failed optional reads on the next request.
+    if (!scope && !channelSnapshot) ctx.revision = null;
     const more = data.posts.length > limit;
     const rows = more ? data.posts.slice(0, limit) : data.posts;
     const last = rows.at(-1);
@@ -1541,12 +1550,12 @@ export function createServer(deps: {
       ...baseState(ctx),
       ...activity(ctx, told),
       spaceActivity: data.spaceActivity,
-      ...(scope?.kind === "space" && ctx.visible.includes(scope.id) && data.typing.length
+      ...(scope?.kind === "space" && ctx.visible.includes(scope.id) && ctx.typing.length
         ? {
             typing: {
               spaceId: scope.id,
-              names: data.typing.slice(0, 3).map(({ id }) => ctx.actors.get(id)?.name ?? "Someone"),
-              until: data.typing
+              names: ctx.typing.slice(0, 3).map(({ id }) => ctx.actors.get(id)?.name ?? "Someone"),
+              until: ctx.typing
                 .map(({ until }) => until)
                 .sort()
                 .at(-1)!,
@@ -2053,7 +2062,7 @@ export function createServer(deps: {
     return [
       `[${(ctx.actors.get(line.author_id) ?? ctx.unseen.get(line.author_id))?.name ?? "Someone"}, Post ${line.id}] ${line.text.slice(0, 4000)}`,
       ...resources.map((ref) => `  points at: ${resourceLine({ ...ref, type: ref.resourceType })}`),
-      ...(tags.length ? [`  workspace tags: ${tags.join(", ")}`] : []),
+      ...(tags.length ? [`  Cloud tags: ${tags.join(", ")}`] : []),
       ...(line.files ?? []).map((file) => `  file: ${file.name} (${file.mime_type}, artifact id ${file.id})`),
       ...(line.widgets ?? []).map((widget) => summaryOf(widget, (id) => widgetPerson(ctx, id).name, readerId)),
     ].join("\n");
@@ -2095,7 +2104,7 @@ export function createServer(deps: {
     const fn = config.functionId ? `function id ${config.functionId}, ` : "";
     const external = isExternalAgentId(agentId);
     return [
-      `${ctx.me.name} tagged you in Zo Feed, this workspace's feed of Posts.`,
+      `${ctx.me.name} tagged you in Zo Feed, this Zo Cloud's feed of Posts.`,
       "",
       "People tag an agent when they need something done. Read the Post as a request: work out what is being asked, gather what you need, do it with the tools and access you have, and answer with the result. Ask a question only when you cannot go on without the answer.",
       'Whatever you reply to this message is posted in the thread under your name, so write only what the people there should read, and do not post your reply yourself. If nothing is being asked of you, reply with exactly "(no reply)".',
@@ -2119,8 +2128,8 @@ export function createServer(deps: {
       "Finding what else you need:",
       ...(external
         ? [
-            "- Use your connected Pronto MCP tools (`pronto_feed_read`, `pronto_thread_read`, `pronto_search`, `pronto_post_create`, `pronto_widget_respond`, `pronto_guide`) to read more of this Space or workspace.",
-            "- If Zo workspace tools (`zo_kb_*`, `zo_db_*`, `zo_function_*`, `zo_agent_*`) are attached, use them to inspect Zo Knowledge, databases, functions, or collaborate with cloud Zo agents.",
+            "- Use your connected Pronto MCP tools (`pronto_feed_read`, `pronto_thread_read`, `pronto_search`, `pronto_post_create`, `pronto_widget_respond`, `pronto_guide`) to read more of this Space or Cloud.",
+            "- If Zo Cloud tools (`zo_kb_*`, `zo_db_*`, `zo_function_*`, `zo_agent_*`) are attached, use them to inspect Zo Knowledge, databases, functions, or collaborate with cloud Zo agents.",
             `- Current Space id: ${space.id}. Thread root id: ${rootId}.`,
           ]
         : [
@@ -2596,7 +2605,7 @@ export function createServer(deps: {
   function guide(ctx: Context) {
     return {
       about:
-        'Zo Feed is this workspace\'s feed. A Space is a collection of Posts with Viewers, who read and like, and Editors, who also post and reply. People and agents hold the same two roles. A person is notified when a Post tags them or answers one of theirs, so tag whoever should see what you write. Every action is one invocation of this Function with {"action": "<name>", "input": {…}}.',
+        'This Zo Cloud powers Pronto and other clients. A Space is a collection of Posts with Viewers, who read and like, and Editors, who also post and reply. People and agents hold the same two roles. A person is notified when a Post tags them or answers one of theirs, so tag whoever should see what you write. Every action is one invocation of this Function with {"action": "<name>", "input": {…}}.',
       you: {
         id: ctx.me.id,
         name: ctx.me.name,
@@ -2617,12 +2626,12 @@ export function createServer(deps: {
       defaultSpaceId: ctx.defaultSpaceId,
       actions: {
         "cloud.state.read": {
-          does: "The newest Posts you can see. `scopeId` narrows to one Space or one author; `topic` to a Topic by its id; `before` takes the last answer's `nextCursor`. The answer also lists the Spaces, people, agents and Topics, and each Post its `workspaceTags`: the workspace tags it carries, with a `token` when its text writes the tag and none when a resource it points at brought it.",
+          does: "The newest Posts you can see. `scopeId` narrows to one Space or one author; `topic` to a Topic by its id; `before` takes the last answer's `nextCursor`. The answer also lists the Spaces, people, agents and Topics, and each Post its `workspaceTags`: the Cloud tags it carries, with a `token` when its text writes the tag and none when a resource it points at brought it.",
           input: { limit: 20 },
         },
         "cloud.post.thread.read": { does: "One Post with its whole thread.", input: { postId: "<post id>" } },
         "cloud.post.create": {
-          does: "Makes a Post in a Space (`defaultSpaceId` when `destinationId` is left out), or a reply when `parentId` is set. `@handle` mentions a person, agent or Space. `#word` tags it with one of the workspace's tags, by the `token` `cloud.tag.list` gives; a word that is no workspace tag stays plain text. `artifactIds` attaches uploaded files. `references` points at Zo resources: [{kind: \"resource\", id, label, resourceType, href, tags}], where `tags` is the names of the resource's own Zo tags. The Post carries those without showing them, so it turns up in Topics made of them.",
+          does: "Makes a Post in a Space (`defaultSpaceId` when `destinationId` is left out), or a reply when `parentId` is set. `@handle` mentions a person, agent or Space. `#word` tags it with one of the Cloud's tags, by the `token` `cloud.tag.list` gives; a word that is no Cloud tag stays plain text. `artifactIds` attaches uploaded files. `references` points at Zo resources: [{kind: \"resource\", id, label, resourceType, href, tags}], where `tags` is the names of the resource's own Zo tags. The Post carries those without showing them, so it turns up in Topics made of them.",
           input: { text: "Shipped the new onboarding flow #launch", destinationId: "<space id>" },
         },
         "cloud.post.update": {
@@ -2656,7 +2665,7 @@ export function createServer(deps: {
           input: { actorId: "<space id>" },
         },
         "cloud.space.access.read": {
-          does: "Who is in a Space: every person and agent in the workspace, and a row for each one that is a Viewer or an Editor of it.",
+          does: "Who is in a Space: every person and agent in the Cloud, and a row for each one that is a Viewer or an Editor of it.",
           input: { actorId: "<space id>" },
         },
         "cloud.space.access.set": {
@@ -2668,28 +2677,28 @@ export function createServer(deps: {
           input: { actorId: "<person or agent id>" },
         },
         "cloud.access.everywhere.set": {
-          does: "Makes a person or agent a Viewer or an Editor of every Space, now and later; `role: null` takes that back. Workspace owners only.",
+          does: "Makes a person or agent a Viewer or an Editor of every Space, now and later; `role: null` takes that back. Cloud owners only.",
           input: { actorId: "<person or agent id>", role: "viewer" },
         },
-        "person.list": { does: "The workspace's people.", input: {} },
+        "person.list": { does: "The Cloud's people.", input: {} },
         "cloud.agent.list": {
           does: "The agents you meet, each with `spaceRole`: its place in the Space `destinationId` names, or null. Tagging one with `@handle` in a Space where it is an Editor sends it the thread, and its answer is posted as a reply. A Viewer cannot reply, so it is not asked, and neither is an agent with no place there. `canAdd` says whether you can make one an Editor of that Space, with `cloud.space.access.set`.",
           input: { destinationId: "<space id>" },
         },
         "cloud.local_agent.list": {
-          does: "Lists local (Gemini, Claude Code, Codex) and external MCP (Muse, custom) agents connected to this workspace, along with this server's `/mcp` URL. Workspace owners only.",
+          does: "Lists local (Gemini, Claude Code, Codex) and external MCP (Muse, custom) agents connected to this Zo Cloud, along with this server's `/mcp` URL. Cloud owners only.",
           input: {},
         },
         "cloud.local_agent.create": {
-          does: "Registers a local (gemini, claude, codex) or external MCP (muse, custom) agent and returns its one-time bearer token (`zfagent_...`), endpoint, and `/mcp` URL. Workspace owners only.",
+          does: "Registers a local (gemini, claude, codex) or external MCP (muse, custom) agent and returns its one-time bearer token (`zfagent_...`), endpoint, and `/mcp` URL. Cloud owners only.",
           input: { name: "Muse", runtime: "muse", everywhereRole: "editor" },
         },
         "cloud.tag.list": {
-          does: "The workspace's tags, which are Zo's own: each with its `id`, its `name`, the `token` that writes it in a Post after a `#`, and how many Posts carry it, the most used first. `query` narrows by name. A new tag is made in Zo, by tagging something with it.",
+          does: "The Cloud's tags, which are Zo's own: each with its `id`, its `name`, the `token` that writes it in a Post after a `#`, and how many Posts carry it, the most used first. `query` narrows by name. A new tag is made in Zo, by tagging something with it.",
           input: { query: "lau" },
         },
         "cloud.topic.save": {
-          does: "Makes a Topic, a feed of the Posts you can see that carry any of its tags; with `topicId`, changes one. `tags` names workspace tags, by name, token or id.",
+          does: "Makes a Topic, a feed of the Posts you can see that carry any of its tags; with `topicId`, changes one. `tags` names Cloud tags, by name, token or id.",
           input: { name: "Launch", tags: ["launch", "onboarding"] },
         },
         "cloud.topic.delete": { does: "Deletes a Topic. Its Posts stay.", input: { topicId: "<topic id>" } },
@@ -3509,8 +3518,8 @@ export function createServer(deps: {
     if (!ctx.manages(space))
       throw actionRefused(
         space.home
-          ? "Only a workspace owner can change Home."
-          : "Only whoever made this Space, or a workspace owner, can change it.",
+          ? "Only a Cloud owner can change Home."
+          : "Only whoever made this Space, or a Cloud owner, can change it.",
       );
     return space;
   }
@@ -3607,7 +3616,7 @@ export function createServer(deps: {
   const personOrAgent = (ctx: Context, id: unknown) => {
     const actor = ctx.actors.get(String(id ?? ""));
     if (!actor || (actor.kind !== "person" && actor.kind !== "agent"))
-      throw actionNotFound("That person or agent isn't in this workspace.");
+      throw actionNotFound("That person or agent isn't in this Zo Cloud.");
     return actor;
   };
   const wantedRole = (role: unknown): Role | null =>
@@ -3670,7 +3679,7 @@ export function createServer(deps: {
     const actor = personOrAgent(ctx, payload.personId ?? payload.actorId);
     if (!space.home && actor.id === space.created_by)
       throw actionRefused(`${actor.name} made this Space and always has edit access.`);
-    if (ctx.owners.has(actor.id)) throw actionRefused(`${actor.name} is a workspace owner and edits every Space.`);
+    if (ctx.owners.has(actor.id)) throw actionRefused(`${actor.name} is a Cloud owner and edits every Space.`);
     const want = revoke ? null : wantedRole(payload.role);
     if (!revoke && !want) throw actionRefused("Choose Viewer or Editor.");
     const done = { personId: actor.id, spaceId: space.id, role: want };
@@ -3690,10 +3699,10 @@ export function createServer(deps: {
    */
   async function setEverywhere(ctx: Context, raw: Record<string, unknown>) {
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can add someone to every Space.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can add someone to every Space.");
     const actor = personOrAgent(ctx, payload.actorId ?? payload.personId);
     if (ctx.owners.has(actor.id))
-      throw actionRefused(`${actor.name} is a workspace owner and already edits every Space.`);
+      throw actionRefused(`${actor.name} is a Cloud owner and already edits every Space.`);
     const want = wantedRole(payload.role);
     if (payload.role != null && !want) throw actionRefused("Choose Viewer, Editor or neither.");
     const done = { actorId: actor.id, everywhere: want };
@@ -3743,7 +3752,7 @@ export function createServer(deps: {
   async function deleteSpace(ctx: Context, raw: Record<string, unknown>) {
     const input = cloudActionSchemas["cloud.space.delete"].parse(raw);
     const space = requireSpace(ctx, input.actorId);
-    if (space.home) throw actionRefused("Home can't be deleted: it's the Space every workspace starts with.");
+    if (space.home) throw actionRefused("Home can't be deleted: it's the Space every Zo Cloud starts with.");
     const [counts] = (await db.run([
       {
         sql: `with gone as (delete from space where id = $1 returning id),
@@ -3827,7 +3836,7 @@ export function createServer(deps: {
       ),
     ].slice(0, 20);
     if (!name) throw actionRefused("Give the Topic a name.");
-    if (!wanted.length) throw actionRefused("Add at least one tag to the Topic.", "Choose from the workspace's tags.");
+    if (!wanted.length) throw actionRefused("Add at least one tag to the Topic.", "Choose from the Cloud's tags.");
     const id = typeof raw.topicId === "string" && raw.topicId ? raw.topicId : `top_${crypto.randomUUID().slice(0, 12)}`;
     // A tag the Topic already holds stays, even one Zo no longer has.
     const [held] = (await db.run([
@@ -3846,10 +3855,10 @@ export function createServer(deps: {
       else
         throw read
           ? actionRefused(
-              `This workspace has no tag called “${tag}”.`,
-              "A Topic is made of the workspace's tags. A new tag is made in Zo, by tagging something with it.",
+              `This Zo Cloud has no tag called “${tag}”.`,
+              "A Topic is made of the Cloud's tags. A new tag is made in Zo, by tagging something with it.",
             )
-          : actionRefused("Zo didn't list the workspace's tags. Try again.");
+          : actionRefused("Zo didn't list the Cloud's tags. Try again.");
     }
     try {
       const [saved] = (await db.run([
@@ -3877,7 +3886,7 @@ export function createServer(deps: {
    */
   async function listTags(raw: Record<string, unknown>) {
     const { vocabulary, read } = await readTags();
-    if (!read) throw actionRefused("Zo didn't list the workspace's tags. Try again.");
+    if (!read) throw actionRefused("Zo didn't list the Cloud's tags. Try again.");
     const [used] = (await db.run([
       {
         sql: `select coalesce(json_agg(json_build_object('tag', used.tag, 'posts', used.posts)), '[]')::text as data
@@ -3958,7 +3967,7 @@ export function createServer(deps: {
   function readContact(ctx: Context, raw: Record<string, unknown>) {
     const payload = raw.payload && typeof raw.payload === "object" ? (raw.payload as Record<string, unknown>) : raw;
     const person = contacts(ctx).find((contact) => contact.id === payload.personId);
-    if (!person) throw new ActionInputError({ code: "not_found", message: "That Contact isn't in this workspace." });
+    if (!person) throw new ActionInputError({ code: "not_found", message: "That Contact isn't in this Zo Cloud." });
     return { person: { ...person, identifiers: [] } };
   }
 
@@ -3995,13 +4004,18 @@ export function createServer(deps: {
     raw: Record<string, unknown>,
     knownDigest: unknown,
   ) {
-    const ctx = await context(caller, action === "cloud.state.read" && !raw.scopeId);
+    const state = action === "cloud.state.read";
+    const scopeId = state && typeof raw.scopeId === "string" ? raw.scopeId : undefined;
+    const ctx = await context(caller, state && !raw.scopeId, scopeId);
     await settleTurns(ctx);
     const input = { ...raw, studioId: config.workspaceId };
     const key = digestOf([
       action,
       input,
       ctx.revision,
+      // Expiration changes this list even without a write. Other Spaces' typing
+      // pulses never invalidate this page or an open thread.
+      ctx.typing,
       ctx.caller.kind,
       ctx.caller.id,
       ctx.isOwner,
@@ -4033,7 +4047,8 @@ export function createServer(deps: {
   async function handle(caller: Caller, actionId: string, raw: Record<string, unknown> = {}): Promise<unknown> {
     const action = actionId.replace(/^studio\./, "cloud.");
     const input = { ...raw, studioId: config.workspaceId };
-    const ctx = await context(caller);
+    const scopeId = action === "cloud.state.read" && typeof raw.scopeId === "string" ? raw.scopeId : undefined;
+    const ctx = await context(caller, false, scopeId);
     // A read is when finished agent answers are collected, so the reader sees them in this same answer.
     if (/^cloud\.(bootstrap|state\.read|post\.read|post\.thread\.read)$/.test(action)) await settleTurns(ctx);
     switch (action) {
@@ -4199,7 +4214,7 @@ export function createServer(deps: {
   });
 
   function listLocalAgents(ctx: Context) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can manage connected agents.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can manage connected agents.");
     const origin = config.publicOrigin ?? null;
     return {
       agents: ctx.externalAgents.map((row) => summaryOfExternal(ctx, row)),
@@ -4209,7 +4224,7 @@ export function createServer(deps: {
   }
 
   async function createLocalAgent(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can add connected agents.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can add connected agents.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const name = typeof payload.name === "string" ? payload.name.trim().slice(0, 80) : "";
     if (!name) throw actionRefused("Give the agent a name.");
@@ -4264,7 +4279,7 @@ export function createServer(deps: {
   }
 
   async function updateLocalAgent(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can update connected agents.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can update connected agents.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
     const existing = ctx.externalAgents.find((row) => row.id === agentId);
@@ -4317,7 +4332,7 @@ export function createServer(deps: {
   }
 
   async function rotateLocalAgentToken(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can rotate agent tokens.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can rotate agent tokens.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
     const existing = ctx.externalAgents.find((row) => row.id === agentId);
@@ -4337,7 +4352,7 @@ export function createServer(deps: {
   }
 
   async function deleteLocalAgent(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can remove connected agents.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can remove connected agents.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const agentId = typeof payload.agentId === "string" ? payload.agentId : "";
     const existing = ctx.externalAgents.find((row) => row.id === agentId);
@@ -4692,7 +4707,7 @@ export function createServer(deps: {
   }
 
   async function listChannels(ctx: Context) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can manage channels.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can manage channels.");
     const snap = await readChannelSnapshot(ctx);
     const origin = config.publicOrigin ?? null;
     return {
@@ -4703,7 +4718,7 @@ export function createServer(deps: {
   }
 
   async function createChannel(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can set up channels.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can set up channels.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const kindRaw = typeof payload.kind === "string" ? payload.kind.trim().toLowerCase() : "";
     if (!VALID_CHANNEL_KINDS.has(kindRaw as ChannelKind)) {
@@ -4754,7 +4769,7 @@ export function createServer(deps: {
   }
 
   async function updateChannel(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can update channels.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can update channels.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
     const [existing] = (await db.run([
@@ -4815,7 +4830,7 @@ export function createServer(deps: {
   }
 
   async function rotateChannelToken(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can rotate channel tokens.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can rotate channel tokens.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
     const token = generateChannelToken();
@@ -4826,7 +4841,7 @@ export function createServer(deps: {
   }
 
   async function deleteChannel(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can delete channels.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can delete channels.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
     await db.run([{ sql: `delete from channel where id = $1`, params: [channelId] }]);
@@ -4887,7 +4902,7 @@ export function createServer(deps: {
   }
 
   async function upsertChannelContactAction(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can manage channel contacts.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can manage channel contacts.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const kind = typeof payload.channelKind === "string" ? payload.channelKind.toLowerCase() : "imessage";
     if (!VALID_CHANNEL_KINDS.has(kind as ChannelKind)) throw actionRefused("Invalid channel kind.");
@@ -4905,7 +4920,7 @@ export function createServer(deps: {
   }
 
   async function linkChannelContact(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can link contacts.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can link contacts.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const contactId = typeof payload.contactId === "string" ? payload.contactId : "";
     const linkedPersonId =
@@ -4915,7 +4930,7 @@ export function createServer(deps: {
       const validPerson =
         ctx.dir.people.some((p) => p.id === linkedPersonId) ||
         ctx.actors.get(linkedPersonId)?.kind === "person";
-      if (!validPerson) throw actionRefused("That workspace member was not found.");
+      if (!validPerson) throw actionRefused("That Cloud member was not found.");
     }
     await db.run([
       {
@@ -4938,7 +4953,7 @@ export function createServer(deps: {
   }
 
   async function bindChannelChat(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can bind channel chats.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can bind channel chats.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const channelId = typeof payload.channelId === "string" ? payload.channelId : "";
     const externalChatId = typeof payload.externalChatId === "string" ? payload.externalChatId.trim() : "";
@@ -5807,7 +5822,7 @@ export function createServer(deps: {
   async function upsertChannelNotification(ctx: Context, raw: Record<string, unknown>) {
     const isAutomation = ctx.caller.via?.kind === "zo_automation";
     if (!ctx.isOwner && !isAutomation) {
-      throw actionRefused("Only a workspace owner or automation can manage custom channel notifications.");
+      throw actionRefused("Only a Cloud owner or automation can manage custom channel notifications.");
     }
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const givenId = typeof payload.id === "string" && payload.id.trim() ? payload.id.trim() : null;
@@ -5896,7 +5911,7 @@ export function createServer(deps: {
   }
 
   async function toggleChannelNotification(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can pause or resume custom notifications.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can pause or resume custom notifications.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const id = typeof payload.id === "string" ? payload.id.trim() : "";
     if (!id) throw actionRefused("Provide notification id.");
@@ -5916,7 +5931,7 @@ export function createServer(deps: {
   }
 
   async function deleteChannelNotification(ctx: Context, raw: Record<string, unknown>) {
-    if (!ctx.isOwner) throw actionRefused("Only a workspace owner can remove custom notifications.");
+    if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can remove custom notifications.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const id = typeof payload.id === "string" ? payload.id.trim() : "";
     if (!id) throw actionRefused("Provide notification id.");
@@ -6390,25 +6405,63 @@ export function createServer(deps: {
     return mark;
   }
 
-  // Subscribe before reading so a concurrent commit can't slip through. Reserve most of
-  // the Function's concurrency for normal requests. Other instances catch up on renewal.
+  // A cursor advance without a local commit means another instance is writing.
+  // Probe once per instance, only while someone is waiting. Back off quickly
+  // after a pause and let normal long-poll renewal handle idle periods.
+  let remoteAt = 0;
+  let probe: ReturnType<typeof setTimeout> | undefined;
+  let probing = false;
+  function watchRemote() {
+    const idle = Date.now() - remoteAt;
+    if (!listeners.size || probe || probing || idle >= 4_000) return;
+    probe = setTimeout(async () => {
+      probe = undefined;
+      probing = true;
+      // Don't give a listener that arrived during the query an older cursor.
+      const waiting = [...listeners];
+      try {
+        const current = await changeMark();
+        for (const [wake, after] of waiting) {
+          if (current === after || !listeners.has(wake)) continue;
+          if (current !== localMark) remoteAt = Date.now();
+          wake(current);
+        }
+      } catch {
+        // The existing wait still handles local commits and has its own deadline.
+      } finally {
+        probing = false;
+        watchRemote();
+      }
+    }, idle < 1_000 ? 250 : 1_000);
+  }
+
+  // Subscribe before reading so a concurrent commit can't slip through. Reserve
+  // most of the Function's concurrency for normal requests.
   async function watchChanges(after: string | null, signal: AbortSignal) {
     if (listeners.size >= 4) return { mark: await changeMark(), live: false };
     if (!after) return { mark: await changeMark(), live: true };
     let wake!: (mark: string) => void;
-    const next = new Promise<string>(resolve => { wake = resolve; });
+    const next = new Promise<string>((resolve) => {
+      wake = resolve;
+    });
     const stop = () => wake(after);
-    listeners.add(wake);
+    listeners.set(wake, after);
     signal.addEventListener("abort", stop, { once: true });
     const timer = setTimeout(stop, 4_000);
     try {
       const current = await changeMark();
+      if (current !== after && current !== localMark) remoteAt = Date.now();
       if (current !== after || signal.aborted) return { mark: current, live: true };
+      watchRemote();
       return { mark: await next, live: true };
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       listeners.delete(wake);
+      if (!listeners.size && probe) {
+        clearTimeout(probe);
+        probe = undefined;
+      }
     }
   }
 

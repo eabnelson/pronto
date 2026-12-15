@@ -956,7 +956,9 @@ dependencies = [
  "feed-model",
  "js-sys",
  "pollster",
+ "serde",
  "serde_json",
+ "sha2",
  "zo-sync",
 ]
 
@@ -986,6 +988,7 @@ dependencies = [
  "serde_json",
  "ui-kit",
  "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -3326,8 +3329,12 @@ dependencies = [
 name = "social-feed"
 version = "0.1.0"
 dependencies = [
+ "feed-client",
  "feed-ui",
+ "js-sys",
  "rune",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -4830,6 +4837,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 name = "zo-client"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "base64 0.22.1",
  "getrandom 0.4.3",
  "js-sys",

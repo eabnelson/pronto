@@ -1,6 +1,6 @@
 # Channels
 
-Connect **iMessage**, **WhatsApp** or **Slack** to a Pronto workspace. Mention the channel's trigger tag (for example `@pronto`) to send a message to the selected agent. Its answer appears in the chat and in the same Pronto thread. Direct messages can also work without a tag if you enable that option.
+Connect **iMessage**, **WhatsApp** or **Slack** to a Zo Cloud. Mention the channel's trigger tag (for example `@pronto`) to send a message to the selected agent. Its answer appears in the chat and in the same Pronto thread. Direct messages can also work without a tag if you enable that option.
 
 Raw Markdown of this page: [/docs/channels.md](/docs/channels.md).
 
@@ -10,13 +10,13 @@ Raw Markdown of this page: [/docs/channels.md](/docs/channels.md).
 | --- | --- | --- |
 | **iMessage** | Built-in relay bundled inside **Pronto for Mac** (`Pronto.app`) | Any Mac signed in to Messages & Pronto |
 | **WhatsApp** | Built-in Baileys Web relay bundled inside **Pronto for Mac** — link by scanning a live QR code in the app | Any Mac running Pronto for Mac |
-| **Slack** | Slack Events API + Bot Token configured directly on your workspace server | Serverless on your Zo workspace (no Mac required) |
+| **Slack** | Slack Events API + Bot Token configured directly on your Zo Cloud server | Serverless on your Zo Cloud (no Mac required) |
 
 Every Post that originates from a channel displays that channel's colored brand icon (**iMessage**, **WhatsApp**, or **Slack**) aligned in the lower-right corner of the Post card, and each configured channel appears in your sidebar under **Channels** with its colored logo, live connection dot, and trigger tag.
 
 ## Setting up a channel
 
-Workspace owners add channels from the **`+`** button next to **Channels** in the sidebar.
+Cloud owners add channels from the **`+`** button next to **Channels** in the sidebar.
 
 1. **Pick a channel** — choose **iMessage**, **WhatsApp**, or **Slack**.
 2. **Choose a trigger tag** — for example `@pronto` or `@cloud`. Mentioning this tag in any chat invokes your agent.
@@ -24,7 +24,7 @@ Workspace owners add channels from the **`+`** button next to **Channels** in th
 4. **Connect the host:**
    - **iMessage:** Open the channel in **Pronto for Mac** (`Pronto.app`), grant **Full Disk Access** (so the bundled `pronto-channel` helper can read `~/Library/Messages/chat.db`) and **Messages Automation** (so it can send replies), and toggle **Run iMessage in Pronto** on.
    - **WhatsApp:** Open the channel in **Pronto for Mac**, start the built-in relay, and scan the scannable QR code shown directly in the app from **WhatsApp → Linked Devices**.
-   - **Slack.** Enter the Slack Bot Token and Signing Secret in channel settings. Set Slack's Events API request URL to `/channels/slack/events?channel=<channel-id>` on the workspace Website, replacing `<channel-id>` with the Pronto channel ID.
+   - **Slack.** Enter the Slack Bot Token and Signing Secret in channel settings. Set Slack's Events API request URL to `/channels/slack/events?channel=<channel-id>` on the Cloud Website, replacing `<channel-id>` with the Pronto channel ID.
 
 ### Using multiple Macs
 
@@ -46,22 +46,22 @@ Pronto reuses the Space already linked to a conversation. For a new chat, the pa
 
 Try `@pronto make a checkable grocery list with 2 limes and tofu` in a connected chat. Check off the limes, then reply `@pronto add oat milk`. The agent can update the same native checklist, keeping your checkmarks and the conversation together.
 
-When the workspace has a public Website address, a shared checklist in a channel reply also gets a mobile link. People in Pronto and people using the link see the same changes. **Anyone with the link can view and check items for 30 days** from link creation, even if someone forwards it. The link grants no other Space access. Keep sensitive details out of the list. Other widgets require Space access.
+When the Cloud has a public Website address, a shared checklist in a channel reply also gets a mobile link. People in Pronto and people using the link see the same changes. **Anyone with the link can view and check items for 30 days** from link creation, even if someone forwards it. The link grants no other Space access. Keep sensitive details out of the list. Other widgets require Space access.
 
 ## Guest containment
 
-If a direct or group chat includes a participant who isn't linked to a Zo workspace member, Pronto treats the conversation as a guest chat.
+If a direct or group chat includes a participant who isn't linked to a Zo Cloud member, Pronto treats the conversation as a guest chat.
 
 - **Pronto access.** Pronto limits the guest turn's feed context and chat-bound MCP tools to the conversation Space. Review any local tools or credentials you give a runner separately. Those permissions apply independently.
 - **Public mini-sites.** An agent can publish static HTML, CSS and JavaScript with `pronto_space_site_publish`. Only publish information intended for public access. A static page has no built-in shared state. Use a shared checklist for live checkmarks.
-- **Workspace chats.** Linking a channel sender to an owner account does not give a channel message owner privileges. Use a direct Pronto post or reply to request workspace administration.
+- **Cloud chats.** Linking a channel sender to an owner account does not give a channel message owner privileges. Use a direct Pronto post or reply to request Cloud administration.
 
 ## Contacts & owner auto-detection
 
-Pronto tracks channel participants under **Contacts → Channel contacts** (visible to workspace owners):
+Pronto tracks channel participants under **Contacts → Channel contacts** (visible to Cloud owners):
 
 - **Automatic owner detection.** The iMessage relay inspects `chat.db` (`last_addressed_handle` and `account_login`) and the WhatsApp relay reads the linked account JID to automatically identify and link your own handles to your Zo profile — tagged **`(you)`** in Contacts — with no synthetic `"Me"` duplicate entries.
-- **Linking workspace members.** Workspace owners can link any phone number, Apple ID email, WhatsApp JID, or Slack user to an existing Zo workspace member from **Contacts → Channel contacts** so Pronto recognizes them as a workspace member across chats.
+- **Linking Cloud members.** Cloud owners can link any phone number, Apple ID email, WhatsApp JID, or Slack user to an existing Zo Cloud member from **Contacts → Channel contacts** so Pronto recognizes them as a Cloud member across chats.
 - **Guest labeling.** Unlinked external participants stay clearly labeled as guests so you always know which group chats are guest-contained.
 
 ## Native Mac host details

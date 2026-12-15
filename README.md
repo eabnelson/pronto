@@ -12,7 +12,7 @@
 
 <p align="center">
   Native macOS, iOS, iPadOS, and WebGPU apps built from one Rust codebase on <a href="https://github.com/anomalyco/rune">Rune</a>.<br>
-  No Electron. Backed by your own <a href="https://zo.computer">Zo</a> workspace — zero central feed database.
+  Your <a href="https://zo.computer">Zo Cloud</a> runs the shared adapter and stores your data.
 </p>
 
 <p align="center">
@@ -40,10 +40,28 @@
 | **Web & Docs** | [pronto.ooo](https://pronto.ooo) · [Docs](https://pronto.ooo/docs) |
 | **Interactive Demo** (no sign-in) | [pronto.ooo/demo](https://pronto.ooo/demo) |
 
+Try **Ask Muse** in the [interactive demo](https://pronto.ooo/demo). Send the draft, watch a teammate check off an item, then reply “add coffee” to change the same list. The demo runs the Pronto client with fictional people and scripted agents. Reset or reload to clear your changes.
+
+## Remix Pronto
+
+Pronto is the first client in this repository. You can use the same Zo Cloud adapter to build a different interface. A post in Pronto can appear as a chat message in your client. Reply there and the comment appears on the original post.
+
+Start from [the feed Pronto ships](clients/pronto/src/view.rs). From the repository root with [Bun](https://bun.sh) 1.4+, Node 22+, Rust and Xcode on macOS, run the following commands.
+
+```sh
+bun install --frozen-lockfile
+bun run remix my-feed
+bun run preview:client my-feed
+```
+
+Change “What’s new?” in `clients/my-feed/view.rs` and rerun the last command. Your copy uses the same composer, threads, widgets and sync as Pronto. A normal build still opens Pronto. See the [quickstart](docs/rust-clients.md) to connect your version to an existing Zo Cloud or build it for web and iOS.
+
+**Just exploring?** After installing the Bun dependencies, run `bun run demo:client`. The [TypeScript example](clients/examples/thread.ts) shows a feed and chat sharing one conversation in a temporary Cloud. It needs no Rust toolchain or Zo account.
+
 ## What's inside
 
 <p align="center">
-  <img src="docs/assets/showcase-sidebar.png" alt="Native sidebar with Spaces, cloud and local agents, and workspace navigation" width="49%">
+  <img src="docs/assets/showcase-sidebar.png" alt="Native sidebar with Spaces, cloud and local agents, and Cloud navigation" width="49%">
   <img src="docs/assets/showcase-deck.png" alt="Multi-column deck view with side-by-side Spaces" width="49%">
 </p>
 <p align="center">
@@ -53,10 +71,10 @@
 
 - **Spaces & multi-column decks** — Organize projects, notes, files, links and live Zo resources in Spaces. Assign Viewers and Editors per Space. Zo checks access to the referenced resources separately.
 - **Cloud & local agents** — Tag Zo agents directly in any thread, or connect local **Claude Code**, **Codex**, **Gemini**, **Muse**, or any Streamable HTTP MCP client via `POST /mcp` and `pronto-agent`.
-- **iMessage, WhatsApp & Slack channels** — Route tagged chats into Spaces. Pronto for Mac hosts iMessage and WhatsApp. Slack sends events directly to the workspace Website.
+- **iMessage, WhatsApp & Slack channels** — Route tagged chats into Spaces. Pronto for Mac hosts iMessage and WhatsApp. Slack sends events directly to the Cloud Website.
 - **Native interactive widgets** — Answer polls, check off shared lists, RSVP to events, approve requests, find meeting times and submit forms. [Shared channel checklists](https://pronto.ooo/docs/channels#shared-checklists) also work through a live link.
 - **Native iPhone and iPad app** — Sign in with Zo using `pronto://` PKCE and Keychain storage. [Share links, photos and files](https://pronto.ooo/docs/apps#share-from-iphone-or-ipad) from other apps into a Space with an optional note.
-- **Workspace-owned data** — Every post, Space, reply, media upload, and agent turn lives inside your Zo workspace (`adapter/server`). Nothing about your feed is stored in a central database.
+- **Cloud-owned data** — Every post, Space, reply, media upload, and agent turn lives inside your Zo Cloud (`adapter/server`). Nothing about your feed is stored in a central database.
 
 ## Documentation
 
@@ -64,14 +82,14 @@
 
 ## Where to start
 
-Pronto is the social feed client. Zo operates the workspace and stores its data. This repository supplies the adapter, the Rust/Rune framework, the client and their shared contracts.
+Pronto is the social feed client. Zo operates the Cloud and stores its data. This repository supplies the adapter, the Rust/Rune framework, the client and their shared contracts.
 
 | I want to… | Start here |
 | --- | --- |
 | Change the Pronto home screen or a platform build | [Pronto client](clients/pronto/README.md) |
-| Build a different client on the same workspace | [Client starter guide](docs/rust-clients.md) |
+| Build a different client on the same Zo Cloud | [Client starter guide](docs/rust-clients.md) |
 | Change shared sync, state or rendering | [Client framework](framework/README.md) |
-| Change workspace behavior or follow a Zo release | [Zo adapter](adapter/README.md) · [Zo compatibility](docs/zo-compatibility.md) |
+| Change Cloud behavior or follow a Zo release | [Zo adapter](adapter/README.md) · [Zo compatibility](docs/zo-compatibility.md) |
 | Add a field or action that crosses the network | [Contracts](contracts/README.md) |
 | Upgrade an existing checkout, test or release | [Maintenance guide](docs/maintaining-clients.md) |
 
@@ -79,7 +97,7 @@ Pronto is the social feed client. Zo operates the workspace and stores its data.
 
 Requires [Rust](https://rustup.rs) (toolchain pinned in `rust-toolchain.toml`), [Bun](https://bun.sh) 1.4+, and Node 22+.
 
-On macOS, use **Pronto Next** to try this checkout alongside the installed Pronto app. Quit Next first, then run the following from the repository root. It builds and opens the blue-icon app in Applications. Next connects to the live Pronto gateway, so changes you make in a workspace are real.
+On macOS, use **Pronto Next** to try this checkout alongside the installed Pronto app. Quit Next first, then run the following from the repository root. It builds and opens the blue-icon app in Applications. Next connects to the live Pronto gateway, so changes you make in a Cloud are real.
 
 ```sh
 bun run dev:mac
@@ -112,9 +130,9 @@ bun run create-client my-chat
 ZO_FEED_STANDALONE=my-chat ZO_FEED_SAMPLE=1 cargo run -p zo-feed-mac
 ```
 
-Choose a Chat, Board or Inbox starter and build any registered view on its own. See the [generator and async SDK guide](docs/rust-clients.md) and [portable workspace model](docs/workspace-protocol.md).
+Choose a Pronto, Chat, Board or Inbox starter. See the [generator and async SDK guide](docs/rust-clients.md) and [portable Cloud model](docs/workspace-protocol.md).
 
-Run `cargo run -p zo-feed-mac --example inbox` for a [standalone client](clients/pronto/mac/examples/inbox.rs) using the sample workspace. The [maintenance guide](docs/maintaining-clients.md) explains where to change the client, how to update the workspace adapter, and how to roll out a Zo API change while older clients and installations stay usable.
+Run `cargo run -p zo-feed-mac --example inbox` for a [standalone client](clients/pronto/mac/examples/inbox.rs) using the sample Cloud. The [maintenance guide](docs/maintaining-clients.md) explains where to change the client, how to update the Cloud adapter, and how to roll out a Zo API change while older clients and installations stay usable.
 
 ### Other targets
 
@@ -127,27 +145,21 @@ Run `cargo run -p zo-feed-mac --example inbox` for a [standalone client](clients
 
 ## Architecture
 
-The same Rust client runs on macOS, iOS/iPadOS and the web. Its requests pass through the authenticated gateway to a Zo Function installed in the selected workspace. See [Architecture](ARCHITECTURE.md) for ownership, access and live updates.
+One Zo Cloud can power several clients. An owner sets up the shared adapter once. You can use Pronto on Mac, iPhone, iPad or web while another member replies from a custom chat app. Each person keeps their own Space permissions. See [how it works](ARCHITECTURE.md).
 
-<p align="center">
-  <picture>
-    <source srcset="docs/assets/architecture-dark.svg" media="(prefers-color-scheme: dark)">
-    <source srcset="docs/assets/architecture-light.svg" media="(prefers-color-scheme: light)">
-    <img src="docs/assets/architecture-light.svg" alt="Pronto architecture diagram" width="100%">
-  </picture>
-</p>
+![One Zo Cloud powers Pronto, a social feed client, and a custom chat client through the same adapter.](docs/assets/zo-cloud.svg)
 
 | Layer | Path | Purpose |
 | --- | --- | --- |
 | **Pronto** | [`clients/pronto`](clients/pronto/) | Social home, app title, macOS, iOS and WebGPU entry points |
 | **Client registry** | [`clients/views`](clients/views/) | Default launch and optional developer templates |
 | **Contracts** | [`contracts`](contracts/) | Action schemas, protocol capabilities and Zo API version pins |
-| **Web host** | `adapter/web` | Sign-in, workspace selection, authenticated forwarding, resource access and installer |
+| **Web host** | `adapter/web` | Sign-in, Cloud selection, authenticated forwarding, resource access and installer |
 | **Zo access** | `framework/zo-model`, `framework/zo-client`, `framework/zo-sync` | Identities, resources, tags, transport, sign-in and live updates |
-| **Headless feed** | `framework/feed-core`, `framework/feed-client`, `framework/feed-model`, `framework/feed-widgets` | Workspace reads, pending writes, threads, widgets and API requests |
+| **Headless feed** | `framework/feed-core`, `framework/feed-client`, `framework/feed-model`, `framework/feed-widgets` | Cloud reads, pending writes, threads, widgets and API requests |
 | **Rune UI** | `framework/ui-kit`, `framework/feed-ui` | Theme, resource cards, shared screens and timeline components |
 | **Local Relays** | `adapter/channels`, `adapter/local-agent` | Optional local bridges for iMessage and WhatsApp (`pronto-channel`) and local CLI agents (`pronto-agent`) |
-| **Workspace Backend** | `adapter/server` | Workspace-owned Zo Function + Zo Database + Streamable HTTP `/mcp` server |
+| **Cloud Backend** | `adapter/server` | Cloud-owned Zo Function + Zo Database + Streamable HTTP `/mcp` server |
 
 ## Checks
 

@@ -11,7 +11,7 @@ import { CookieJar } from "./server/cookies";
 import { fileHeaders, findFile, MAX_UPLOAD_BYTES, storeUpload, storeUploadPiece } from "./server/files";
 import { knowledgeBytes, previewKnowledge } from "./server/knowledge";
 import { getLinkPreview } from "./server/link-preview";
-import { subscribe, watch } from "./server/live";
+import { subscribe, watch, type LiveHint } from "./server/live";
 import {
   bearer,
   copyCodeResponse,
@@ -87,11 +87,14 @@ app.use("*", async (c, next) => {
 // Root, Canvas, Landing, Setup, Demo & Download redirects
 // ---------------------------------------------------------------------------
 
-function toBootstrapSession(session: Session): CanvasBootstrapSession {
+function toBootstrapSession(session: Session, preferred?: string): CanvasBootstrapSession {
+  // Choose from the authorized session only. Prefetch and the client use the same first ready Cloud.
+  const chosen = session.workspaces.find((w) => w.id === preferred && w.host !== null);
+  const ordered = chosen ? [chosen, ...session.workspaces.filter((w) => w !== chosen)] : session.workspaces;
   return {
     signedIn: true,
     person: { id: session.person.id, name: session.person.name },
-    workspaces: session.workspaces.map(({ id, name, host, installed, owner }) => ({
+    workspaces: ordered.map(({ id, name, host, installed, owner }) => ({
       id,
       name,
       ready: host !== null,
@@ -130,7 +133,7 @@ app.get("/", async (c) => {
   if (!session.workspaces.some((workspace) => workspace.host !== null)) {
     return html(renderSetupHtml());
   }
-  return html(renderCanvasHtml(undefined, toBootstrapSession(session)));
+  return html(renderCanvasHtml(undefined, toBootstrapSession(session, c.req.query("cloud"))));
 });
 
 app.get("/api/canvas", async (c) => {
@@ -144,10 +147,10 @@ app.get("/api/canvas", async (c) => {
   if (!session.workspaces.some((workspace) => workspace.host !== null)) {
     return Response.redirect(new URL("/?setup=1", c.req.url), 307);
   }
-  return html(renderCanvasHtml(undefined, toBootstrapSession(session)));
+  return html(renderCanvasHtml(undefined, toBootstrapSession(session, c.req.query("cloud"))));
 });
 
-app.get("/demo", (c) => c.redirect("/app/index.html?sample=1", 307));
+app.get("/demo", () => html(renderLandingHtml(null, true)));
 
 app.get("/app", (c) => {
   const url = new URL(c.req.url);
@@ -337,17 +340,7 @@ app.get("/api/session", async (c) => {
   }
   return jar.apply(
     json(
-      {
-        signedIn: true,
-        person: { id: session.person.id, name: session.person.name },
-        workspaces: session.workspaces.map(({ id, name, host, installed, owner }) => ({
-          id,
-          name,
-          ready: host !== null,
-          installed: installed === true,
-          owner: owner === true,
-        })),
-      },
+      toBootstrapSession(session),
       200,
       { "cache-control": "no-store", ...(token ? { [NATIVE_TOKEN_HEADER]: token } : {}) },
     ),
@@ -356,7 +349,7 @@ app.get("/api/session", async (c) => {
 
 app.post("/api/setup", async (c) => {
   if (c.req.header("x-studio-four-content") !== "1") return json({ state: "failed", message: "Not allowed." }, 403);
-  if (LOCAL) return json({ state: "failed", message: "The sample workspace needs no setup." }, 404);
+  if (LOCAL) return json({ state: "failed", message: "The sample Cloud needs no setup." }, 404);
   const body = (await c.req.raw.json().catch(() => null)) as {
     workspaceId?: unknown;
     cursor?: unknown;
@@ -369,7 +362,7 @@ app.post("/api/setup", async (c) => {
   if (!session) return jar.apply(json({ state: "failed", message: "Sign in again." }, 401));
   const workspace = session.workspaces.find((candidate) => candidate.id === body?.workspaceId);
   if (!workspace)
-    return jar.apply(json({ state: "failed", message: "That workspace is not part of this sign-in." }, 404, headers));
+    return jar.apply(json({ state: "failed", message: "That Cloud is not part of this sign-in." }, 404, headers));
   const hasCookie = !c.req.header("authorization");
   if (body?.reset === true) {
     const answer = await resetSetup(session, workspace.id);
@@ -416,9 +409,16 @@ app.get("/api/live/events", async (c) => {
   const workspaces = (session ? session.workspaces.filter((w) => w.host) : LOCAL_SESSION.workspaces).filter(
     (w) => selected === undefined || w.id === selected,
   );
-  if (!workspaces.length) return jar.apply(new Response("Workspace unavailable.", { status: 404 }));
+  if (!workspaces.length) return jar.apply(new Response("Cloud unavailable.", { status: 404 }));
   const encoder = new TextEncoder();
   let close = () => {};
+  let pending: LiveHint | undefined;
+  const emit = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+    if (pending && (controller.desiredSize ?? 0) > 0) {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(pending)}\n\n`));
+      pending = undefined;
+    }
+  };
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       let open = true;
@@ -430,11 +430,19 @@ app.get("/api/live/events", async (c) => {
           close();
         }
       };
-      const stops = workspaces.map(({ id }) => subscribe(id, (hint) => send(`data: ${JSON.stringify(hint)}\n\n`)));
+      // Slow readers only need one pending wake. Never replace a content change with typing.
+      const stops = workspaces.map(({ id }) =>
+        subscribe(id, (hint) => {
+          if (pending?.type !== "feed") pending = hint;
+          emit(controller);
+        }),
+      );
       for (const workspace of workspaces)
         if (session && "host" in workspace && workspace.host)
           stops.push(watch(workspace.id, workspace.host, session.idToken));
-      const keepalive = setInterval(() => send(": here\n\n"), KEEPALIVE_MS);
+      const keepalive = setInterval(() => {
+        if ((controller.desiredSize ?? 0) > 0) send(": here\n\n");
+      }, KEEPALIVE_MS);
       const life = session
         ? Math.max(1_000, Math.min(STREAM_MS, session.tokensExpireAt - Date.now() - 30_000))
         : STREAM_MS;
@@ -456,6 +464,7 @@ app.get("/api/live/events", async (c) => {
       c.req.raw.signal.addEventListener("abort", close, { once: true });
       send("retry: 3000\n: connected\n\n");
     },
+    pull: emit,
     cancel() {
       close();
     },

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * pronto-agent: Run local Gemini (agy), Claude Code, or Codex agents connected
- * to your Zo Feed & Zo workspace, or run the stdio Pronto+Zo MCP bridge.
+ * to your Zo Feed & Zo Cloud, or run the stdio Pronto+Zo MCP bridge.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -68,10 +68,10 @@ function usage() {
 Commands:
   login      Sign in to Pronto via your browser (PKCE loopback)
              [--app https://pronto.ooo] [--no-open]
-  workspaces List your Zo workspaces and whether their server needs an update
-  update-server Update a workspace's Pronto server to the latest template
+  workspaces List your Zo Clouds and check for adapter updates
+  update-server Update a Cloud's Pronto server to the latest template
              [--workspace <id|name>] [--reset]
-  create     Register an agent in your workspace (and optionally connect it here)
+  create     Register an agent in your Zo Cloud (and optionally connect it here)
              --name <name> --runtime <gemini|claude|codex|muse|custom>
              [--workspace <id|name>] [--model <model>] [--machine <name>]
              [--cwd <directory>] [--description <bio>] [--connect] [--install]
@@ -88,7 +88,7 @@ Commands:
   answer other people and channels in contained mode. Choose a saved profile
   with --zo-profile <name>. Full keeps legacy local execution without a Zo sign-in.
   run <id>   Run the agent poll loop in the foreground
-  mcp <id>   Run the stdio Pronto + Zo Workspace MCP bridge
+  mcp <id>   Run the stdio Pronto + Zo Cloud MCP bridge
   list       List configured local agents and their launchd status
   start <id> Install and start the macOS LaunchAgent for <id>
   stop <id>  Stop the macOS LaunchAgent for <id>
@@ -106,7 +106,7 @@ async function main() {
       const appOrigin = strFlag(flags, "app") ?? DEFAULT_APP_ORIGIN;
       const session = await loginWithBrowser(appOrigin, !flags["no-open"]);
       const { person, workspaces } = await listWorkspaces(session);
-      console.log(`Signed in as ${person?.name ?? "workspace member"} (${session.appOrigin}).`);
+      console.log(`Signed in as ${person?.name ?? "Cloud member"} (${session.appOrigin}).`);
       for (const ws of workspaces) {
         console.log(`  - ${ws.name} (${ws.id}) [${ws.ready ? "ready" : "needs setup"}]`);
       }
@@ -140,7 +140,7 @@ async function main() {
           }
         },
       });
-      console.log(`Ready! Workspace server host: https://${host}`);
+      console.log(`Ready! Cloud adapter host: https://${host}`);
       break;
     }
     case "create": {
@@ -412,7 +412,7 @@ async function main() {
   Header:   Authorization: Bearer ${token}
 
 Suggested Muse instructions / scheduled task prompt:
-  1. Call pronto_guide to orient yourself in this Zo workspace.
+  1. Call pronto_guide to orient yourself in this Zo Cloud.
   2. Call pronto_mentions_pending to check for any unanswered @mentions or thread replies.
   3. For each pending turn, do the requested work and call pronto_turn_reply with its turnId and your reply (or "(no reply)" if nothing is asked).`);
       break;

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 444" width="680" height="444" role="img" aria-labelledby="title desc">
+  <title id="title">One Zo Cloud powers multiple clients</title>
+  <desc id="desc">Pronto, a social feed client, and a custom chat client connect through the same web gateway. One Zo Function in your Cloud checks access and saves changes to the same conversations.</desc>
+  <style>
+    svg { --ink:#142338; --sub:#44566e; --accent:#0969c1; --tint:#edf6ff; --line:#94b8db; --edge:#cad5e1; --paper:#fff; --solid:#0966b6; }
+    @media (prefers-color-scheme:dark) {
+      svg { --ink:#f2f6fc; --sub:#b3c4db; --accent:#7cc4ff; --tint:#10243b; --line:#487aa6; --edge:#394760; --paper:#18202d; --solid:#145991; }
+    }
+    text { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; text-anchor:middle; fill:var(--ink); font-size:17px; font-weight:600; }
+    .sub { font-size:15px; font-weight:400; fill:var(--sub); }
+    .card { fill:var(--paper); stroke:var(--edge); }
+    .wire { fill:none; stroke:var(--line); stroke-width:2; }
+    .icon { fill:none; stroke:var(--accent); stroke-width:2.1; stroke-linejoin:round; stroke-linecap:round; }
+  </style>
+  <rect x="1" y="1" width="678" height="204" rx="20" fill="var(--tint)" stroke="var(--line)"/>
+  <path class="icon" d="M258 40h-18a7 7 0 0 1-1-14 10 10 0 0 1 19 2 6 6 0 1 1 0 12Z"/>
+  <text x="361" y="39" style="font-size:23px;font-weight:700">Your Zo Cloud</text>
+  <g>
+    <text x="120" y="78">People &amp; agents</text>
+    <text class="sub" x="120" y="99">Identity and access</text>
+    <text x="340" y="78">Zo Database</text>
+    <text class="sub" x="340" y="99">Spaces, posts and replies</text>
+    <text x="560" y="78">Zo resources</text>
+    <text class="sub" x="560" y="99">Files, tags and tasks</text>
+    <path class="wire" d="M230 64v39M450 64v39" opacity=".55"/>
+  </g>
+  <rect x="19" y="121" width="642" height="66" rx="12" fill="var(--solid)"/>
+  <text x="340" y="148" style="fill:white;font-size:18px">One shared adapter</text>
+  <text class="sub" x="340" y="170" style="fill:#f1f8ff">A Zo Function checks Space access and saves changes</text>
+  <path class="wire" d="M340 187v40m0 59v22M167 329v-11q0-10 10-10h326q10 0 10 10v11"/>
+  <rect class="card" x="188" y="227" width="304" height="59" rx="13"/>
+  <text x="340" y="251">Web gateway</text>
+  <text class="sub" x="340" y="272">Sign-in and live updates</text>
+  <rect class="card" x="1" y="329" width="332" height="114" rx="16"/>
+  <rect class="card" x="347" y="329" width="332" height="114" rx="16"/>
+  <g class="icon">
+    <rect x="154" y="348" width="26" height="23" rx="5"/>
+    <path d="M160 355h14m-14 5h14m-14 5h8"/>
+    <path d="M505 348h16q5 0 5 5v10q0 5-5 5h-10l-8 5v-5q-3-1-3-5v-10q0-5 5-5Zm2 8h12m-12 5h7"/>
+  </g>
+  <text x="167" y="399">Pronto</text>
+  <text class="sub" x="167" y="421">Social feed client</text>
+  <text x="513" y="399">Custom client</text>
+  <text class="sub" x="513" y="421">Chat styled product</text>
+</svg>

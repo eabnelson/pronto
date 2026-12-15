@@ -192,14 +192,14 @@ export async function resolveWorkspace(session: OwnerSession, requested?: string
   session: OwnerSession;
 }> {
   const { workspaces, session: next } = await listWorkspaces(session);
-  if (!workspaces.length) throw new Error("No workspaces found on this session.");
+  if (!workspaces.length) throw new Error("No Zo Clouds found for this sign-in.");
   if (requested) {
     const match = workspaces.find(
       (ws) => ws.id === requested || ws.name.toLowerCase() === requested.toLowerCase(),
     );
     if (!match) {
       throw new Error(
-        `Workspace "${requested}" not found. Available: ${workspaces.map((w) => `${w.name} (${w.id})`).join(", ")}`,
+        `Zo Cloud "${requested}" not found. Available: ${workspaces.map((w) => `${w.name} (${w.id})`).join(", ")}`,
       );
     }
     return { workspace: match, session: next };
@@ -245,13 +245,13 @@ export async function updateWorkspaceServer(
     curSession = res.session;
     const ans = res.data;
     if (ans.state === "ready") return { host: ans.host ?? "", session: curSession };
-    if (ans.state === "not_owner") throw new Error("Only a workspace owner can update the Pronto server.");
+    if (ans.state === "not_owner") throw new Error("Only a Cloud owner can update the Pronto server.");
     if (ans.state === "failed") throw new Error(ans.message);
     options.onStep?.(ans.step);
     cursor = ans.cursor;
     if (ans.waitMs > 0) await new Promise((r) => setTimeout(r, ans.waitMs));
   }
-  throw new Error("Timed out updating workspace server.");
+  throw new Error("Timed out updating the Cloud adapter.");
 }
 
 export async function ownerAction<T>(

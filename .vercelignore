@@ -4,7 +4,13 @@
 /target
 /.cargo
 /framework
-/clients
+# The web host imports the splash and demo activities from the Pronto canvas.
+/clients/*
+!/clients/pronto
+/clients/pronto/*
+!/clients/pronto/canvas
+/clients/pronto/canvas/src
+/dist
 # Vercel discovers the prebuilt apps/web/api/index.mjs before its build runs.
 /apps/web/public
 /adapter/web/api

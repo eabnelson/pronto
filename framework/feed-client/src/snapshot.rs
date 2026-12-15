@@ -103,6 +103,12 @@ impl Page {
         self.apply_rows(reply, "replies")
     }
 
+    /// Reconstruct an owned thread only after the server confirmed its digest.
+    pub fn confirmed_thread(&self) -> Result<feed_model::ThreadData, Problem> {
+        serde::Deserialize::deserialize(&self.0)
+            .map_err(|_| Problem::Unreachable("Missing thread".into()))
+    }
+
     fn apply_rows<T: serde::de::DeserializeOwned>(
         &mut self,
         reply: &Reply,

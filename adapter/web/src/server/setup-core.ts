@@ -124,11 +124,11 @@ const isServerFunction = (row: { display_name?: string }) =>
   row.display_name === NAMES.function || row.display_name === NAMES.legacyFunction;
 const DESCRIPTIONS = {
   database:
-    "Pronto's own data for this workspace: Spaces, Posts, replies, likes, Topics and notifications. Only the Pronto server and workspace owners can open it.",
+    "Shared data for Pronto and compatible clients in this Zo Cloud. Only the adapter and Cloud owners can open the database directly.",
   function:
-    'Pronto, this workspace\'s social feed of Posts in Spaces. Anyone in the workspace, and their agents, can read the feed and post to it by invoking this Function with {"action": "<name>", "input": {...}}; start with {"action": "guide"}, which lists your Spaces and every action. The Pronto app reaches it through the zo-feed Website.',
+    'Shared adapter for Pronto and compatible clients in this Zo Cloud. Members and agents can invoke this Function with {"action": "<name>", "input": {...}}. Start with {"action": "guide"} to list your Spaces and available actions. Pronto connects through the zo-feed Website.',
   website:
-    "The address the Pronto app uses to reach this workspace's server. It checks each request's Zo sign-in itself; there is nothing to browse here.",
+    "The address the Pronto app uses to reach this Zo Cloud's server. It checks each request's Zo sign-in itself; there is nothing to browse here.",
 };
 const REQUIREMENTS = {
   runtime: "node22",
@@ -247,7 +247,7 @@ export function installMark(serverDigest: string): string {
 type PolicyName = keyof typeof POLICIES;
 
 const SETUP_OWNER_NEEDED =
-  "Zo Feed is moving its data from the owner who set it up to the workspace. Ask them to open Zo Feed once to finish.";
+  "Zo Feed is moving its data from the owner who set it up to the Cloud. Ask them to open Zo Feed once to finish.";
 
 type Ref = { type: string; id: string };
 type Failure = { status?: number; code?: string; message?: string };
@@ -445,7 +445,7 @@ async function prepare(
     groups.find((row) => row.display_name === name);
   const owners = builtIn("Workspace owners");
   const members = builtIn("Workspace members");
-  if (!owners || !members) throw new Error("This workspace's owners and members groups could not be found.");
+  if (!owners || !members) throw new Error("This Zo Cloud's owners and members groups could not be found.");
   const agents =
     groups.find((row) => row.display_name === NAMES.agents) ??
     (await zo<Named>("zo.group.create", { workspace_id: workspaceId, name: NAMES.agents }));
@@ -840,7 +840,7 @@ export async function advanceSetup(
         { workspace_id: workspaceId },
       );
       if (workspace.caller?.workspace_membership !== "owner") return { state: "not_owner" };
-      cursor = { ids: await prepare(deps, workspaceId, workspace.display_name ?? "Workspace", Boolean(cursor.fresh)) };
+      cursor = { ids: await prepare(deps, workspaceId, workspace.display_name ?? "Zo Cloud", Boolean(cursor.fresh)) };
       return working(cursor, "upload");
     }
     const ids = cursor.ids;

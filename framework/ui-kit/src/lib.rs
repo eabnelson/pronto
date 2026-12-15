@@ -35,6 +35,25 @@ fn host_of(href: Option<&str>) -> Option<String> {
 }
 
 pub fn resource_card<S: 'static>(res: &Reference, t: &Theme, notice: fn(&mut S, String)) -> El {
+    let href = res.href.clone();
+    let label = res.label.clone();
+    resource_card_with_action(res, t, move |s: &mut S, tx| {
+        if let Some(url) = &href
+            && url.starts_with("https://")
+        {
+            tx.open_url(url).ok();
+        } else {
+            notice(s, format!("{label} opens in Zo."));
+        }
+    })
+}
+
+/// Use the standard resource presentation with a client-specific open action.
+pub fn resource_card_with_action<S: 'static>(
+    res: &Reference,
+    t: &Theme,
+    open: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
     let (kind_label, glyph) = zo_resource_meta(res.resource_type.as_deref());
     let mut header = row()
         .gap(6.0)
@@ -108,8 +127,6 @@ pub fn resource_card<S: 'static>(res: &Reference, t: &Theme, notice: fn(&mut S, 
             .truncate(),
     );
 
-    let href = res.href.clone();
-    let label = res.label.clone();
     row()
         .key(format!("res/{}", res.id))
         .w_full()
@@ -123,15 +140,7 @@ pub fn resource_card<S: 'static>(res: &Reference, t: &Theme, notice: fn(&mut S, 
         .role("button")
         .label(format!("{kind_label}: {}", res.label))
         .focusable(true)
-        .on_press_tx(move |s: &mut S, tx| {
-            if let Some(url) = &href
-                && url.starts_with("https://")
-            {
-                tx.open_url(url).ok();
-            } else {
-                notice(s, format!("{label} opens in Zo."));
-            }
-        })
+        .on_press_tx(open)
         .child(
             row()
                 .size(44.0, 44.0)

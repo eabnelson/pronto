@@ -318,9 +318,9 @@ export function buildChannelPrompt(input: {
   if (input.guestMode) {
     lines.push(
       `[CHANNEL GUEST CONTAINED MODE — ${channelLabel}]`,
-      `You are answering a ${input.isGroup ? "group chat" : "chat"} ("${input.chatTitle}") on ${channelLabel} that includes external guests who are NOT members of the owner's Zo workspace.`,
+      `You are answering a ${input.isGroup ? "group chat" : "chat"} ("${input.chatTitle}") on ${channelLabel} that includes external guests who are NOT members of the owner's Zo Cloud.`,
       `HARD BOUNDARY: You are strictly contained to the Space "${input.spaceName}" (${input.spaceId}).`,
-      `- NEVER mention, query, or disclose private notes, files, databases, people, or Spaces from the rest of the owner's Zo workspace.`,
+      `- NEVER mention, query, or disclose private notes, files, databases, people, or Spaces from the rest of the owner's Zo Cloud.`,
       `- You MAY freely use everything inside this Space (its pinned websites/resources, saved recaps, chat history, and any attachments from this chat).`,
       `- You CAN edit/transform images attached in this chat (save output files to your out/ directory so they get sent right back into ${channelLabel}), answer general questions, or build & publish mini websites for this Space using ${input.delivery === "zo" ? "cloud.space.site.publish" : "pronto_space_site_publish"}.`,
       `- Keep your chat reply natural, concise, and ready to send directly in ${channelLabel}.`,
@@ -328,8 +328,8 @@ export function buildChannelPrompt(input: {
   } else {
     lines.push(
       `[CHANNEL WORKSPACE MODE — ${channelLabel}]`,
-      `You are answering a verified workspace member (${input.senderName}) from ${channelLabel} chat "${input.chatTitle}" mapped to Space "${input.spaceName}" (${input.spaceId}).`,
-      `You have full Zo workspace context and tools. Keep your reply concise and ready to send directly in ${channelLabel}.`,
+      `You are answering a verified Cloud member (${input.senderName}) from ${channelLabel} chat "${input.chatTitle}" mapped to Space "${input.spaceName}" (${input.spaceId}).`,
+      `You have full Zo Cloud context and tools. Keep your reply concise and ready to send directly in ${channelLabel}.`,
     );
     if (input.delivery === "zo") {
       const fn = input.selfFunctionId ? `function_id ${input.selfFunctionId}, ` : "";
@@ -345,7 +345,7 @@ export function buildChannelPrompt(input: {
       );
     }
     if (input.availableSpaces?.length) {
-      lines.push(``, `Workspace Spaces you can post to:`);
+      lines.push(``, `Spaces you can post to:`);
       for (const sp of input.availableSpaces.slice(0, 30)) {
         lines.push(`- ${sp.name} (@${sp.handle}, id: ${sp.id})`);
       }
@@ -355,7 +355,7 @@ export function buildChannelPrompt(input: {
   lines.push(
     ``,
     `Participants: ${input.participantNames.length ? input.participantNames.join(", ") : input.senderName}`,
-    `Triggered by: ${input.senderName}${input.senderIsGuest ? " (guest)" : " (workspace member)"}`,
+    `Triggered by: ${input.senderName}${input.senderIsGuest ? " (guest)" : " (Cloud member)"}`,
   );
 
   if (input.spaceResources.length) {

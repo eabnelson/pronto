@@ -1,4 +1,4 @@
-//! Animated loading mark matching the web startup splash (`adapter/web/src/pages/canvas.ts`):
+//! Animated loading mark matching the web startup splash (`clients/pronto/canvas/splash.ts`):
 //! the centered 80×80 Pronto silhouette gently breathing while two travelling sine waves with
 //! synced rounded end caps glide across it. Under Reduce Motion it falls back to the static mark.
 
@@ -9,7 +9,7 @@ use std::f64::consts::TAU as TAU_F64;
 
 use rune::{Beat, Color, Easing, El, Icon, LineCap, LoopSpec, Sequence, Shape, col, el, icon};
 
-use crate::{Theme, glyphs};
+use feed_ui::Theme;
 
 const VIEW: f32 = 256.0;
 pub(crate) const MARK_SIZE: f32 = 80.0;
@@ -40,7 +40,7 @@ const WAVE_1_LAMBDA: f32 = 122.0;
 const WAVE_1_AMP: f32 = 6.5;
 const WAVE_1_PHASE: f64 = 1053.0 / 1350.0; // 0.78 cycles (web animation-delay: -1053ms)
 
-/// Outer Pronto silhouette without the cut-out static waves (from `PRONTO_MARK_SVG`).
+/// Outer Pronto silhouette without the cut-out static waves (from `the web mark`).
 static MARK_SILHOUETTE: Icon = Icon {
     name: "zf-logo-silhouette",
     view: VIEW,
@@ -116,12 +116,22 @@ fn wave_shape(lambda: f32, amp: f32, height: f32, color: Color) -> Shape {
         let y = mid_y - amp * (TAU_F32 * (u / lambda)).sin();
         points.push([u, y]);
     }
-    Shape::new()
-        .view_box(total_w, height)
-        .stroke_with(points, false, STROKE_PT, LineCap::Round, color)
+    Shape::new().view_box(total_w, height).stroke_with(
+        points,
+        false,
+        STROKE_PT,
+        LineCap::Round,
+        color,
+    )
 }
 
-fn cap_dot(key: &'static str, x_design: f32, y_design: f32, bg: Color, beats: &'static [Beat]) -> El {
+fn cap_dot(
+    key: &'static str,
+    x_design: f32,
+    y_design: f32,
+    bg: Color,
+    beats: &'static [Beat],
+) -> El {
     el().key(key)
         .absolute(x_design * SCALE, y_design * SCALE)
         .size(STROKE_PT, STROKE_PT)
@@ -140,7 +150,7 @@ pub(crate) fn loading_mark(t: &Theme, reduced_motion: bool) -> El {
         return el()
             .key("status/loading-mark")
             .size(MARK_SIZE, MARK_SIZE)
-            .child(icon(&glyphs::LOGO, MARK_SIZE).color(fg));
+            .child(icon(&crate::LOGO, MARK_SIZE).color(fg));
     }
 
     let wave_0_w = WAVE_0_LAMBDA * WAVE_PERIODS as f32;
@@ -224,7 +234,7 @@ pub(crate) fn loading_mark(t: &Theme, reduced_motion: bool) -> El {
         .child(pulse)
 }
 
-/// Full-bleed startup loading splash matching `adapter/web/src/pages/canvas.ts`.
+/// Full-bleed startup loading splash matching `clients/pronto/canvas/splash.ts`.
 pub(crate) fn splash_screen(t: &Theme, reduced_motion: bool) -> El {
     let bg = if t.dark { Color::BLACK } else { Color::WHITE };
     col()

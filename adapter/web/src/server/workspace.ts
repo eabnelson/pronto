@@ -120,7 +120,7 @@ export function local(): Promise<LocalServer> {
 
 export const LOCAL_SESSION = {
   person: { id: "usr_alex", name: "Alex Rivera" },
-  workspaces: [{ id: "wsp_local", name: "Sample workspace", ready: true }],
+  workspaces: [{ id: "wsp_local", name: "Sample Cloud", ready: true }],
 };
 
 export type ActionRequest = {
@@ -207,7 +207,7 @@ async function send(session: Session | null, workspaceId: string, request: Actio
   });
   if (!session) return refuse(401, "signed_out", "Sign in with Zo again.");
   const workspace = session.workspaces.find((candidate) => candidate.id === workspaceId);
-  if (!workspace?.host) return refuse(404, "not_found", "Zo Feed isn't set up in that workspace.");
+  if (!workspace?.host) return refuse(404, "not_found", "Pronto isn’t set up in that Zo Cloud.");
   const agentIds = await seenAgents(session.accessToken, session.person.id, workspaceId);
   let response: Response;
   try {
@@ -226,9 +226,9 @@ async function send(session: Session | null, workspaceId: string, request: Actio
       signal: AbortSignal.timeout(45_000),
     });
   } catch {
-    return refuse(502, "execution_failed", "The workspace's server did not answer. Try again.");
+    return refuse(502, "execution_failed", "The Cloud's server did not answer. Try again.");
   }
   const body: unknown = await response.json().catch(() => null);
-  if (body === null) return refuse(502, "execution_failed", "The workspace's server did not answer. Try again.");
+  if (body === null) return refuse(502, "execution_failed", "The Cloud's server did not answer. Try again.");
   return { status: response.status, body };
 }

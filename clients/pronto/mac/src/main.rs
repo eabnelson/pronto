@@ -20,7 +20,6 @@ fn in_app_bundle() -> bool {
 }
 
 fn main() {
-    let _ = feed_ui::app_icon::apply_saved();
     notify::install_mac_notifications();
     video::install_mac_video();
     let sample = std::env::var_os("ZO_FEED_SAMPLE").is_some();

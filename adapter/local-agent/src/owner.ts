@@ -53,7 +53,7 @@ export async function connectOwner(poll: PollResponse, endpoint: string, request
   const id = poll.agent.createdBy;
   if (!id || poll.agent.accessMode !== "full" || !["gemini", "claude", "codex"].includes(poll.agent.runtime) ||
       !/^wsp_[a-zA-Z0-9_-]+$/.test(workspace)) {
-    throw new Error("Could not verify the agent's workspace owner. Update the workspace adapter or choose --access contained.");
+    throw new Error("Could not verify the agent's Cloud owner. Update the Cloud adapter or choose --access contained.");
   }
   if (!Bun.which("zo", { PATH: runnerPath() })) throw new Error("Install the Zo CLI for owner access, or use --access contained.");
   const profile = requested ?? "pronto-" + workspace;
@@ -63,7 +63,7 @@ export async function connectOwner(poll: PollResponse, endpoint: string, request
     await verifyOwnerProfile(workspace, owner);
   } catch (error) {
     if (requested || !process.stdin.isTTY) throw error;
-    console.log("Sign in to Zo as the owner who added this agent. Choose your personal identity for this workspace.");
+    console.log("Sign in to Zo as the owner who added this agent. Choose your personal identity for this Zo Cloud.");
     const login = Bun.spawn(["zo", "login", "--profile", profile, "--workspace", workspace], {
       env: zoEnvironment(), stdin: "inherit", stdout: "inherit", stderr: "inherit",
     });
@@ -76,11 +76,11 @@ export async function connectOwner(poll: PollResponse, endpoint: string, request
   do {
     const page: { items: Site[]; next_cursor: string | null } = await zoJson<{ items: Site[]; next_cursor: string | null }>(
       ["website", "list", ...(cursor ? ["--cursor", cursor] : [])], workspace, profile,
-    ).catch(() => { throw new Error("Zo could not verify the workspace's Pronto site."); });
+    ).catch(() => { throw new Error("Zo could not verify the Cloud's Pronto site."); });
     if (page.items.some(site => site.slug === "zo-feed" && endpoint === "https://" + site.generated_hostname)) return owner;
     cursor = page.next_cursor;
   } while (cursor);
-  throw new Error("This endpoint is not the signed-in workspace's Pronto site.");
+  throw new Error("This endpoint is not the signed-in Cloud's Pronto site.");
 }
 
 /** Select privileges afresh for every claimed turn, including follow-ups and fallbacks. */

@@ -1,6 +1,6 @@
 [package]
 name = "client-views"
-description = "Example Rust and Rune clients for the same Zo workspace."
+description = "Example Rust and Rune clients for the same Zo Cloud."
 edition.workspace = true
 license.workspace = true
 version.workspace = true

@@ -63,7 +63,7 @@ pub enum Problem {
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Problem::Unreachable(why) => write!(f, "The workspace can't be reached ({why})."),
+            Problem::Unreachable(why) => write!(f, "The Cloud can't be reached ({why})."),
             Problem::SignedOut => f.write_str("Sign in with Zo again."),
             Problem::Refused(message) => f.write_str(message),
         }
@@ -114,6 +114,14 @@ pub fn session_request() -> Request {
         method: "GET",
         path: "/api/session".into(),
         body: None,
+    }
+}
+
+/// Rediscover adapters after an owner has finished installing one.
+pub fn refresh_session_request() -> Request {
+    Request {
+        path: "/api/session?refresh=1".into(),
+        ..session_request()
     }
 }
 
@@ -189,12 +197,12 @@ pub fn parse_answer(reply: &Reply) -> Result<Answer, Problem> {
         error: Option<Value>,
         message: Option<String>,
     }
-    let Ok(envelope) = serde_json::from_str::<Envelope>(&reply.body) else {
-        return Err(Problem::Unreachable(format!("HTTP {}", reply.status)));
-    };
     if reply.status == 401 {
         return Err(Problem::SignedOut);
     }
+    let Ok(envelope) = serde_json::from_str::<Envelope>(&reply.body) else {
+        return Err(Problem::Unreachable(format!("HTTP {}", reply.status)));
+    };
     if !envelope.ok {
         let message = match envelope.error {
             Some(Value::String(s)) => Some(s),

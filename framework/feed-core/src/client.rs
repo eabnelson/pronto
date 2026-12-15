@@ -60,7 +60,7 @@ impl Client {
             || workspace.is_some() && state.id() != workspace
         {
             return Err(Problem::Refused(
-                "Workspace unavailable or setup required.".into(),
+                "Cloud unavailable or setup required.".into(),
             ));
         }
         let mut client = Self {
@@ -191,17 +191,22 @@ impl Client {
     }
 
     pub async fn thread(&mut self, root: &str) -> Result<ThreadData, Problem> {
-        let req = api::thread_request(self.state.id().ok_or(Problem::SignedOut)?, root, None);
+        let req = self
+            .state
+            .thread_request(root, true)
+            .ok_or(Problem::SignedOut)?;
         let reply = request(&mut self.server, req)
             .await
             .map_err(Problem::Unreachable)?;
-        api::parse_thread(&reply)?
-            .0
-            .ok_or_else(|| Problem::Unreachable("Missing thread".into()))
+        match self.state.apply_thread(root.to_owned(), &reply, false)? {
+            Some(thread) => Ok(thread),
+            None => self.state.thread_page.confirmed_thread(),
+        }
     }
 
     /// Open a workspace stream. Re-subscribing replaces the old stream.
     pub fn subscribe(&mut self) -> Result<(), Problem> {
+        self.events = None;
         let (tx, rx) = async_channel::bounded(2);
         self.state.subscribe(&self.server, move |event| {
             // Multiple hints only need one read. When the stream drops the
@@ -227,17 +232,31 @@ impl Client {
                 .events
                 .as_ref()
                 .ok_or_else(|| Problem::Refused("Subscribe first.".into()))?;
-            match events.recv().await {
-                Ok(live::Event::Opened(Some(token))) => self.server.token = Some(token),
-                Ok(live::Event::Typing) if !matches!(self.state.scope(), Scope::Space(_)) => {
-                    continue;
+            let first = events
+                .recv()
+                .await
+                .map_err(|_| Problem::Unreachable("Stream closed".into()))?;
+            // Drain only what was queued before the read. Hints arriving
+            // during the request must still wake the next call.
+            let mut refresh = false;
+            for event in std::iter::once(first).chain(events.try_recv().ok()) {
+                match event {
+                    live::Event::Opened(token) => {
+                        if let Some(token) = token {
+                            self.server.token = Some(token);
+                        }
+                        refresh = true;
+                    }
+                    live::Event::Typing => refresh |= matches!(self.state.scope(), Scope::Space(_)),
+                    live::Event::Closed => {
+                        return Err(Problem::Unreachable("Stream closed".into()));
+                    }
+                    live::Event::Changed => refresh = true,
                 }
-                Ok(live::Event::Closed) | Err(_) => {
-                    return Err(Problem::Unreachable("Stream closed".into()));
-                }
-                _ => {}
             }
-            return self.refresh().await;
+            if refresh {
+                return self.refresh().await;
+            }
         }
     }
 }

@@ -11,11 +11,6 @@
   },
   "redirects": [
     {
-      "source": "/demo",
-      "destination": "/app/index.html?sample=1",
-      "permanent": false
-    },
-    {
       "source": "/app",
       "missing": [{ "type": "query", "key": "sample" }],
       "destination": "/",

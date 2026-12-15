@@ -2,7 +2,7 @@
  * Stdio MCP bridge (`pronto-agent mcp <agent-id-or-config>`) combining:
  * 1. All Pronto Feed MCP tools (proxied to the workspace server's `/mcp` endpoint).
  * 2. Optional direct Zo Workspace tools (`zo_kb_*`, `zo_db_*`, `zo_function_*`, `zo_agent_*`)
- *    whenever `zoToken` + `workspaceId` are configured, giving local agents full Zo workspace context.
+ *    whenever `zoToken` + `workspaceId` are configured, giving local agents full Zo Cloud context.
  */
 import { createInterface } from "node:readline";
 import { ZO_INVOKE_PATH, zoInvocation } from "@zo-feed/contracts/zo";
@@ -37,7 +37,7 @@ function sharedCall(scope: SharedScope, name: string, raw: unknown) {
 const ZO_TOOLS = [
   {
     name: "zo_kb_list",
-    description: "List folders and files in the Zo workspace's Knowledge base at a path (e.g. '/workspace').",
+    description: "List folders and files in the Zo Cloud's Knowledge base at a path (e.g. '/workspace').",
     inputSchema: {
       type: "object",
       properties: { path: { type: "string", description: "Folder path, default '/workspace'." } },
@@ -46,7 +46,7 @@ const ZO_TOOLS = [
   },
   {
     name: "zo_kb_search",
-    description: "Search files in the Zo workspace's Knowledge base.",
+    description: "Search files in the Zo Cloud's Knowledge base.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -68,7 +68,7 @@ const ZO_TOOLS = [
   },
   {
     name: "zo_kb_write",
-    description: "Create a new Knowledge file in the Zo workspace.",
+    description: "Create a new Knowledge file in the Zo Cloud.",
     inputSchema: {
       type: "object",
       required: ["parent_path", "name", "content"],
@@ -82,12 +82,12 @@ const ZO_TOOLS = [
   },
   {
     name: "zo_db_list",
-    description: "List Postgres databases visible in this Zo workspace.",
+    description: "List Postgres databases visible in this Zo Cloud.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "zo_db_query",
-    description: "Run a read-only SQL query against a Zo workspace Postgres database.",
+    description: "Run a read-only SQL query against a Zo Cloud Postgres database.",
     inputSchema: {
       type: "object",
       required: ["database_id", "sql"],
@@ -101,12 +101,12 @@ const ZO_TOOLS = [
   },
   {
     name: "zo_function_list",
-    description: "List Zo Functions in this workspace.",
+    description: "List Zo Functions in this Zo Cloud.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "zo_function_invoke",
-    description: "Invoke a Zo Function in this workspace.",
+    description: "Invoke a Zo Function in this Zo Cloud.",
     inputSchema: {
       type: "object",
       required: ["function_id", "input"],
@@ -120,12 +120,12 @@ const ZO_TOOLS = [
   },
   {
     name: "zo_agent_list",
-    description: "List cloud Zo agents in this workspace.",
+    description: "List agents in this Zo Cloud.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "zo_agent_send",
-    description: "Send a message to a cloud Zo agent in this workspace to collaborate or delegate work.",
+    description: "Send a message to a cloud Zo agent in this Zo Cloud to collaborate or delegate work.",
     inputSchema: {
       type: "object",
       required: ["agent_id", "text"],
@@ -186,7 +186,7 @@ async function callRemoteMcp(config: AgentConfig, payload: JsonRpc, boundSpaceId
 }
 
 async function callZoTool(config: AgentConfig, name: string, args: Record<string, unknown>): Promise<unknown> {
-  if (!config.zoToken) throw new Error("Zo workspace token not configured on this agent.");
+  if (!config.zoToken) throw new Error("Zo Cloud token not configured on this agent.");
   switch (name) {
     case "zo_kb_list":
       return zoInvoke(config, "zo.kb.list", { path: String(args.path ?? "/workspace") }, { limit: 100 });
@@ -455,7 +455,7 @@ export function createStdioMcpSession(
             id: req.id ?? null,
             result: {
               isError: true,
-              content: [{ type: "text", text: "Workspace tools are disabled in guest-contained channel mode." }],
+              content: [{ type: "text", text: "Zo Cloud tools are disabled in guest-contained channel mode." }],
             },
           });
           return;

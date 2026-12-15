@@ -26,8 +26,37 @@ static PICTURES: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
+// Keep short requests independent of long-lived streams, media and uploads.
+// A stalled network must not create an unbounded number of sleeping threads.
+#[cfg(not(target_arch = "wasm32"))]
+struct Job {
+    url: String,
+    token: Option<String>,
+    request: Request,
+    done: Box<dyn FnOnce(Result<Reply, String>) + Send>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static REQUESTS: LazyLock<async_channel::Sender<Job>> = LazyLock::new(|| {
+    let (tx, rx) = async_channel::bounded::<Job>(64);
+    for _ in 0..6 {
+        let jobs = rx.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("zo-feed-request".into())
+            .spawn(move || {
+                while let Ok(job) = jobs.recv_blocking() {
+                    (job.done)(blocking(&job.url, &job.request, job.token.as_deref()));
+                }
+            })
+        {
+            eprintln!("zo-feed: couldn't start a request worker: {e}");
+        }
+    }
+    tx
+});
+
 /// Sends `request` to `server` and calls `done` with the reply (any status) or why there was
-/// none. Natively `done` runs on a worker thread; in the browser, on the main thread
+/// none. Natively `done` runs on a worker (immediately on overload); in the browser, on the main thread
 /// once `fetch` settles. Either way it should only hand the reply to the app (`AppHandle::update`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn send(
@@ -35,15 +64,14 @@ pub fn send(
     request: Request,
     done: impl FnOnce(Result<Reply, String>) + Send + 'static,
 ) {
-    let url = format!("{}{}", server.origin, request.path);
-    let token = server.token.clone();
-    let work = move || done(blocking(&url, &request, token.as_deref()));
-    // A short-lived thread per request: the feed sends a few a minute at most.
-    if let Err(e) = std::thread::Builder::new()
-        .name("zo-feed-request".into())
-        .spawn(work)
-    {
-        eprintln!("zo-feed: couldn't start a request: {e}");
+    let job = Job {
+        url: format!("{}{}", server.origin, request.path),
+        token: server.token.clone(),
+        request,
+        done: Box::new(done),
+    };
+    if let Err(error) = REQUESTS.try_send(job) {
+        (error.into_inner().done)(Err("Request queue unavailable. Try again.".into()));
     }
 }
 
@@ -104,6 +132,7 @@ async fn fetch(url: &str, request: &Request) -> Result<Reply, String> {
     let headers = web_sys::Headers::new().map_err(show)?;
     let init = web_sys::RequestInit::new();
     init.set_method(request.method);
+    init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(30_000)));
     // The page's own origin: its sign-in cookie goes along.
     init.set_credentials(web_sys::RequestCredentials::SameOrigin);
     if let Some(body) = &request.body {

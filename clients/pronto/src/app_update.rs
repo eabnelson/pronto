@@ -3,7 +3,7 @@
 //! `<sparkle:version>` against the running app's `Info.plist` (`CFBundleShortVersionString` /
 //! `CFBundleVersion`) and surfaces an update download indicator when a newer release exists.
 
-use crate::State;
+use crate::{State, product};
 
 /// Metadata for a newer Pronto release available to download.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ pub fn parse_appcast(xml: &str) -> Option<AvailableUpdate> {
         }
         let download_url = extract_enclosure_url(item)
             .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-            .unwrap_or_else(|| crate::modals::MAC_DOWNLOAD_URL.to_owned());
+            .unwrap_or_else(|| crate::settings::MAC_DOWNLOAD_URL.to_owned());
         let candidate = AvailableUpdate {
             version,
             build,
@@ -60,7 +60,12 @@ pub fn parse_appcast(xml: &str) -> Option<AvailableUpdate> {
         };
         let replace = match &best {
             None => true,
-            Some(prev) => is_newer(&candidate.version, candidate.build, &prev.version, prev.build),
+            Some(prev) => is_newer(
+                &candidate.version,
+                candidate.build,
+                &prev.version,
+                prev.build,
+            ),
         };
         if replace {
             best = Some(candidate);
@@ -105,7 +110,12 @@ fn parse_version_tuple(raw: &str) -> Vec<u64> {
 
 /// Returns `true` when `(remote_version, remote_build)` is strictly newer than
 /// `(local_version, local_build)`.
-pub fn is_newer(remote_version: &str, remote_build: u64, local_version: &str, local_build: u64) -> bool {
+pub fn is_newer(
+    remote_version: &str,
+    remote_build: u64,
+    local_version: &str,
+    local_build: u64,
+) -> bool {
     let rv = parse_version_tuple(remote_version);
     let lv = parse_version_tuple(local_version);
     if !rv.is_empty() && !lv.is_empty() {
@@ -152,25 +162,21 @@ pub fn current_app_version() -> (String, u64) {
     (env!("CARGO_PKG_VERSION").to_owned(), 0)
 }
 
-/// Checks `/download/appcast.xml` once on macOS and populates `s.available_update` if a newer
-/// release is published.
-pub fn check_for_updates(s: &mut State) {
+/// Check for a newer desktop release once per launch.
+pub fn check_for_updates(s: &State) {
     #[cfg(target_os = "macos")]
     {
-        if s.update_checked || rune::is_headless() {
+        if rune::is_headless() {
             return;
         }
         if crate::app_icon::is_next_channel() && std::env::var_os("ZO_FEED_CHECK_UPDATES").is_none()
         {
-            s.update_checked = true;
             return;
         }
-        let Some(net) = &s.net else {
+        let (Some(handle), Some(origin)) = (s.handle.clone(), s.origin()) else {
             return;
         };
-        s.update_checked = true;
-        let handle = net.handle.clone();
-        let origin = net.server.origin.trim_end_matches('/');
+        let origin = origin.trim_end_matches('/');
         let appcast_url = if origin.is_empty() {
             "https://pronto.ooo/download/appcast.xml".to_owned()
         } else {
@@ -189,7 +195,7 @@ pub fn check_for_updates(s: &mut State) {
                 return;
             }
             handle.update(move |s, _| {
-                s.available_update = Some(latest);
+                product(s).available_update = Some(latest);
             });
         });
     }
@@ -241,14 +247,14 @@ pub(crate) fn find_app_in_dir(
 /// Downloads the latest Pronto update into a private temporary directory, replaces the running
 /// `.app` bundle in place, and restarts Pronto to apply it (never saving into `~/Downloads`).
 pub fn install_update(s: &mut State) {
-    let Some(update) = s.available_update.clone() else {
+    let Some(update) = product(s).available_update.clone() else {
         return;
     };
-    if s.update_install.is_busy() {
+    if product(s).update_install.is_busy() {
         return;
     }
     let ver = update.version.clone();
-    s.update_install = UpdateInstallState::Downloading;
+    product(s).update_install = UpdateInstallState::Downloading;
     if ver.is_empty() {
         s.show_notice("Downloading Pronto update…");
     } else {
@@ -265,13 +271,13 @@ pub fn install_update(s: &mut State) {
             .and_then(|exe| app_bundle_from_exe(&exe));
         let Some(target_app) = target_app else {
             let msg = "Updates install automatically when running from Pronto.app.".to_owned();
-            s.update_install = UpdateInstallState::Failed(msg.clone());
+            product(s).update_install = UpdateInstallState::Failed(msg.clone());
             s.show_notice(msg);
             return;
         };
         let Some(target_parent) = target_app.parent().map(std::path::Path::to_path_buf) else {
             let msg = "Could not locate Pronto.app's folder.".to_owned();
-            s.update_install = UpdateInstallState::Failed(msg.clone());
+            product(s).update_install = UpdateInstallState::Failed(msg.clone());
             s.show_notice(msg);
             return;
         };
@@ -280,20 +286,17 @@ pub fn install_update(s: &mut State) {
                 "Cannot write to {} to update Pronto automatically.",
                 target_parent.display()
             );
-            s.update_install = UpdateInstallState::Failed(msg.clone());
+            product(s).update_install = UpdateInstallState::Failed(msg.clone());
             s.show_notice(msg);
             return;
         }
-        let handle = s
-            .handle
-            .clone()
-            .or_else(|| s.net.as_ref().map(|n| n.handle.clone()));
+        let handle = s.handle.clone();
         std::thread::spawn(move || {
             if let Err(err) = mac_install_and_restart(&update, &target_app, handle.as_ref())
                 && let Some(h) = handle
             {
                 h.update(move |s, _| {
-                    s.update_install = UpdateInstallState::Failed(err.clone());
+                    product(s).update_install = UpdateInstallState::Failed(err.clone());
                     s.show_notice(format!("Update failed: {err}"));
                 });
             }
@@ -424,7 +427,7 @@ fn mac_install_and_restart(
     if let Some(h) = handle {
         let ver = update.version.clone();
         h.update(move |s, _| {
-            s.update_install = UpdateInstallState::Installing;
+            product(s).update_install = UpdateInstallState::Installing;
             if ver.is_empty() {
                 s.show_notice("Installing Pronto update and restarting…");
             } else {
@@ -477,7 +480,13 @@ fn mac_install_and_restart(
             format!("could not create mount point: {e}")
         })?;
         let attach = Command::new("/usr/bin/hdiutil")
-            .args(["attach", "-nobrowse", "-noautoopen", "-readonly", "-mountpoint"])
+            .args([
+                "attach",
+                "-nobrowse",
+                "-noautoopen",
+                "-readonly",
+                "-mountpoint",
+            ])
             .arg(&mount_dir)
             .arg(&archive_path)
             .output()
@@ -524,7 +533,8 @@ fn mac_install_and_restart(
     let _ = std::fs::remove_file(&archive_path);
 
     // Sanity-check the staged bundle and clear any quarantine bit.
-    if !staged_app.join("Contents/Info.plist").is_file() || !staged_app.join("Contents/MacOS").is_dir()
+    if !staged_app.join("Contents/Info.plist").is_file()
+        || !staged_app.join("Contents/MacOS").is_dir()
     {
         cleanup_all(&work_dir, &staged_app);
         return Err("downloaded bundle is incomplete".to_owned());
@@ -568,7 +578,7 @@ rm -rf "$BACKUP" "$WORK" || true
         format!("could not write updater script: {e}")
     })?;
 
-    crate::mac_channels::stop_all_relays();
+    feed_ui::stop_all_relays();
     Command::new("/bin/sh")
         .arg(&script_path)
         .arg(pid.to_string())
@@ -631,10 +641,7 @@ mod tests {
             None
         );
 
-        let dir = std::env::temp_dir().join(format!(
-            "pronto-find-app-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("pronto-find-app-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Other.app")).unwrap();
         std::fs::create_dir_all(dir.join("Pronto.app")).unwrap();

@@ -14,7 +14,7 @@ export function renderAgentsHtml(): string {
 <title>Connected Agents — Pronto</title>
 ${renderOgMeta({
   title: "Connected Agents — Pronto",
-  description: "Connect local CLI agents or cloud MCP agents directly to your Pronto workspace.",
+  description: "Connect local CLI agents or cloud MCP agents directly to your Zo Cloud.",
   path: "/agents",
 })}
 <link rel="icon" href="/icon-light.png" media="(prefers-color-scheme: light)">
@@ -49,8 +49,8 @@ ${renderOgMeta({
     <a class="back" href="/">← Back to feed</a>
   </header>
   <h1>Connected Agents</h1>
-  <p class="muted">Connect local CLI agents (Claude Code, Codex, Gemini, OpenCode) or cloud MCP agents (Muse, ChatGPT, Hermes) directly to your workspace’s <code>/mcp</code> endpoint.</p>
-  <div id="app"><p class="muted">Loading workspace…</p></div>
+  <p class="muted">Connect local CLI agents (Claude Code, Codex, Gemini, OpenCode) or cloud MCP agents (Muse, ChatGPT, Hermes) directly to your Zo Cloud’s <code>/mcp</code> endpoint.</p>
+  <div id="app"><p class="muted">Loading Cloud…</p></div>
 </div>
 <script>
 (() => {
@@ -115,7 +115,7 @@ ${renderOgMeta({
     const s = await (await fetch("/api/session", { cache: "no-store" })).json();
     if (!s.signedIn) { el.innerHTML = "<p><a href='/api/auth/start?next=/agents'>Sign in with Zo</a> to manage connected agents.</p>"; return; }
     const ready = (s.workspaces || []).find((w) => w.ready);
-    if (!ready) { el.innerHTML = "<p>Set up a workspace first at <a href='/?setup=1'>pronto.ooo</a>.</p>"; return; }
+    if (!ready) { el.innerHTML = "<p>Set up a Zo Cloud first at <a href='/?setup=1'>pronto.ooo</a>.</p>"; return; }
     wsId = ready.id;
     render();
   }

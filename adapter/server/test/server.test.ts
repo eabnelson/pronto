@@ -241,7 +241,7 @@ describe("Spaces", () => {
     expect(await seen(jo)).toBeUndefined();
     expect((await refusal(post(jo, "Nowhere to post"))).message).toContain("haven't been added to a Space");
     // Only an owner hands out every Space, and an owner needs no handing.
-    expect((await refusal(everywhere(sam, "usr_jo", "editor"))).message).toContain("Only a workspace owner");
+    expect((await refusal(everywhere(sam, "usr_jo", "editor"))).message).toContain("Only a Cloud owner");
     expect((await refusal(everywhere(alex, "usr_alex", "editor"))).message).toContain("already edits every Space");
     await everywhere(alex, "usr_jo", "editor");
     await everywhere(alex, "agt_ledger", "viewer");
@@ -478,7 +478,7 @@ describe("sharing a Space", () => {
     // An agent given a place is also let call the server by itself.
     expect(groups.groups.grp_agents).toEqual(["agt_scout"]);
     // Being added to Home does not make Jo, in whose name its row was made, anything more than a Viewer.
-    expect((await refusal(share(jo, "usr_sam", "viewer"))).message).toContain("Only a workspace owner");
+    expect((await refusal(share(jo, "usr_sam", "viewer"))).message).toContain("Only a Cloud owner");
   });
 
   test("an agent does what a person in its place can", async () => {
@@ -515,7 +515,7 @@ describe("sharing a Space", () => {
     // What an owner alone decides stays theirs, and the guide says where the agent stands.
     expect(
       (await refusal(ask(scout, "cloud.access.everywhere.set", { actorId: "agt_scout", role: "editor" }))).message,
-    ).toContain("Only a workspace owner");
+    ).toContain("Only a Cloud owner");
     type Guide = {
       you: { everySpace: string | null };
       defaultSpaceId: string;
@@ -634,7 +634,7 @@ describe("Topics and tags", () => {
     ]);
     // A Topic is made of the workspace's tags and nothing else.
     expect((await refusal(call(sam, "cloud.topic.save", { name: "Food", tags: ["hungry"] }))).message).toBe(
-      "This workspace has no tag called “hungry”.",
+      "This Zo Cloud has no tag called “hungry”.",
     );
     await call(alex, "cloud.topic.delete", { topicId: topic.id });
     const after = await call<FeedState>(jo, "cloud.state.read", { mode: "latest" });
@@ -747,7 +747,7 @@ describe("Topics and tags", () => {
     const state = (await s.handle(alex, "cloud.state.read", { mode: "latest" })) as FeedState;
     expect(state.posts.find((p) => p.id === made.id)!.workspaceTags).toEqual([]);
     expect((await refusal(s.handle(alex, "cloud.tag.list", {}))).message).toBe(
-      "Zo didn't list the workspace's tags. Try again.",
+      "Zo didn't list the Cloud's tags. Try again.",
     );
   });
 });
@@ -834,6 +834,24 @@ describe("the envelope", () => {
       if (!first.ok || !first.digest) throw Error("Expected an initial digest");
       transactions = 0;
       expect(await read(first.digest)).toEqual({ ok: true, unchanged: true, digest: first.digest });
+      expect(transactions).toBe(1);
+      // My typing is invisible to me. Someone else's typing belongs only to the
+      // Space page, and must expire even if no other writes come in.
+      await writer.handle(sam, "studio.typing.set", { spaceId: "home" });
+      transactions = 0;
+      expect(await read(first.digest)).toHaveProperty("unchanged", true);
+      expect(transactions).toBe(1);
+      await reader.handle(alex, "studio.typing.set", { spaceId: "home" });
+      transactions = 0;
+      const pulse = await read(first.digest);
+      if (!pulse.ok || !pulse.digest) throw Error("Missing presence response");
+      if (request.actionId === "studio.state.read") {
+        expect(pulse).toHaveProperty("value.data.typing.names", ["Alex Rivera"]);
+        transactions = 0;
+        expect(await read(pulse.digest)).toHaveProperty("unchanged", true);
+      } else {
+        expect(pulse).toHaveProperty("unchanged", true);
+      }
       expect(transactions).toBe(1);
       expect(await read(first.digest, alex)).toHaveProperty("value");
       await writer.handle(alex, "cloud.post.react", {
@@ -1215,7 +1233,7 @@ describe("agents", () => {
     expect(brief).toContain("  - Orders (database, Zo id res_orders)");
     expect(brief).toContain(`[Sam Okafor, Post ${asked.id}] @scout update the countdown on the site #launch`);
     expect(brief).toContain("  points at: Launch site (website, Zo id res_launch_site, https://launch.example.test/)");
-    expect(brief).toContain("  workspace tags: launch, design");
+    expect(brief).toContain("  Cloud tags: launch, design");
     expect(brief).toContain("You are an Editor of this Space: you can read it and post in it.");
     expect(brief).toContain(`{"action": "cloud.state.read", "input": {"scopeId": "${id}", "limit": 30}}`);
     expect(brief).toContain('"action": "cloud.post.create"');
@@ -1776,6 +1794,43 @@ describe("notifications", () => {
 });
 
 describe("the change count", () => {
+  test("active readers share one change check for commits on another Function instance", async () => {
+    const { db, server: writer } = await createLocalServer({ everywhere: EVERYONE });
+    await writer.handle(alex, "cloud.bootstrap");
+    const before = await writer.changeMark();
+    await writer.handle(alex, "studio.post.create", { text: "Start the conversation" });
+    let queries = 0;
+    const ready = Promise.withResolvers<void>();
+    const reader = createServer({
+      db: {
+        ...db,
+        run: async (statements) => {
+          const result = await db.run(statements);
+          if (++queries === 3) ready.resolve();
+          return result;
+        },
+      },
+      directory: localDirectory(),
+      config: { workspaceId: LOCAL_WORKSPACE_ID },
+    });
+    const controller = new AbortController();
+    try {
+      const first = await reader.watchChanges(before, controller.signal);
+      expect(first.mark).not.toBe(before);
+      const waits = [
+        reader.watchChanges(first.mark, controller.signal),
+        reader.watchChanges(first.mark, controller.signal),
+      ];
+      await ready.promise;
+      await writer.handle(sam, "studio.post.create", { text: "From another instance" });
+      const current = await writer.changeMark();
+      for (const wait of waits) expect(await wait).toEqual({ mark: current, live: true });
+      expect(queries).toBe(4);
+    } finally {
+      controller.abort();
+    }
+  });
+
   test("live readers wake on commit and catch up after a missed wake or a reconnect", async () => {
     const { server: s, db } = await createLocalServer({ everywhere: EVERYONE });
     await s.handle(alex, "cloud.bootstrap");
@@ -2494,7 +2549,7 @@ describe("local and external MCP agents", () => {
     })) as { agent: { id: string; handle: string }; token: string };
 
     // Non-owners cannot manage connected agents.
-    expect((await refusal(s.handle(sam, "cloud.local_agent.list", {}))).message).toContain("Only a workspace owner");
+    expect((await refusal(s.handle(sam, "cloud.local_agent.list", {}))).message).toContain("Only a Cloud owner");
 
     // Without Space access, tagging records not_in_space rather than queueing.
     const homeId = (await readOn(s, alex)).homeId;

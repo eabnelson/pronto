@@ -16,9 +16,14 @@ pub fn start() {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn origin() -> Option<String> {
+fn params() -> Option<web_sys::UrlSearchParams> {
     let search = web_sys::window()?.location().search().ok()?;
-    (!search.contains("sample")).then(String::new)
+    web_sys::UrlSearchParams::new_with_str(&search).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn origin() -> Option<String> {
+    (!params()?.has("sample")).then(String::new)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -28,15 +33,10 @@ fn origin() -> Option<String> {
 
 #[cfg(target_arch = "wasm32")]
 fn initial_appearance() -> feed_ui::Appearance {
-    let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) else {
-        return feed_ui::Appearance::System;
-    };
-    if search.contains("theme=light") {
-        feed_ui::Appearance::Light
-    } else if search.contains("theme=dark") {
-        feed_ui::Appearance::Dark
-    } else {
-        feed_ui::Appearance::System
+    match params().and_then(|query| query.get("theme")).as_deref() {
+        Some("light") => feed_ui::Appearance::Light,
+        Some("dark") => feed_ui::Appearance::Dark,
+        _ => feed_ui::Appearance::System,
     }
 }
 

@@ -1014,7 +1014,7 @@ pub fn parts(
     let title = if is_edit {
         "Edit post".to_owned()
     } else if c.from_share {
-        "Share to Pronto".to_owned()
+        format!("Share to {}", s.layout.name)
     } else {
         "New post".to_owned()
     };
@@ -1263,7 +1263,7 @@ pub fn parts(
             text_input(&c.text, t.ty.body)
                 .key("composer/input")
                 .label("Post text")
-                .placeholder("What’s new? Type @ to tag someone, # to add a tag", t.muted)
+                .placeholder(format!("{} Type @ to tag someone, # to add a tag", s.layout.prompt), t.muted)
                 .color(t.text)
                 .spans(tag_spans(s, feed, &c.text.text, t))
                 .w_full()
@@ -2757,7 +2757,7 @@ pub(crate) fn make_video_preview(
     {
         let ext = mime_extension(mime);
         let path = std::env::temp_dir().join(format!(
-            "pronto-draft-video-{}-{local_id}.{ext}",
+            "feed-draft-video-{}-{local_id}.{ext}",
             std::process::id()
         ));
         if std::fs::write(&path, bytes).is_ok() {
@@ -3244,7 +3244,7 @@ mod tests {
 
     fn temp_test_dir(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "pronto-composer-test-{tag}-{}",
+            "feed-composer-test-{tag}-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);

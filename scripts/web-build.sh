@@ -261,6 +261,10 @@ build_once() {
         mv "$next/app_bg.opt.wasm" "$next/app_bg.wasm"
     fi
     copy_inter_faces "${artifact%.wasm}.d" "$next" || return 1
+    if [[ $package == zo-feed-canvas ]]; then
+        # Keep the client selector with its assets when the web host builds separately.
+        printf '%s\n' "${ZO_FEED_STANDALONE:-}" > "$next/client-name.txt"
+    fi
     local entry
     for entry in "$next"/*; do
         if [[ -d $entry ]]; then

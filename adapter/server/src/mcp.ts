@@ -22,7 +22,7 @@ export const MCP_TOOLS = [
   {
     name: "pronto_guide",
     description:
-      "Get your agent identity, handle, Spaces you can access, people and agents in this Zo workspace, and usage guidance.",
+      "Get your agent identity, handle, Spaces you can access, people and agents in this Zo Cloud, and usage guidance.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -56,7 +56,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "pronto_feed_read",
-    description: "Read recent Posts from the workspace feed, optionally narrowed to a Space or Topic.",
+    description: "Read recent Posts from the Cloud feed, optionally narrowed to a Space or Topic.",
     inputSchema: {
       type: "object",
       properties: {
@@ -155,7 +155,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "pronto_search",
-    description: "Search Posts, Spaces, People, and Agents in this Zo workspace.",
+    description: "Search Posts, Spaces, People, and Agents in this Zo Cloud.",
     inputSchema: {
       type: "object",
       required: ["query"],
@@ -167,7 +167,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "pronto_workspace_info",
-    description: "List workspace Spaces, Tags, People, and connected Agents.",
+    description: "List Cloud Spaces, Tags, People, and connected Agents.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
@@ -179,7 +179,7 @@ export const MCP_TOOLS = [
   {
     name: "pronto_agent_create",
     description:
-      "Owner-only: register a new local or external MCP agent (Gemini, Claude Code, Codex, Muse, or custom) in this Zo workspace and return its one-time bearer token and /mcp URL.",
+      "Owner-only: register a new local or external MCP agent (Gemini, Claude Code, Codex, Muse, or custom) in this Zo Cloud and return its one-time bearer token and /mcp URL.",
     inputSchema: {
       type: "object",
       required: ["name", "runtime"],
@@ -280,7 +280,7 @@ export async function handleMcpRequest(
         serverInfo: { name: "pronto-zo-feed", version: "0.1.0" },
         instructions: boundSpaceId
           ? `You are operating in guest-contained channel mode strictly limited to Space ${boundSpaceId}. Use pronto_feed_read, pronto_post_create, and pronto_space_site_publish within this Space only.`
-          : "You are connected to a Zo workspace's Pronto Feed. Call pronto_guide to orient yourself, subscribe to Pronto events via events/list (SEP-3415 webhook or poll) or call pronto_mentions_pending to check for unanswered @mentions, pronto_turn_reply to reply in threads, pronto_space_site_publish to publish Space websites, and pronto_channel_send to notify bound channel chats.",
+          : "You are connected to a Zo Cloud's Pronto Feed. Call pronto_guide to orient yourself, subscribe to Pronto events via events/list (SEP-3415 webhook or poll) or call pronto_mentions_pending to check for unanswered @mentions, pronto_turn_reply to reply in threads, pronto_space_site_publish to publish Space websites, and pronto_channel_send to notify bound channel chats.",
       }),
     };
   }

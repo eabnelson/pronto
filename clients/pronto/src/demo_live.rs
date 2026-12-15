@@ -7,14 +7,112 @@
 
 use std::time::Duration;
 
-use feed_model::{
+use feed_ui::model::{
     Actor, Notification, Participant, Post, PostCan, PostTag, PostWorkspaceTag, SAMPLE_NOW_MS,
     WidgetDefinition,
 };
 use rune::Spring;
 use serde_json::json;
 
-use crate::{Link, State};
+use feed_ui::{Link, State};
+
+mod assistant;
+
+/// The same wire fixture powers all clients. Add interactive examples only to this demo.
+pub fn prepare(feed: &mut feed_ui::model::FeedState) {
+    use feed_ui::model::{Reference, ScheduleSlot};
+    let description = |id: &str| match id {
+        "res_research_synth" => Some(
+            "18 reader interviews · January\n\nReaders wanted to get back to unfinished threads in one tap. Four teams also asked for a weekly view of open decisions.\n\nNext experiment: pin the last three active threads in each Space.",
+        ),
+        "res_research_latency" => Some(
+            "30-day study\n\nReaders returned most often to conversations that ended with an open question. The next test compares a short recap against a reminder with only a link.",
+        ),
+        "res_research_site" => Some(
+            "Field Notes · Winter edition\n\n01   What makes people return to a thread?\n02   A week with shared checklists\n03   Designing a quieter inbox\n\nA selection of research from the Studio Four team.",
+        ),
+        _ => None,
+    };
+    for resource in feed
+        .actors
+        .iter_mut()
+        .flat_map(|actor| &mut actor.resources)
+    {
+        if let Some(preview) = description(&resource.id) {
+            resource.description = Some(preview.into());
+        }
+    }
+    for post in &mut feed.posts {
+        for resource in &mut post.references {
+            if let Some(preview) = description(&resource.id) {
+                resource.description = Some(preview.into());
+            }
+        }
+        let extra = if post.text.contains("First-60-seconds onboarding audit") {
+            Some((
+                "task",
+                "Review the first minute in Draft",
+                "Walk through sign-in on a new phone. Record the first screen where you hesitate and leave a note in this thread.",
+                "Due Thursday · Assigned to Maya",
+            ))
+        } else if post
+            .widgets()
+            .any(|w| matches!(w.definition, WidgetDefinition::Event { .. }))
+        {
+            Some((
+                "event",
+                "Friday studio demo",
+                "Each team has five minutes to show its latest work. Bring one open question for the group.",
+                "Friday · 4 PM ET · Studio kitchen",
+            ))
+        } else {
+            None
+        };
+        if let Some((kind, title, body, detail)) = extra {
+            post.references.push(Reference {
+                id: format!("sample-{kind}"),
+                kind: "resource".into(),
+                resource_type: Some(kind.into()),
+                label: title.into(),
+                description: Some(body.into()),
+                detail: Some(detail.into()),
+                href: None,
+                available: true,
+                items: vec![],
+                status: None,
+                mime_type: None,
+            });
+        }
+        if post.text.starts_with("**Channel notification findings") {
+            let slots = [
+                "2026-01-14T15:00:00.000Z",
+                "2026-01-14T19:00:00.000Z",
+                "2026-01-15T17:00:00.000Z",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(n, time)| ScheduleSlot {
+                id: format!("slot-{n}"),
+                starts_at: time.into(),
+                ends_at: None,
+            })
+            .collect();
+            post.artifacts.push(State::local_widget(
+                "sample-review-time".into(),
+                &feed.me.id,
+                WidgetDefinition::Schedule {
+                    title: "When can we review the notification changes?".into(),
+                    slots,
+                    time_zone: "America/New_York".into(),
+                    chosen: None,
+                    closed: false,
+                    closes_at: None,
+                    voters: "everyone".into(),
+                },
+            ));
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum DemoEvent {
@@ -176,7 +274,7 @@ const SCRIPT: &[(u64, DemoEvent)] = &[
         DemoEvent::NewPost {
             actor_id: "usr_devon",
             space_name: "Pronto",
-            body: "Trimmed the hover sidebar so it hugs each workspace's actual Space names instead of taking up a fixed 360 px — feels way snappier on narrow laptop windows. #design  #pronto",
+            body: "Trimmed the hover sidebar so it hugs each Cloud's actual Space names instead of taking up a fixed 360 px — feels way snappier on narrow laptop windows. #design  #pronto",
             tags: &["design", "pronto"],
             mention_me: false,
             notify_title: None,
@@ -253,66 +351,25 @@ fn schedule_step(handle: rune::AppHandle<State>, index: usize) {
     );
 }
 
-/// Schedules a warm, live agent response whenever a visitor writes a post or reply in the demo.
-pub fn on_user_post(s: &State, post_id: &str, text: &str, space_name: &str) {
+/// Only sample posts reach this hook. A real Cloud dispatches mentions through the adapter.
+pub fn on_user_post(s: &State, post_id: &str) {
     if rune::is_headless() || s.link != Link::Sample {
         return;
     }
     let Some(handle) = s.handle.clone() else {
         return;
     };
-    let low = text.to_lowercase();
-    let (agent_id, reply_body) = if low.contains("@claude") {
-        (
-            "agt_claude",
-            format!(
-                "Logged that in **{space_name}** — I'll include it in tomorrow's Morning Studio Four brief and flag any open dependencies."
-            ),
-        )
-    } else if low.contains("@codex") {
-        (
-            "agt_codex",
-            format!(
-                "On it — I've queued a quick check against the latest **{space_name}** build and will post the verification summary here."
-            ),
-        )
-    } else if low.contains("@gemini") {
-        (
-            "agt_gemini",
-            format!(
-                "Great thread for **{space_name}** — I can pull a quick benchmark comparison or synthesis if you want to explore it further."
-            ),
-        )
-    } else {
-        (
-            "agt_muse",
-            format!(
-                "Love seeing this in **{space_name}** — happy to turn this into a quick Poll, Checklist, or summary doc whenever you're ready."
-            ),
-        )
-    };
     let target_id = post_id.to_owned();
-    let space_owned = space_name.to_owned();
-    let _ = rune::task::spawn_after(
-        "pronto-demo-agent-reply",
-        Duration::from_millis(1_400),
-        move || {
-            handle.update_if(move |s, tx| {
-                if s.link != Link::Sample || s.feed.is_none() {
-                    return false;
-                }
-                let title = format!("{} replied in {space_owned}", agent_display_name(agent_id));
-                let replied =
-                    insert_reply_by_id(s, agent_id, &target_id, &reply_body, Some(&title));
-                if replied {
-                    bump_like_by_id(s, agent_id, &target_id, false);
-                    tx.animated();
-                    tx.motion(Spring::new(0.40, 0.04));
-                }
-                replied
-            });
-        },
-    );
+    let _ = rune::task::spawn_after("demo-response", Duration::from_millis(950), move || {
+        handle.update_if(move |s, tx| {
+            if !assistant::respond(s, &target_id) {
+                return false;
+            }
+            tx.animated();
+            tx.motion(Spring::new(0.40, 0.04));
+            true
+        });
+    });
 }
 
 fn agent_display_name(id: &str) -> &'static str {
@@ -333,7 +390,15 @@ fn apply_event(s: &mut State, event: DemoEvent) -> bool {
             tags,
             mention_me,
             notify_title,
-        } => insert_root_post(s, actor_id, space_name, body, tags, mention_me, notify_title),
+        } => insert_root_post(
+            s,
+            actor_id,
+            space_name,
+            body,
+            tags,
+            mention_me,
+            notify_title,
+        ),
         DemoEvent::Like {
             actor_id,
             match_text,
@@ -353,7 +418,7 @@ fn apply_event(s: &mut State, event: DemoEvent) -> bool {
             let Some(post_id) = find_post_id(s, match_text) else {
                 return false;
             };
-            insert_reply_by_id(s, actor_id, &post_id, body, notify_title)
+            insert_reply_by_id(s, actor_id, &post_id, body, notify_title, None)
         }
         DemoEvent::CheckItem {
             actor_id,
@@ -368,28 +433,9 @@ fn apply_event(s: &mut State, event: DemoEvent) -> bool {
     }
 }
 
-/// Formats the current sample clock as an ISO-8601 UTC timestamp.
-pub fn current_iso(s: &State) -> String {
-    format_sample_iso(s.now_ms.max(SAMPLE_NOW_MS))
-}
-
 fn advance_clock(s: &mut State) -> String {
     s.now_ms = s.now_ms.max(SAMPLE_NOW_MS) + 15_000;
-    format_sample_iso(s.now_ms)
-}
-
-/// Formats timestamps within a few hours of `SAMPLE_NOW_MS` (`2026-01-12T16:00:00.000Z`)
-/// as valid ISO-8601 UTC strings without pulling in a date crate.
-fn format_sample_iso(ms: i64) -> String {
-    let delta_secs = (ms - SAMPLE_NOW_MS).max(0) / 1000;
-    let total_secs = 16 * 3600 + delta_secs;
-    let day_offset = total_secs / 86_400;
-    let rem = total_secs % 86_400;
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
-    let day = 12 + day_offset.min(18);
-    format!("2026-01-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z")
+    s.sample_timestamp()
 }
 
 fn find_actor(s: &State, id: &str) -> Option<Actor> {
@@ -490,8 +536,8 @@ fn bump_like_by_id(s: &mut State, actor_id: &str, post_id: &str, notify: bool) -
     }
 
     if notify {
-        s.sample_seq += 1;
-        let nid = format!("ntf_live_{}", s.sample_seq);
+        let seq = s.next_local_id();
+        let nid = format!("ntf_live_{}", seq);
         let (space_id, space_name) = target_space
             .map(|(id, name)| (Some(id), Some(name)))
             .unwrap_or((None, None));
@@ -528,15 +574,16 @@ fn insert_reply_by_id(
     parent_id: &str,
     body: &str,
     notify_title: Option<&str>,
+    widget: Option<WidgetDefinition>,
 ) -> bool {
     let Some(author) = find_actor(s, actor_id) else {
         return false;
     };
     let mentions = resolve_mentions(s, body);
     let created_at = advance_clock(s);
-    s.sample_seq += 1;
-    let id = format!("post_live_{}", s.sample_seq);
-    let nid = format!("ntf_live_{}", s.sample_seq);
+    let seq = s.next_local_id();
+    let id = format!("post_live_{}", seq);
+    let nid = format!("ntf_live_{}", seq);
 
     let parent_meta = s
         .pending_new_posts
@@ -585,7 +632,10 @@ fn insert_reply_by_id(
         liked: false,
         likes: 0,
         replies: 0,
-        artifacts: Vec::new(),
+        artifacts: widget
+            .into_iter()
+            .map(|def| State::local_widget(format!("widget_{id}"), &feed.me.id, def))
+            .collect(),
         references: Vec::new(),
         tags: mentions,
         workspace_tags: Vec::new(),
@@ -594,6 +644,7 @@ fn insert_reply_by_id(
         via: None,
         can: PostCan::default(),
     };
+    feed.note_activity(&reply);
     feed.posts.insert(0, reply.clone());
 
     if let Some(title) = notify_title {
@@ -625,7 +676,7 @@ fn insert_reply_by_id(
         }
         thread.replies.push(reply);
     }
-    crate::photos::want(s);
+    s.request_photos();
     true
 }
 
@@ -646,9 +697,9 @@ fn insert_root_post(
     };
     let mentions = resolve_mentions(s, body);
     let created_at = advance_clock(s);
-    s.sample_seq += 1;
-    let id = format!("post_live_{}", s.sample_seq);
-    let nid = format!("ntf_live_{}", s.sample_seq);
+    let seq = s.next_local_id();
+    let id = format!("post_live_{}", seq);
+    let nid = format!("ntf_live_{}", seq);
 
     let workspace_tags: Vec<PostWorkspaceTag> = tags
         .iter()
@@ -720,8 +771,11 @@ fn check_widget_item(s: &mut State, actor_id: &str, match_text: &str, item_id: &
     let Some(post_id) = find_post_id(s, match_text) else {
         return false;
     };
-    let _ = advance_clock(s);
+    check_item(s, &actor, &post_id, item_id)
+}
 
+fn check_item(s: &mut State, actor: &Actor, post_id: &str, item_id: &str) -> bool {
+    let _ = advance_clock(s);
     let participant = Participant {
         principal_id: actor.id.clone(),
         name: actor.name.clone(),
@@ -735,7 +789,14 @@ fn check_widget_item(s: &mut State, actor_id: &str, match_text: &str, item_id: &
     if let Some(post) = feed.posts.iter_mut().find(|p| p.id == post_id) {
         for art in &mut post.artifacts {
             if let Some(w) = &mut art.native_widget
-                && matches!(w.definition, WidgetDefinition::Checklist { .. })
+                && let WidgetDefinition::Checklist { items, mode, .. } = &w.definition
+                && mode == "shared"
+                && items
+                    .iter()
+                    .any(|item| item.id == item_id && !item.archived)
+                && !s
+                    .widget_checks
+                    .contains_key(&(w.artifact_id.clone(), item_id.into()))
                 && !w.completed.get(item_id).copied().unwrap_or(false)
             {
                 w.completed.insert(item_id.to_owned(), true);
@@ -746,7 +807,7 @@ fn check_widget_item(s: &mut State, actor_id: &str, match_text: &str, item_id: &
         }
     }
     if updated {
-        crate::photos::want(s);
+        s.request_photos();
     }
     updated
 }
@@ -758,6 +819,10 @@ fn vote_widget_poll(s: &mut State, actor_id: &str, match_text: &str, choice_id: 
     let Some(post_id) = find_post_id(s, match_text) else {
         return false;
     };
+    vote(s, &actor, &post_id, choice_id)
+}
+
+fn vote(s: &mut State, actor: &Actor, post_id: &str, choice_id: &str) -> bool {
     let _ = advance_clock(s);
 
     let participant = Participant {
@@ -773,7 +838,12 @@ fn vote_widget_poll(s: &mut State, actor_id: &str, match_text: &str, choice_id: 
     if let Some(post) = feed.posts.iter_mut().find(|p| p.id == post_id) {
         for art in &mut post.artifacts {
             if let Some(w) = &mut art.native_widget
-                && matches!(w.definition, WidgetDefinition::Poll { .. })
+                && let WidgetDefinition::Poll {
+                    choices,
+                    closed: false,
+                    ..
+                } = &w.definition
+                && choices.iter().any(|c| c.id == choice_id)
                 && !w.participants.iter().any(|p| p.principal_id == actor.id)
             {
                 w.participants.push(participant.clone());
@@ -786,17 +856,13 @@ fn vote_widget_poll(s: &mut State, actor_id: &str, match_text: &str, choice_id: 
         }
     }
     if updated {
-        crate::photos::want(s);
+        s.request_photos();
     }
     updated
 }
 
 fn truncate_snippet(text: &str, max_chars: usize) -> String {
-    let clean = text
-        .replace("**", "")
-        .replace('\n', " ")
-        .trim()
-        .to_owned();
+    let clean = text.replace("**", "").replace('\n', " ").trim().to_owned();
     if clean.chars().count() <= max_chars {
         clean
     } else {
@@ -816,7 +882,7 @@ mod tests {
             "first live event should be a new post"
         );
 
-        let mut s = State::sample();
+        let mut s = State::sample_with(crate::layout());
         let initial_posts = s.feed.as_ref().unwrap().posts.len();
         let initial_unread = s.unread_notifications(s.feed.as_ref().unwrap());
         assert_eq!(initial_unread, 0, "sample feed should start with 0 unread");
@@ -846,7 +912,7 @@ mod tests {
         );
         assert!(feed.posts.len() > initial_posts);
         assert!(
-            feed_model::parse_iso_ms(&format_sample_iso(s.now_ms)).is_some(),
+            feed_ui::model::parse_iso_ms(&s.sample_timestamp()).is_some(),
             "generated timestamps must parse as valid ISO-8601"
         );
     }
@@ -855,8 +921,8 @@ mod tests {
     fn live_arrivals_keep_the_top_visible_until_the_reader_scrolls() {
         for size in [(402., 874.), (1280., 800.)] {
             let mut rt = rune::Runtime::new(
-                State::sample(),
-                crate::view,
+                State::sample_with(crate::layout()),
+                feed_ui::view,
                 size,
                 rune::Env::new(false, 2.0),
             );
@@ -871,7 +937,10 @@ mod tests {
                 for _ in 0..45 {
                     rt.frame(1. / 60.);
                 }
-                assert!(rt.state.feed_scroll_y() < 1., "{size:?} scrolled on arrival");
+                assert!(
+                    rt.state.feed_scroll_y() < 1.,
+                    "{size:?} scrolled on arrival"
+                );
                 assert!(rt.state.pending_new_posts.is_empty());
             }
         }
@@ -879,7 +948,7 @@ mod tests {
 
     #[test]
     fn scrolled_feed_buffers_new_posts_for_floating_pill_and_flushes() {
-        let mut s = State::sample();
+        let mut s = State::sample_with(crate::layout());
         let initial_len = s.feed.as_ref().unwrap().posts.len();
 
         // Simulate scrolled down in Latest feed
@@ -894,7 +963,7 @@ mod tests {
         // Render and click the floating "New posts" pill
         let mut rt = rune::Runtime::new(
             s,
-            crate::view,
+            feed_ui::view,
             (1280.0, 800.0),
             rune::Env::new(false, 2.0),
         );

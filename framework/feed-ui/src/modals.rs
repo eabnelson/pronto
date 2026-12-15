@@ -193,7 +193,7 @@ impl CreatedAgentSetup {
                     "mcp"
                 };
                 format!(
-                    "Set up Pronto as {} by following {origin}/agent-setup.md#{anchor}.\n\n\
+                    "Connect to this Zo Cloud as {} by following {origin}/agent-setup.md#{anchor}.\n\n\
                      MCP URL: {mcp_url}\n\
                      Authorization header: Bearer {}\n\n\
                      Once connected, call pronto_guide, check pronto_mentions_pending, and set up a recurring 1-minute task to check pronto_mentions_pending and answer any @mentions with pronto_turn_reply.",
@@ -362,7 +362,7 @@ impl SetupChannelState {
             channel_id: None,
             kind: ChannelKind::IMessage,
             name: TextEdit::new(ChannelKind::IMessage.label()),
-            trigger_tag: TextEdit::new("@pronto"),
+            trigger_tag: TextEdit::new(feed_client::DEFAULT_CHANNEL_TRIGGER),
             agent_id: default_agent_id,
             fallback_agent_id: None,
             slack_bot_token: TextEdit::new(""),
@@ -448,7 +448,8 @@ pub enum Modal {
     SharePost {
         post_id: String,
     },
-    NativeApp,
+    Client(crate::Dialog),
+    ResourcePreview(feed_model::SpaceResource),
     Media {
         items: Vec<MediaItem>,
         index: usize,
@@ -696,13 +697,37 @@ pub fn overlay(
             contact_detail,
         } => link_channel_contact_dialog(s, feed, contact_id, contact_name, contact_detail, t, vp),
         Modal::SharePost { post_id } => share_post_dialog(s, feed, post_id, t, vp),
-        Modal::NativeApp => native_app_dialog(t, vp),
+        Modal::Client(render) => render(t, vp),
+        Modal::ResourcePreview(resource) => {
+            let (kind, glyph) = ui_kit::zo_resource_meta(Some(&resource.resource_type));
+            let mut content = col()
+                .key("resource/preview")
+                .w_full()
+                .gap(14.)
+                .child(
+                    row()
+                        .gap(8.)
+                        .center_y()
+                        .child(icon(glyph, 18.).color(t.link))
+                        .child(text(kind).font(t.ty.small_strong).color(t.link)),
+                )
+                .child(
+                    text(resource.label.clone())
+                        .font(t.ty.title)
+                        .color(t.text)
+                        .wrap(),
+                );
+            if let Some(body) = &resource.description {
+                content = content.child(text(body.clone()).font(t.ty.body).color(t.text).wrap());
+            }
+            if let Some(detail) = &resource.detail {
+                content = content.child(text(detail.clone()).font(t.ty.small).color(t.muted).wrap());
+            }
+            dialog_shell("Sample preview", 460., vp, t, content, None)
+        }
         Modal::Media { items, index } => media_lightbox(s, items, *index, vp, t),
     }
 }
-
-pub const MAC_DOWNLOAD_URL: &str = "https://pronto.ooo/download";
-pub const IOS_TESTFLIGHT_URL: &str = "https://testflight.apple.com/join/MqxUvxr3";
 
 fn share_post_dialog(
     s: &State,
@@ -935,8 +960,8 @@ fn share_post_dialog(
             let sub = res
                 .resource_type
                 .as_deref()
-                .map(|rt| format!("Open {rt} in your Zo workspace"))
-                .unwrap_or_else(|| "Open in your Zo workspace".to_owned());
+                .map(|rt| format!("Open {rt} in your Zo Cloud"))
+                .unwrap_or_else(|| "Open in your Zo Cloud".to_owned());
             zo_targets.push((label, sub, href.to_owned(), false));
         }
     }
@@ -946,7 +971,7 @@ fn share_post_dialog(
             .find(|a| !a.url.is_empty() && crate::download::open_original_url(s, &a.url).is_some())
     {
         let sub = if first_zo_att.name.trim().is_empty() {
-            "Open original in your Zo workspace".to_owned()
+            "Open original in your Zo Cloud".to_owned()
         } else {
             format!("Open {} in Zo", first_zo_att.name.trim())
         };
@@ -1115,169 +1140,6 @@ fn share_post_dialog(
     );
 
     dialog_shell("Share", 440.0, vp, t, body, None)
-}
-
-fn native_app_dialog(t: &Theme, vp: Viewport) -> El {
-    let mac_card = row()
-        .w_full()
-        .padding(16.0)
-        .gap(14.0)
-        .center_y()
-        .radius(16.0)
-        .continuous_corners()
-        .fill(t.canvas)
-        .border(1.0, t.line)
-        .child(
-            row()
-                .size(42.0, 42.0)
-                .radius(12.0)
-                .continuous_corners()
-                .center()
-                .fill(t.raised)
-                .child(icon(&glyphs::MAC, 22.0).color(t.text)),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text("Pronto for Mac").font(t.ty.name).color(t.text))
-                .child(
-                    text("macOS 14+ · Native app with built-in iMessage & WhatsApp channels")
-                        .font(t.ty.small)
-                        .color(t.muted)
-                        .wrap(),
-                ),
-        )
-        .child(
-            row()
-                .key("native-app/download-mac")
-                .h(36.0)
-                .px(14.0)
-                .gap(7.0)
-                .center()
-                .radius(10.0)
-                .continuous_corners()
-                .fill(t.text)
-                .role("button")
-                .label("Download Pronto for Mac")
-                .focusable(true)
-                .on_press_tx(|s: &mut State, tx| {
-                    tx.open_url(MAC_DOWNLOAD_URL).ok();
-                    s.show_notice("Opening Pronto for Mac download…");
-                })
-                .child(icon(&glyphs::DOWNLOAD, 15.0).color(t.canvas))
-                .child(
-                    text("Download")
-                        .font(t.ty.small_strong)
-                        .color(t.canvas),
-                ),
-        );
-
-    let ios_header = row()
-        .w_full()
-        .gap(14.0)
-        .center_y()
-        .child(
-            row()
-                .size(42.0, 42.0)
-                .radius(12.0)
-                .continuous_corners()
-                .center()
-                .fill(t.raised)
-                .child(icon(&glyphs::PHONE, 22.0).color(t.text)),
-        )
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text("Pronto for iOS").font(t.ty.name).color(t.text))
-                .child(
-                    text("iPhone & iPad via TestFlight · Includes iOS Share Extension")
-                        .font(t.ty.small)
-                        .color(t.muted)
-                        .wrap(),
-                ),
-        )
-        .child(
-            row()
-                .key("native-app/download-ios")
-                .h(36.0)
-                .px(14.0)
-                .gap(7.0)
-                .center()
-                .radius(10.0)
-                .continuous_corners()
-                .fill(t.raised)
-                .border(1.0, t.line)
-                .role("button")
-                .label("Download Pronto for iOS on TestFlight")
-                .focusable(true)
-                .on_press_tx(|s: &mut State, tx| {
-                    tx.open_url(IOS_TESTFLIGHT_URL).ok();
-                    s.show_notice("Opening Pronto on TestFlight…");
-                })
-                .child(icon(&glyphs::DOWNLOAD, 15.0).color(t.text))
-                .child(
-                    text("TestFlight")
-                        .font(t.ty.small_strong)
-                        .color(t.text),
-                ),
-        );
-
-    let ios_qr = row()
-        .w_full()
-        .pt(12.0)
-        .gap(14.0)
-        .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(crate::qr::qr_card(IOS_TESTFLIGHT_URL, 96.0, t))
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    text("Scan with your iPhone")
-                        .font(t.ty.small_strong)
-                        .color(t.text),
-                )
-                .child(
-                    text("Point your camera at this QR code to open the Pronto TestFlight invite directly on iOS.")
-                        .font(t.ty.small)
-                        .color(t.muted)
-                        .wrap(),
-                ),
-        );
-
-    let ios_card = col()
-        .w_full()
-        .padding(16.0)
-        .gap(12.0)
-        .radius(16.0)
-        .continuous_corners()
-        .fill(t.canvas)
-        .border(1.0, t.line)
-        .child(ios_header)
-        .child(ios_qr);
-
-    let body = col()
-        .w_full()
-        .gap(12.0)
-        .child(
-            text("Download Pronto natively on Mac or iPhone. Sign in with Zo on either device or pair with a one-time approval code.")
-                .font(t.ty.small)
-                .color(t.muted)
-                .wrap(),
-        )
-        .child(mac_card)
-        .child(ios_card);
-
-    dialog_shell("Native app", 500.0, vp, t, body, None)
 }
 
 fn space_editor_dialog(ed: &SpaceEditorState, t: &Theme, vp: Viewport) -> El {
@@ -1564,13 +1426,13 @@ fn topic_editor_dialog(
 
     if s.workspace_tags_loading {
         body = body.child(
-            text("Loading the workspace’s tags…")
+            text("Loading the Cloud’s tags…")
                 .font(t.ty.small)
                 .color(t.muted),
         );
     } else if s.workspace_tags.is_empty() {
         body = body.child(
-            text("This workspace has no tags yet. Make a tag in Zo by tagging a file, Website, or resource with it.")
+            text("This Zo Cloud has no tags yet. Make a tag in Zo by tagging a file, Website, or resource with it.")
                 .font(t.ty.small)
                 .color(t.muted)
                 .wrap(),
@@ -1776,7 +1638,7 @@ fn space_people_dialog(
                 }
                 if let Some(g) = given {
                     notes.push(match g {
-                        "owner" => "Workspace owner",
+                        "owner" => "Cloud owner",
                         "maker" => "Made this Space",
                         "everywhere" if role == "editor" => "Edits all Spaces",
                         "everywhere" => "Views all Spaces",
@@ -1969,7 +1831,7 @@ fn actor_spaces_dialog(
         body = body.child(text(err.clone()).font(t.ty.small).color(t.danger).wrap());
     } else if let Some(places) = &s.actor_access {
         let intro = if places.owner {
-            format!("{actor_name} is a workspace owner, and owners edit every Space.")
+            format!("{actor_name} is a Cloud owner, and owners edit every Space.")
         } else {
             format!(
                 "What {actor_name} can edit and view. Viewing is reading and liking; editing is also posting and replying{}.",
@@ -2523,7 +2385,7 @@ fn composer_phone_sheet(p: composer::ComposerParts, vp: Viewport, t: &Theme) -> 
     backdrop
 }
 
-fn dialog_shell(
+pub fn dialog_shell(
     title: &str,
     max_w: f32,
     vp: Viewport,
@@ -2649,10 +2511,7 @@ fn dialog_shell_with_overlays(
 }
 
 fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewport) -> El {
-    let app_origin = s
-        .net
-        .as_ref()
-        .map_or("https://pronto.ooo", |net| net.server.origin.as_str());
+    let app_origin = s.origin().unwrap_or("https://feed.example.test");
 
     if let Some(setup) = &st.created {
         let instructions = setup.instructions(app_origin);
@@ -2664,7 +2523,7 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
                 text(if setup.runtime.is_local() {
                     "Run this on your own machine. Keep the one-time token private.".to_owned()
                 } else {
-                    format!("Send these instructions to {} (@{}) to connect it to this workspace. This token is shown once.", setup.name, setup.handle)
+                    format!("Send these instructions to {} (@{}) to connect it to this Zo Cloud. This token is shown once.", setup.name, setup.handle)
                 })
                 .font(t.ty.small)
                 .color(t.muted)
@@ -2897,8 +2756,8 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
                         .child(text("Zo owner access").font(t.ty.small_strong).color(t.text))
                         .child(text(match (st.owner_access, st.runtime) {
                             (false, _) => "All requests run without your Zo sign-in.",
-                            (true, AgentRuntime::Gemini) => "Only your direct Pronto posts and replies can use this agent.",
-                            (true, _) => "Only your direct Pronto posts and replies get owner access. Channel messages and other people’s requests run in separate, contained sessions.",
+                            (true, AgentRuntime::Gemini) => "Only your direct posts and replies can use this agent.",
+                            (true, _) => "Only your direct posts and replies get owner access. Channel messages and other people’s requests run in separate, contained sessions.",
                         }).font(t.ty.small).color(t.muted).wrap()),
                 ),
         );
@@ -3176,7 +3035,7 @@ fn setup_channel_dialog(
                                 .single_line()
                                 .max_len(32)
                                 .label("Trigger tag")
-                                .placeholder("@pronto", t.muted)
+                                .placeholder(feed_client::DEFAULT_CHANNEL_TRIGGER, t.muted)
                                 .color(t.text)
                                 .w_full()
                                 .on_edit(|s: &mut State| match &mut s.modal {
@@ -3432,7 +3291,7 @@ pub(crate) fn imessage_mac_panel(
             format!("Connected on {remote_name}")
         };
         let subline = if running_local {
-            "iMessage is running directly inside Pronto.app on this Mac.".into()
+            "iMessage is running directly inside this app on this Mac.".into()
         } else {
             format!(
                 "iMessage is already set up and active on {remote_name}. No setup is needed on this Mac."
@@ -3584,7 +3443,7 @@ fn imessage_mac_checklist(
         ))
         .child(action_chip(
             &format!("imsg/{channel_id}/reveal-app"),
-            "Reveal Pronto.app",
+            "Reveal app in Finder",
             false,
             t,
             |s| s.reveal_app_in_finder(),
@@ -3622,9 +3481,9 @@ fn imessage_mac_checklist(
         )
         .child(
             text(if fda {
-                "Pronto can read your local Messages database and Contacts."
+                "This app can read your local Messages database and Contacts."
             } else {
-                "Open Full Disk Access, then drag Pronto.app from Finder into the list (and relaunch if macOS asks)."
+                "Open Full Disk Access, then drag this app from Finder into the list (and relaunch if macOS asks)."
             })
             .font(t.ty.small)
             .color(t.muted)
@@ -3655,9 +3514,9 @@ fn imessage_mac_checklist(
         )
         .child(
             text(if auto_ok {
-                "Pronto is allowed to send agent replies back through Messages."
+                "This app is allowed to send agent replies back through Messages."
             } else {
-                "Lets Pronto deliver agent replies into your iMessage threads."
+                "Lets this app deliver agent replies into your iMessage threads."
             })
             .font(t.ty.small)
             .color(t.muted)
@@ -3721,7 +3580,7 @@ fn imessage_mac_checklist(
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text("3 · Run iMessage in Pronto")
+                    text("3 · Run iMessage in this app")
                         .font(t.ty.small_strong)
                         .color(t.text)
                         .grow(1.0),
@@ -3730,11 +3589,11 @@ fn imessage_mac_checklist(
         )
         .child(
             text(if running_local {
-                "iMessage relay is running directly inside Pronto.app on this Mac."
+                "iMessage relay is running directly inside this app on this Mac."
             } else if server_connected {
                 "Already connected from another Mac. You can also take over from this Mac anytime."
             } else {
-                "Start iMessage right inside Pronto.app — no terminal or CLI needed."
+                "Start iMessage right inside this app — no terminal or CLI needed."
             })
             .font(t.ty.small)
             .color(t.muted)
@@ -3940,7 +3799,7 @@ pub(crate) fn whatsapp_connect_panel(
                 .gap(8.0)
                 .center_y()
                 .child(
-                    text("Link WhatsApp directly in Pronto")
+                    text("Link WhatsApp directly in this app")
                         .font(t.ty.small_strong)
                         .color(t.text)
                         .grow(1.0),
@@ -3957,7 +3816,7 @@ pub(crate) fn whatsapp_connect_panel(
             } else if s.mac_channels.supported {
                 "Click Connect WhatsApp to generate a QR code right here — scan it with WhatsApp on your phone."
             } else {
-                "Open Pronto on Mac to pair WhatsApp with a QR code, or run the CLI relay below."
+                "Open the Mac app to pair WhatsApp with a QR code, or run the CLI relay below."
             })
             .font(t.ty.small)
             .color(t.muted)
@@ -4174,12 +4033,12 @@ fn link_channel_contact_dialog(
 
     let intro = if contact_detail.is_empty() {
         format!(
-            "Choose which workspace member {} belongs to. Linked contacts act as that member instead of a guest.",
+            "Choose which Cloud member {} belongs to. Linked contacts act as that member instead of a guest.",
             contact_name
         )
     } else {
         format!(
-            "Choose which workspace member {} ({}) belongs to. Linked contacts act as that member instead of a guest.",
+            "Choose which Cloud member {} ({}) belongs to. Linked contacts act as that member instead of a guest.",
             contact_name, contact_detail
         )
     };
@@ -4198,12 +4057,12 @@ fn link_channel_contact_dialog(
                 .radius(12.0)
                 .fill(t.raised)
                 .child(
-                    text("No other workspace members yet")
+                    text("No other Cloud members yet")
                         .font(t.ty.small_strong)
                         .color(t.text),
                 )
                 .child(
-                    text("Invite someone to your Zo workspace first, then come back here to link their channel contact.")
+                    text("Invite someone to your Zo Cloud first, then come back here to link their channel contact.")
                         .font(t.ty.small)
                         .color(t.muted)
                         .wrap(),
@@ -4279,7 +4138,7 @@ fn link_channel_contact_dialog(
     );
 
     dialog_shell(
-        "Link to workspace member",
+        "Link to Cloud member",
         440.0,
         vp,
         t,

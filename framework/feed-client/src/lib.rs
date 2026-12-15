@@ -444,7 +444,7 @@ pub fn parse_tags(reply: &Reply) -> Result<Vec<WorkspaceTag>, Problem> {
                 .cloned()
                 .unwrap_or_else(|| Value::Array(Vec::new()));
             serde_json::from_value(tags)
-                .map_err(|e| Problem::Refused(format!("Couldn't read workspace tags: {e}")))
+                .map_err(|e| Problem::Refused(format!("Couldn't read Cloud tags: {e}")))
         }
         Answer::Unchanged { .. } => Ok(Vec::new()),
     }
@@ -709,6 +709,9 @@ pub fn create_channel_request(
     )
 }
 
+/// The shared adapter's default for channels created without a trigger tag.
+pub const DEFAULT_CHANNEL_TRIGGER: &str = "@pronto";
+
 pub fn parse_created_channel(reply: &Reply) -> Result<CreatedChannel, Problem> {
     match parse_answer(reply)? {
         Answer::Data { data, .. } => {
@@ -742,7 +745,7 @@ pub fn parse_created_channel(reply: &Reply) -> Result<CreatedChannel, Problem> {
                 trigger_tag: ch
                     .get("triggerTag")
                     .and_then(Value::as_str)
-                    .unwrap_or("@pronto")
+                    .unwrap_or(DEFAULT_CHANNEL_TRIGGER)
                     .to_owned(),
                 agent_name: ch
                     .get("agentName")

@@ -2,7 +2,7 @@
 
 The [Zo compatibility workflow](../.github/workflows/zo-compatibility.yml) runs daily at 13:23 UTC on the default branch. You can also run it from GitHub Actions. A difference fails this separate job and puts the affected files, new capabilities and other changes in its run summary. GitHub notification settings determine who receives a failure alert.
 
-The check uses Zo's [public OpenAPI document](https://api.zo.computer/zo-system-api/v1/openapi.json) and [changelog](https://www.zo.computer/docs/guide/changelog.md). It needs no workspace credentials or private repository access. It never installs anything into Zo or updates running clients.
+The check uses Zo's [public OpenAPI document](https://api.zo.computer/zo-system-api/v1/openapi.json) and [changelog](https://www.zo.computer/docs/guide/changelog.md). It needs no Cloud credentials or private repository access. It never installs anything into Zo or updates running clients.
 
 ## Run locally
 
@@ -34,7 +34,7 @@ The separate [client protocol](workspace-protocol.md) describes what an installe
 
 ## Adopt a new action version
 
-The web host, workspace Function and local agent call `zoInvocation` in [contracts/api/src/zo.ts](../contracts/api/src/zo.ts). The checker uses the same `zoActionVersion` lookup. Each action defaults to version 1 even if Zo changes its recommended default. The version in the HTTP path is independent.
+The web host, Cloud Function and local agent call `zoInvocation` in [contracts/api/src/zo.ts](../contracts/api/src/zo.ts). The checker uses the same `zoActionVersion` lookup. Each action defaults to version 1 even if Zo changes its recommended default. The version in the HTTP path is independent.
 
 When a newer version is deployed, review all callers and grants first. Add the exact action name and version number to the `versions` map, adapt inputs and outputs, and test a representative response. Keep the existing client wire format when possible. Review the live diff before accepting it. If the change only affects an upstream action, the Rust app may need no release. A change to a bundled caller still needs to reach existing installations.
 
@@ -42,4 +42,4 @@ When a newer version is deployed, review all callers and grants first. Add the e
 
 The [checker](../adapter/web/scripts/zo-compat.ts) fingerprints every published action version, resource type, event, HTTP path and shared schema in the export. Each action stores separate fingerprints for input, output, query and remaining metadata including default version. This detects changes even when Zo keeps the same version number.
 
-The caller list comes from quoted action names, versioned event identifiers and explicit Zo API paths in TypeScript under `adapter/*/src` and `contracts/*/src`. It includes grants and agent instructions. Extend the scanner for new languages, dynamically constructed names or new HTTP path prefixes. The check cannot catch an undocumented behavior change, validate request values or determine the grants of a live workspace.
+The caller list comes from quoted action names, versioned event identifiers and explicit Zo API paths in TypeScript under `adapter/*/src` and `contracts/*/src`. It includes grants and agent instructions. Extend the scanner for new languages, dynamically constructed names or new HTTP path prefixes. The check cannot catch an undocumented behavior change, validate request values or determine the grants of a live Cloud.

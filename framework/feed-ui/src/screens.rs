@@ -9,7 +9,6 @@ use rune::{
     text_input,
 };
 
-use crate::app_icon::AppIconStyle;
 use crate::avatar::{avatar, verified};
 use crate::composer;
 use crate::link;
@@ -34,7 +33,12 @@ impl crate::ClientView for Feed {
 pub fn screen(s: &State, feed: &FeedState, t: &Theme, width: f32) -> El {
     let phone = width < t.size.wide_from;
     let page = match &s.route {
-        Route::Feed if s.active_topic.is_some() => feed_screen(s, feed, t, phone),
+        // Stack clients push a topic as a separate screen. A deck filters its own home.
+        Route::Feed
+            if s.active_topic.is_some() && s.layout.navigation == crate::Navigation::Stack =>
+        {
+            feed_screen(s, feed, t, phone)
+        }
         Route::Feed => (s.layout.home)(s, feed, t, width),
         Route::Profile(id) => profile(s, feed, t, phone, id),
         Route::Thread(id) => thread(s, feed, t, phone, id),
@@ -52,14 +56,12 @@ pub fn screen(s: &State, feed: &FeedState, t: &Theme, width: f32) -> El {
         .rev()
         .filter(|item| item.error.is_some())
         .peekable();
-    if failures.peek().is_some()
-        && (s.layout.navigation == crate::Navigation::Deck || s.route != Route::Feed)
-    {
-        let mut content = col().w_full();
+    if failures.peek().is_some() {
+        let mut content = col().w_full().max_h(240.).scroll(Default::default());
         for item in failures {
             content = content.child(submission(s, feed, item, t, phone));
         }
-        return content.child(page);
+        return col().w_full().grow(1.).min_h(0.).child(content).child(page);
     }
     page
 }
@@ -74,7 +76,18 @@ pub fn submission(
 ) -> El {
     let Some(error) = &item.error else {
         let Some(post) = s.net.as_ref().and_then(|net| net.previews.get(&item.id)) else {
-            return el();
+            // Restored messages have no in-memory image previews.
+            return col()
+                .w_full()
+                .padding(12.)
+                .role("status")
+                .child(
+                    text(item.text.clone())
+                        .font(t.ty.body)
+                        .color(t.muted)
+                        .wrap(),
+                )
+                .child(text("Posting…").font(t.ty.small).color(t.muted));
         };
         let in_space = matches!(&s.route, Route::Profile(id) if id == &post.destination.id);
         return col()
@@ -304,8 +317,20 @@ pub fn timeline(mut out: El, s: &State, feed: &FeedState, t: &Theme, phone: bool
     out
 }
 
-/// The web's "What's new?" row at the top of a feed or Space.
+/// Shared composer entry at the top of a feed or Space.
 pub fn intake(s: &State, feed: &FeedState, t: &Theme, phone: bool, space_id: Option<String>) -> El {
+    intake_with_prompt(s, feed, t, phone, space_id, s.layout.prompt)
+}
+
+/// A client can supply its own prompt while keeping the shared composer and keyboard focus.
+pub fn intake_with_prompt(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    phone: bool,
+    space_id: Option<String>,
+    prompt: &str,
+) -> El {
     row()
         .key("intake")
         .w_full()
@@ -327,7 +352,7 @@ pub fn intake(s: &State, feed: &FeedState, t: &Theme, phone: bool, space_id: Opt
                 .grow(1.0)
                 .min_h(40.0)
                 .center_y()
-                .child(text("What’s new?").font(t.ty.body).color(t.muted)),
+                .child(text(prompt.to_owned()).font(t.ty.body).color(t.muted)),
         )
         .child(
             row()
@@ -394,13 +419,34 @@ fn posts_in_space(
     empty: &str,
     space_id: Option<&str>,
 ) -> El {
-    let mut out = col().w_full().growth(GrowthSpec {
-        spring: Spring::new(0.44, 0.04),
-        ..GrowthSpec::default()
-    });
+    let mut out = col().w_full();
     if list.is_empty() {
         return out.child(empty_note(empty, t));
     }
+    // At the top, reveal arrivals instead of anchoring to the old first row.
+    if list.len() > 10 && s.near_feed_top() {
+        out = out.no_scroll_anchor();
+    }
+    let t = t.clone();
+    let space = space_id.map(str::to_owned);
+    post_rows(out.key("feed/cards"), s, list, 185., move |s, post| {
+        feed_row(s, post, &t, phone, space.as_deref())
+    })
+}
+
+/// Render a filtered or reordered selection of the current page inside a
+/// keyed column. Keep controls and pending items outside the virtual rows.
+pub fn post_rows(
+    mut out: El,
+    s: &State,
+    list: Vec<&Post>,
+    estimated_height: f32,
+    render: impl Fn(&State, &Post) -> El + 'static,
+) -> El {
+    out = out.growth(GrowthSpec {
+        spring: Spring::new(0.44, 0.04),
+        ..GrowthSpec::default()
+    });
     if list.len() > 10
         && let Some(feed) = &s.feed
     {
@@ -418,18 +464,10 @@ fn posts_in_space(
         if rows.len() == list.len() {
             let rows = std::rc::Rc::new(rows);
             let keys = rows.clone();
-            let t = t.clone();
-            let space = space_id.map(str::to_owned);
-            // Rune anchors virtual lists to the previous first row on prepend.
-            // At the top, reveal arrivals instead of scrolling past them.
-            if s.near_feed_top() {
-                out = out.no_scroll_anchor();
-            }
             return out
-                .key("feed/cards")
                 .virtual_rows(
                     rows.len(),
-                    185.0,
+                    estimated_height,
                     move |s: &State, i| {
                         let Some(post) = s.feed.as_ref().and_then(|feed| feed.posts.get(keys[i]))
                         else {
@@ -442,14 +480,14 @@ fn posts_in_space(
                         else {
                             return el();
                         };
-                        feed_row(s, post, &t, phone, space.as_deref())
+                        render(s, post)
                     },
                 )
                 .virtual_overscan(0.75, 0.25);
         }
     }
     for post in list {
-        out = out.child(feed_row(s, post, t, phone, space_id));
+        out = out.child(render(s, post));
     }
     out
 }
@@ -667,8 +705,7 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
             let mut chips = row().w_full().px(g).pb(12.0).gap(8.0).wrap();
             for res in other_res {
                 let (kind_label, glyph) = zo_resource_meta(Some(&res.resource_type));
-                let href = res.href.clone();
-                let label = res.label.clone();
+                let resource = res.clone();
                 chips = chips.child(
                     row()
                         .key(format!("sres/chip/{}", res.id))
@@ -682,15 +719,7 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                         .role("button")
                         .label(format!("{} · {kind_label}", res.label))
                         .focusable(true)
-                        .on_press_tx(move |s: &mut State, tx| {
-                            if let Some(url) = &href
-                                && url.starts_with("https://")
-                            {
-                                tx.open_url(url).ok();
-                            } else {
-                                s.show_notice(format!("{label} opens in Zo."));
-                            }
-                        })
+                        .on_press_tx(move |s: &mut State, tx| s.open_resource(&resource, tx))
                         .child(icon(glyph, 13.0).color(t.muted))
                         .child(text(res.label.clone()).font(t.ty.tiny).color(t.text))
                         .child(
@@ -858,8 +887,7 @@ fn space_resource_list(resources: &[&SpaceResource], t: &Theme, phone: bool) -> 
         {
             sub.push(d.clone());
         }
-        let href = res.href.clone();
-        let label = res.label.clone();
+        let resource = (*res).clone();
         list = list.child(
             row()
                 .key(format!("sres/row/{}", res.id))
@@ -873,15 +901,7 @@ fn space_resource_list(resources: &[&SpaceResource], t: &Theme, phone: bool) -> 
                 .role("button")
                 .label(res.label.clone())
                 .focusable(true)
-                .on_press_tx(move |s: &mut State, tx| {
-                    if let Some(url) = &href
-                        && url.starts_with("https://")
-                    {
-                        tx.open_url(url).ok();
-                    } else {
-                        s.notice = Some(format!("{label} opens in Zo."));
-                    }
-                })
+                .on_press_tx(move |s: &mut State, tx| s.open_resource(&resource, tx))
                 .child(
                     row()
                         .size(36.0, 36.0)
@@ -1538,8 +1558,8 @@ fn contacts(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                     name_row = name_row.child(text("(you)").font(t.ty.small).color(t.muted));
                 } else if linked_other {
                     let badge_label = match &c.linked_person_name {
-                        Some(name) => format!("Workspace · {name}"),
-                        None => "Workspace".into(),
+                        Some(name) => format!("Cloud · {name}"),
+                        None => "Zo Cloud".into(),
                     };
                     name_row = name_row.child(
                         row()
@@ -1910,7 +1930,7 @@ fn channel_detail(s: &State, feed: &FeedState, channel_id: &str, t: &Theme, phon
                                                 text(if chat.has_guests {
                                                     "Guest contained"
                                                 } else {
-                                                    "Workspace"
+                                                    "Zo Cloud"
                                                 })
                                                 .font(t.ty.tiny)
                                                 .color(if chat.has_guests {
@@ -2039,7 +2059,7 @@ pub(crate) fn custom_notifications_section(
         } else if !notif.trigger_tag.is_empty() {
             notif.trigger_tag.clone()
         } else {
-            "@pronto".into()
+            feed_client::DEFAULT_CHANNEL_TRIGGER.into()
         };
         let route_label = match (&notif.space_handle, &notif.chat_title) {
             (Some(handle), Some(chat)) if !handle.is_empty() => {
@@ -2222,7 +2242,7 @@ fn search(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                 .border(1.0, t.line)
                 .hover_fill(t.hover)
                 .role("button")
-                .label("Search workspace")
+                .label("Search Zo Cloud")
                 .focusable(!s.search_loading)
                 .on_press(|s: &mut State| s.run_server_search())
                 .child(
@@ -2358,7 +2378,7 @@ fn search(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         .collect();
     if actors.is_empty() && found.is_empty() && s.search_hits.is_empty() {
         let msg = if s.search_loading {
-            "Searching workspace…"
+            "Searching your Zo Cloud…"
         } else {
             "Nothing matches that."
         };
@@ -2393,7 +2413,7 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                     .hover_fill(t.hover)
                     .border(1.0, t.line)
                     .role("button")
-                    .label("Refresh workspace")
+                    .label("Refresh Cloud")
                     .focusable(true)
                     .on_press(|s: &mut State| {
                         link::reset_digest(s);
@@ -2524,15 +2544,11 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                 .gap(8.)
                 .role("button")
                 .focusable(true)
-                .label("Workspace health and updates")
+                .label("Cloud health and updates")
                 .on_press_tx(move |_: &mut State, tx| {
                     tx.open_url(&url).ok();
                 })
-                .child(
-                    text("Workspace health")
-                        .font(t.ty.small_strong)
-                        .color(t.link),
-                )
+                .child(text("Cloud health").font(t.ty.small_strong).color(t.link))
                 .child(
                     text(detail)
                         .font(t.ty.small)
@@ -2585,9 +2601,12 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                 .gap(2.0)
                 .child(text("Appearance").font(t.ty.body_strong).color(t.text))
                 .child(
-                    text("Choose how Pronto looks on this device.")
-                        .font(t.ty.small)
-                        .color(t.muted),
+                    text(format!(
+                        "Choose how {} looks on this device.",
+                        s.layout.name
+                    ))
+                    .font(t.ty.small)
+                    .color(t.muted),
                 ),
         )
         .child(
@@ -2615,361 +2634,9 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
         );
     page = page.child(appearance_section).child(rule(t));
 
-    // 3. Desktop App Icon section (macOS)
-    if cfg!(target_os = "macos") {
-        let icon_option = |key: &str, style: AppIconStyle, title: &str, subtitle: &str| {
-            let on = s.app_icon == style;
-            let (tile_bg, tile_fg, tile_border) = match style {
-                AppIconStyle::Light => (
-                    Color::WHITE,
-                    Color::p3(0.04, 0.04, 0.05),
-                    Color::BLACK.alpha(0.12),
-                ),
-                AppIconStyle::Dark => (
-                    Color::p3(0.055, 0.055, 0.065),
-                    Color::WHITE,
-                    Color::WHITE.alpha(0.18),
-                ),
-                AppIconStyle::Next => (
-                    Color::p3(0.055, 0.525, 0.980),
-                    Color::WHITE,
-                    Color::WHITE.alpha(0.22),
-                ),
-            };
-            let notice = format!("App icon set to {title}");
-            row()
-                .key(key.to_owned())
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .padding(14.0)
-                .gap(12.0)
-                .center_y()
-                .radius(14.0)
-                .continuous_corners()
-                .fill(if on { t.raised } else { Color::TRANSPARENT })
-                .hover_fill(t.hover)
-                .border(if on { 1.5 } else { 1.0 }, if on { t.text } else { t.line })
-                .role("radio")
-                .label(format!("App icon: {title}"))
-                .checked(on)
-                .focusable(true)
-                .on_press(move |s: &mut State| {
-                    s.set_app_icon(style);
-                    s.show_notice(notice.clone());
-                })
-                .child(
-                    row()
-                        .size(44.0, 44.0)
-                        .radius(11.0)
-                        .continuous_corners()
-                        .center()
-                        .fill(tile_bg)
-                        .border(1.0, tile_border)
-                        .child(icon(&glyphs::LOGO, 42.0).color(tile_fg)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(title.to_owned())
-                                .font(t.ty.small_strong)
-                                .color(t.text)
-                                .truncate(),
-                        )
-                        .child(
-                            text(subtitle.to_owned())
-                                .font(t.ty.tiny)
-                                .color(t.muted)
-                                .truncate(),
-                        ),
-                )
-                .child(if on {
-                    icon(&glyphs::CHECK, 16.0).color(t.text)
-                } else {
-                    el()
-                })
-        };
-
-        let mut icon_choices = row().w_full().gap(10.0);
-        if crate::app_icon::is_next_channel() {
-            icon_choices = icon_choices.child(icon_option(
-                "settings/icon/next",
-                AppIconStyle::Next,
-                "Pronto Next",
-                "White on blue",
-            ));
-        }
-        icon_choices = icon_choices
-            .child(icon_option(
-                "settings/icon/light",
-                AppIconStyle::Light,
-                "Black on white",
-                "Classic light tile",
-            ))
-            .child(icon_option(
-                "settings/icon/dark",
-                AppIconStyle::Dark,
-                "White on black",
-                "Obsidian dark tile",
-            ));
-
-        let app_icon_section = col()
-            .w_full()
-            .px(g)
-            .py(18.0)
-            .gap(12.0)
-            .child(
-                col()
-                    .gap(2.0)
-                    .child(text("App Icon").font(t.ty.body_strong).color(t.text))
-                    .child(
-                        text("Switch the Pronto Dock and app switcher icon.")
-                            .font(t.ty.small)
-                            .color(t.muted),
-                    ),
-            )
-            .child(icon_choices);
-        page = page.child(app_icon_section).child(rule(t));
-    }
-
-    // 4. This Mac — Channels & Menu Bar section (macOS)
-    if s.mac_channels.supported {
-        let host_title = match &s.mac_channels.local_host_name {
-            Some(name) if !name.is_empty() => format!("This Mac · {name}"),
-            _ => "This Mac".to_owned(),
-        };
-        let mut ch_list = col()
-            .w_full()
-            .radius(14.0)
-            .continuous_corners()
-            .clip_rounded(14.0)
-            .border(1.0, t.line);
-        let local_channels: Vec<_> = feed
-            .channels
-            .iter()
-            .filter(|ch| ch.kind == "imessage" || ch.kind == "whatsapp")
-            .collect();
-        for (idx, ch) in local_channels.iter().enumerate() {
-            if idx > 0 {
-                ch_list = ch_list.child(rule(t));
-            }
-            let running = s.mac_channels.is_running_locally(&ch.id);
-            let cid = ch.id.clone();
-            let glyph = if ch.kind == "imessage" {
-                &glyphs::IMESSAGE
-            } else {
-                &glyphs::WHATSAPP
-            };
-            ch_list = ch_list.child(
-                row()
-                    .key(format!("settings/channel/{}", ch.id))
-                    .w_full()
-                    .h(50.0)
-                    .px(14.0)
-                    .gap(12.0)
-                    .center_y()
-                    .hover_fill(t.hover)
-                    .role("button")
-                    .label(format!("Open {} channel settings", ch.name))
-                    .focusable(true)
-                    .on_press(move |s: &mut State| s.go(Route::Channel(cid.clone())))
-                    .child(icon(glyph, 20.0).color(t.text))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .gap(1.0)
-                            .child(
-                                text(ch.name.clone())
-                                    .font(t.ty.small_strong)
-                                    .color(t.text)
-                                    .truncate(),
-                            )
-                            .child(
-                                row()
-                                    .gap(6.0)
-                                    .center_y()
-                                    .child(
-                                        el().size(7.0, 7.0)
-                                            .radius(3.5)
-                                            .fill(if running { t.success } else { t.muted.alpha(0.45) }),
-                                    )
-                                    .child(
-                                        text(if running {
-                                            "Running on this Mac"
-                                        } else {
-                                            "Not running on this Mac"
-                                        })
-                                        .font(t.ty.tiny)
-                                        .color(t.muted),
-                                    ),
-                            ),
-                    )
-                    .child(icon(&glyphs::FORWARD, 16.0).color(t.muted)),
-            );
-        }
-        let mut mac_section = col()
-            .w_full()
-            .px(g)
-            .py(18.0)
-            .gap(12.0)
-            .child(
-                col()
-                    .gap(2.0)
-                    .child(text(host_title).font(t.ty.body_strong).color(t.text))
-                    .child(
-                        text("The menu bar icon shows unread notifications and live channel status.")
-                            .font(t.ty.small)
-                            .color(t.muted),
-                    ),
-            );
-        if !local_channels.is_empty() {
-            mac_section = mac_section.child(ch_list);
-        }
-        page = page.child(mac_section).child(rule(t));
-    }
-
-    // 5. Native app downloads (Web only)
-    if cfg!(target_arch = "wasm32") {
-        let apps_section = col()
-            .w_full()
-            .px(g)
-            .py(18.0)
-            .gap(12.0)
-            .child(
-                col()
-                    .gap(2.0)
-                    .child(text("Native apps").font(t.ty.body_strong).color(t.text))
-                    .child(
-                        text("Use Pronto natively on macOS and iPhone.")
-                            .font(t.ty.small)
-                            .color(t.muted),
-                    ),
-            )
-            .child(
-                row()
-                    .key("settings/native-app")
-                    .w_full()
-                    .h(48.0)
-                    .px(14.0)
-                    .gap(12.0)
-                    .center_y()
-                    .radius(14.0)
-                    .continuous_corners()
-                    .fill(t.raised)
-                    .hover_fill(t.hover)
-                    .border(1.0, t.line)
-                    .role("button")
-                    .label("Download Pronto for Mac and iPhone")
-                    .focusable(true)
-                    .on_press(|s: &mut State| {
-                        s.modal = Some(Modal::NativeApp);
-                    })
-                    .child(icon(&glyphs::DOWNLOAD, 18.0).color(t.text))
-                    .child(
-                        text("Get Pronto for Mac & iPhone")
-                            .font(t.ty.small_strong)
-                            .color(t.text)
-                            .grow(1.0),
-                    )
-                    .child(icon(&glyphs::FORWARD, 16.0).color(t.muted)),
-            );
-        page = page.child(apps_section).child(rule(t));
-    }
-
-    // 6. Resources & About
+    let page = s.services.settings(page, s, t, g);
     let mut about = col().w_full().px(g).py(18.0).gap(12.0);
-    if let Some(update) = &s.available_update {
-        let ver = update.version.clone();
-        let (title_text, subtitle, cta_text) = match &s.update_install {
-            crate::app_update::UpdateInstallState::Downloading => (
-                "Updating Pronto",
-                if ver.is_empty() {
-                    "Downloading the latest update…".to_owned()
-                } else {
-                    format!("Downloading Pronto {ver}…")
-                },
-                "Downloading…",
-            ),
-            crate::app_update::UpdateInstallState::Installing => (
-                "Installing update",
-                "Replacing app bundle and restarting Pronto…".to_owned(),
-                "Restarting…",
-            ),
-            crate::app_update::UpdateInstallState::Failed(err) => (
-                "Update failed",
-                err.clone(),
-                "Retry",
-            ),
-            crate::app_update::UpdateInstallState::Idle => (
-                "Update available",
-                if ver.is_empty() {
-                    "A newer version of Pronto is ready to install.".to_owned()
-                } else {
-                    format!("Pronto {ver} is ready to install and restart.")
-                },
-                "Update & restart",
-            ),
-        };
-        about = about.child(
-            row()
-                .key("settings/update")
-                .w_full()
-                .px(14.0)
-                .py(12.0)
-                .gap(12.0)
-                .center_y()
-                .radius(14.0)
-                .continuous_corners()
-                .fill(t.raised)
-                .hover_fill(t.hover)
-                .border(1.0, t.line)
-                .role("button")
-                .label(if ver.is_empty() {
-                    "Update and restart Pronto".to_owned()
-                } else {
-                    format!("Update and restart Pronto {ver}")
-                })
-                .focusable(true)
-                .on_press(|s: &mut State| {
-                    crate::app_update::install_update(s);
-                })
-                .child(icon(&glyphs::UPDATE, 19.0).color(t.link))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .gap(1.0)
-                        .child(text(title_text).font(t.ty.small_strong).color(t.text))
-                        .child(text(subtitle).font(t.ty.tiny).color(t.muted).truncate()),
-                )
-                .child(
-                    row()
-                        .h(30.0)
-                        .px(12.0)
-                        .radius(15.0)
-                        .center()
-                        .fill(if s.update_install.is_busy() {
-                            t.hover
-                        } else {
-                            t.text
-                        })
-                        .child(text(cta_text).font(t.ty.tiny).color(if s.update_install.is_busy() {
-                            t.muted
-                        } else {
-                            t.canvas
-                        })),
-                ),
-        );
-    }
-    if let Some(net) = &s.net {
-        let docs_url = format!("{}/docs", net.server.origin);
+    if let Some(docs_url) = s.origin().and_then(|origin| s.services.docs_url(origin)) {
         about = about.child(
             row()
                 .key("settings/docs")
@@ -3006,7 +2673,7 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
             .gap(12.0)
             .center_y()
             .child(
-                text(format!("Pronto {}", env!("CARGO_PKG_VERSION")))
+                text(format!("{} {}", s.layout.name, env!("CARGO_PKG_VERSION")))
                     .font(t.ty.tiny)
                     .color(t.muted),
             )

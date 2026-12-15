@@ -3,6 +3,11 @@
 pub mod board;
 pub mod chat;
 
+#[cfg(personal_client)]
+pub mod personal {
+    include!(env!("PERSONAL_CLIENT_VIEW"));
+}
+
 use feed_core::model::{FeedState, Post};
 use feed_ui::{Config, Route, State, Theme, components::icon_button, glyphs};
 use rune::{El, icon, row, text};
@@ -15,6 +20,7 @@ pub const VIEWS: &[feed_ui::Layout] = &[
 
 /// Production always launches the social feed. Only an explicit dedicated
 /// build can select another client. Deep links cannot change the app.
+#[cfg(not(personal_client))]
 pub fn run(config: Config) {
     if let Some(only) = option_env!("ZO_FEED_STANDALONE") {
         let Some(view) = VIEWS
@@ -27,6 +33,11 @@ pub fn run(config: Config) {
     } else {
         social_feed::run(config);
     }
+}
+
+#[cfg(personal_client)]
+pub fn run(config: Config) {
+    feed_ui::run_client::<personal::View>(config);
 }
 
 fn header(label: &str, feed: &FeedState, t: &Theme) -> El {
@@ -55,7 +66,7 @@ fn header(label: &str, feed: &FeedState, t: &Theme) -> El {
             icon_button(
                 "client/settings",
                 &glyphs::SETTINGS,
-                "Settings and workspace",
+                "Settings and Zo Cloud",
                 t,
             )
             .on_press(|s: &mut State| s.go(Route::Settings)),

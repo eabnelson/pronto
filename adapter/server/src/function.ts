@@ -416,7 +416,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
       await serverFor(origin);
       const directory = zoDirectory(zo, CONFIG);
       if (!(await directory.groupMembers(CONFIG.ownersGroupId)).has(owner))
-        return reply(403, { ok: false, message: "Only a workspace owner can do this." });
+        return reply(403, { ok: false, message: "Only a Cloud owner can do this." });
       const from = CONFIG.movingFrom;
       // The old server is gone by now: rows it took while the Website was moving come over first.
       const caughtUp = from
@@ -484,7 +484,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
     return reply(status, rest);
   } catch (error) {
     reporter(ctx)("request", error);
-    const message = "The workspace's server could not answer. Try again.";
+    const message = "The Cloud's server could not answer. Try again.";
     return reply(500, { ok: false, error: { code: "execution_failed", message }, message });
   }
 }
@@ -525,7 +525,7 @@ async function handleInvocation(input: Invocation, ctx: Context) {
         ok: false,
         result: {
           code: "caller_not_supported",
-          message: "Workspace automations can only call channel notification actions.",
+          message: "Zo Cloud automations can only call channel notification actions.",
           caller: type,
         },
       };

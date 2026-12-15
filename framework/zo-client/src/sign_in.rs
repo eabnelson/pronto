@@ -192,7 +192,7 @@ impl SignIn {
                 );
                 return Err(match problem {
                     "cancelled" => "The sign-in was cancelled.".into(),
-                    "no_workspace" => "That sign-in has no workspace Pronto can use.".into(),
+                    "no_workspace" => "That sign-in has no available Zo Cloud.".into(),
                     _ => "The sign-in didn't finish. Try again.".into(),
                 });
             }
@@ -203,7 +203,7 @@ impl SignIn {
             respond(
                 &mut stream,
                 200,
-                "You're signed in to Pronto. You can close this tab.",
+                "You're signed in to Zo. You can close this tab.",
             );
             return Ok(code.to_owned());
         }
@@ -212,7 +212,7 @@ impl SignIn {
 
 fn respond(stream: &mut std::net::TcpStream, status: u16, message: &str) {
     let page = format!(
-        "<!doctype html><meta charset=utf-8><title>Pronto</title>\
+        "<!doctype html><meta charset=utf-8><title>Zo sign-in</title>\
          <body style=\"font:17px system-ui;display:grid;place-items:center;height:90vh\"><p>{message}</p>"
     );
     let reason = if status == 200 { "OK" } else { "Error" };

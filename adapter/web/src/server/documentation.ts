@@ -58,13 +58,15 @@ export async function docResponse(site: Site, path: string) {
   const { revision, files } = await documentation(site);
   const body = Object.hasOwn(files, path) ? files[path] : undefined;
   if (!body) return new Response("Page not found", { status: 404 });
-  const mime = path.endsWith(".md")
-    ? "text/markdown"
-    : path.endsWith(".txt")
-      ? "text/plain"
-      : path.endsWith(".json")
-        ? "application/json"
-        : "text/html";
+  const mime = path.endsWith(".svg")
+    ? "image/svg+xml"
+    : path.endsWith(".md")
+      ? "text/markdown"
+      : path.endsWith(".txt")
+        ? "text/plain"
+        : path.endsWith(".json")
+          ? "application/json"
+          : "text/html";
   return new Response(body, {
     headers: {
       "content-type": mime + "; charset=utf-8",

@@ -47,6 +47,7 @@ use live::{AGENT_MS, BURST_MS, FALLBACK_MS};
 /// Talking to the Zo Feed web app.
 pub struct Net {
     pub client: Workspace,
+    pub(crate) recovery: Option<crate::outbox::Recovery>,
     pub(crate) previews: std::collections::HashMap<String, feed_model::Post>,
     pub handle: AppHandle<State>,
     pub server: Server,
@@ -68,6 +69,7 @@ impl Net {
     pub fn new(handle: AppHandle<State>, origin: String) -> Net {
         Net {
             client: Workspace::default(),
+            recovery: None,
             previews: Default::default(),
             handle,
             server: Server {
@@ -87,7 +89,12 @@ impl Net {
     }
 
     fn reset_workspace(&mut self, id: Option<String>) {
-        self.client.reset(id);
+        self.recovery = None;
+        if let (Some(session), Some(id)) = (&self.session, &id) {
+            self.client.connect(session, Some(id));
+        } else {
+            self.client.reset(id);
+        }
         self.previews.clear();
         self.generation += 1;
         self.search_seq += 1;
@@ -111,7 +118,6 @@ fn keychain_service(origin: &str) -> String {
 /// Starts the link: the saved token, then who is signed in, then the feed.
 pub fn start(s: &mut State) {
     crate::mac_channels::maybe_auto_start_relays_from_env(s);
-    crate::app_update::check_for_updates(s);
     let Some(net) = &s.net else { return };
     s.link = Link::Connecting;
     #[cfg(not(target_arch = "wasm32"))]
@@ -159,7 +165,7 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     }
     net.reset_workspace(Some(workspace_id));
     #[cfg(target_os = "ios")]
-    crate::share::sync_destinations(None);
+    s.services.sync_destinations(None);
     s.pending_new_posts.clear();
     s.feed = None;
     s.loading_more = false;
@@ -178,7 +184,8 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     s.settings_open = false;
     s.workspace_menu_open = false;
     s.link = Link::Connecting;
-    listen(net, false);
+    crate::outbox::open(net, s.layout.name());
+    listen(net);
     s.close_modal();
     s.quick_message = Default::default();
     clear_media(s);
@@ -186,10 +193,21 @@ pub fn switch_workspace(s: &mut State, workspace_id: String) {
     load_tags(s);
 }
 
+pub fn recheck_setup(s: &mut State) {
+    if s.link == Link::NotSetUp && s.net.is_some() {
+        s.link = Link::Connecting;
+        request_session(s, feed_client::refresh_session_request());
+    }
+}
+
 fn read_session(s: &mut State) {
+    request_session(s, feed_client::session_request());
+}
+
+fn request_session(s: &mut State, request: feed_client::Request) {
     let Some(net) = &s.net else { return };
     let handle = net.handle.clone();
-    feed_client::send(&net.server, feed_client::session_request(), move |reply| {
+    feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, tx| on_session(s, reply, tx));
     });
 }
@@ -199,7 +217,7 @@ fn read_session(s: &mut State) {
 #[cfg(target_arch = "wasm32")]
 pub fn notify_web_ready() {
     let global = js_sys::global();
-    if let Ok(val) = js_sys::Reflect::get(&global, &js_sys::JsString::from("__prontoReady"))
+    if let Ok(val) = js_sys::Reflect::get(&global, &js_sys::JsString::from("__zoClientReady"))
         && val.is_function()
     {
         let func = js_sys::Function::from(val);
@@ -235,13 +253,14 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     net.pending_actions = 0;
     if chosen.is_none() {
         #[cfg(target_os = "ios")]
-        crate::share::sync_destinations(None);
+        s.services.sync_destinations(None);
         s.link = Link::NotSetUp;
         notify_web_ready();
         return;
     }
     tx.instant();
-    listen(net, false);
+    crate::outbox::open(net, s.layout.name());
+    listen(net);
     if s.layout.page == crate::HomePage::Latest
         && let Some(cache) = net.cache()
     {
@@ -314,7 +333,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
         if matches!(reply.status, 403 | 404) {
             Cache::clear();
             #[cfg(target_os = "ios")]
-            crate::share::sync_destinations(None);
+            s.services.sync_destinations(None);
             s.pending_new_posts.clear();
             s.feed = None;
             s.loaded_thread = None;
@@ -343,13 +362,11 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
     match result {
         Ok(state) => {
             let first = s.feed.is_none() || s.link != Link::Live;
-            if let Some(net) = &mut s.net {
-                if net.pending_actions == 0 {
-                    s.liked.clear();
-                    s.votes.clear();
-                    s.widget_multi.clear();
-                    s.widget_checks.clear();
-                }
+            if s.net.as_ref().is_some_and(|net| net.pending_actions == 0) {
+                s.liked.clear();
+                s.votes.clear();
+                s.widget_multi.clear();
+                s.widget_checks.clear();
             }
             if let Some(mut state) = state {
                 state.infer_space_activity(s.feed.as_ref());
@@ -515,7 +532,7 @@ fn waiting_for_agent(s: &State) -> bool {
                 && (running(&thread.root) || thread.replies.iter().any(running)))
 }
 
-fn listen(net: &mut Net, reconnect: bool) {
+fn listen(net: &mut Net) {
     let generation = net.generation;
     let handle = net.handle.clone();
     net.client.subscribe(&net.server, move |event| {
@@ -530,10 +547,9 @@ fn listen(net: &mut Net, reconnect: bool) {
                         net.server.token = Some(token);
                         save_token(net);
                     }
-                    // Catch writes during the gap without duplicating the initial feed request.
-                    if reconnect {
-                        schedule_refresh(s, BURST_MS);
-                    }
+                    // A write can land after the initial query starts and before
+                    // the stream is attached, even on a first connection.
+                    schedule_refresh(s, BURST_MS);
                 }
                 live::Event::Changed => schedule_refresh(s, BURST_MS),
                 live::Event::Typing => {
@@ -555,7 +571,7 @@ fn listen(net: &mut Net, reconnect: bool) {
                                 if let Some(net) =
                                     s.net.as_mut().filter(|n| n.generation == generation)
                                 {
-                                    listen(net, true);
+                                    listen(net);
                                 }
                                 false
                             });
@@ -576,13 +592,14 @@ fn schedule_refresh(s: &mut State, delay: i64) {
     if net.client.id().is_none() {
         return;
     }
-    let Some(due) = net.client.updates.schedule(now_ms(), delay) else {
+    let now = now_ms();
+    let Some(due) = net.client.updates.schedule(now, delay) else {
         return;
     };
     let (generation, handle) = (net.generation, net.handle.clone());
     let wait = rune::task::spawn_after(
         "zo-feed-refresh",
-        std::time::Duration::from_millis(delay as u64),
+        std::time::Duration::from_millis((due - now) as u64),
         move || {
             handle.update_if(move |s, _| {
                 let Some(net) = s.net.as_mut().filter(|n| n.generation == generation) else {
@@ -618,9 +635,10 @@ fn offline(s: &mut State, problem: &Problem) {
 
 fn signed_out(s: &mut State, problem: Option<String>) {
     #[cfg(target_os = "ios")]
-    crate::share::sync_destinations(None);
+    s.services.sync_destinations(None);
     Cache::clear();
     if let Some(net) = &mut s.net {
+        crate::outbox::clear(net, s.layout.name());
         net.session = None;
         net.reset_workspace(None);
         #[cfg(not(target_arch = "wasm32"))]
@@ -833,7 +851,7 @@ pub fn handle_auth_callback(s: &mut State, raw_url: &str) -> bool {
                 }
                 let message = match error.as_str() {
                     "cancelled" => "Sign-in was cancelled.".into(),
-                    "no_workspace" => "That sign-in has no workspace Pronto can use.".into(),
+                    "no_workspace" => "That sign-in has no available Zo Cloud.".into(),
                     "expired" => "That sign-in expired. Try again.".into(),
                     _ => "Sign-in didn't finish. Try again.".into(),
                 };
@@ -900,12 +918,8 @@ pub fn reopen_sign_in_browser(s: &mut State, tx: &mut Tx) {
 pub fn start_remote_sign_in(s: &mut State) {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let origin = s
-            .net
-            .as_ref()
-            .map(|n| n.server.origin.clone())
-            .unwrap_or_else(|| "https://pronto.ooo".into());
-        match feed_client::sign_in::RemoteSignIn::start(&origin) {
+        let Some(origin) = s.origin() else { return };
+        match feed_client::sign_in::RemoteSignIn::start(origin) {
             Ok(remote) => {
                 let url = remote.url.clone();
                 if let Some(net) = &mut s.net {
@@ -1138,7 +1152,7 @@ fn enqueue_post(
     files: &[String],
     widgets: Vec<WidgetDefinition>,
 ) -> Option<String> {
-    let now = crate::demo_live::current_iso(s);
+    let now = s.sample_timestamp();
     let feed = s.feed.as_ref()?;
     let net = s.net.as_mut()?;
     let id = net.client.enqueue(
@@ -1206,6 +1220,7 @@ fn enqueue_post(
         }
     }
     net.previews.insert(id.clone(), post);
+    crate::outbox::save(net);
     Some(id)
 }
 
@@ -1235,11 +1250,13 @@ pub(crate) fn send_submission(s: &mut State, id: &str) {
                 return;
             };
             match result {
+                // The acknowledgment and the live hint usually describe the
+                // same write. Share one wake and let an in-flight page finish.
                 Ok(()) => {
-                    read_feed(s);
-                    if let Route::Thread(tid) = s.route.clone() {
-                        read_thread(s, &tid);
+                    if let Some(net) = &mut s.net {
+                        crate::outbox::save(net);
                     }
+                    schedule_refresh(s, BURST_MS);
                 }
                 Err(Problem::SignedOut) => {
                     signed_out(s, Some("Your Zo sign-in ended. Sign in again.".into()))
@@ -2129,7 +2146,7 @@ pub fn connect_channel_on_this_mac(s: &mut State, channel_id: &str, kind: &str) 
         s.mac_channels.relays.insert(
             channel_id.to_owned(),
             crate::mac_channels::LocalRelayStatus::Error(
-                "Grant Full Disk Access to Pronto first, then click Connect on this Mac.".into(),
+                "Grant this app Full Disk Access first, then click Connect on this Mac.".into(),
             ),
         );
         return;

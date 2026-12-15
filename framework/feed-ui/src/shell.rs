@@ -1570,7 +1570,7 @@ fn sidebar_open_width(s: &State, feed: &FeedState, t: &Theme, viewport_w: f32) -
         .and_then(|n| n.session.as_ref())
         .is_some_and(|sess| sess.workspaces.iter().filter(|w| w.ready).count() > 1);
     let studio_name = if feed.studio_name.is_empty() {
-        "Pronto"
+        s.layout.name
     } else {
         feed.studio_name.as_str()
     };
@@ -1861,42 +1861,21 @@ fn sidebar(
     }
 
     let mut footer = col().w_full().pt(8.0).gap(4.0);
-    if let Some(update) = &s.available_update {
-        let ver = update.version.clone();
-        let (row_label, a11y_label) = match &s.update_install {
-            crate::app_update::UpdateInstallState::Downloading => (
-                "Updating…",
-                "Downloading Pronto update".to_owned(),
-            ),
-            crate::app_update::UpdateInstallState::Installing => (
-                "Restarting…",
-                "Installing Pronto update and restarting".to_owned(),
-            ),
-            _ => (
-                "Update",
-                if ver.is_empty() {
-                    "Update and restart Pronto".to_owned()
-                } else {
-                    format!("Update and restart Pronto {ver}")
-                },
-            ),
-        };
-        let lead = icon(&glyphs::UPDATE, 20.0).color(t.link);
-        let update_btn = plain_nav_row(
+    if let Some(action) = s.services.sidebar_action() {
+        let lead = icon(action.icon, 20.0).color(t.link);
+        let button = plain_nav_row(
             s,
             t,
             open,
             sidebar_w,
-            "nav/update",
-            row_label,
+            &format!("nav/{}", action.id),
+            action.label,
             false,
             lead,
         )
-        .label(a11y_label)
-        .on_press(|s: &mut State| {
-            crate::app_update::install_update(s);
-        });
-        footer = footer.child(update_btn);
+        .label(action.description)
+        .on_press(action.run);
+        footer = footer.child(button);
     }
 
     let settings_active = is(Route::Settings);
@@ -1929,7 +1908,7 @@ fn sidebar(
         .pr(if open { 15.0 } else { 0.0 })
         .frame_motion(Spring::new(0.28, 0.04))
         .role("navigation")
-        .label("Pronto navigation")
+        .label(format!("{} navigation", s.layout.name))
         .child(
             row()
                 .w_full()
@@ -1967,7 +1946,7 @@ fn brand_item(s: &State, feed: &FeedState, t: &Theme, open: bool, sidebar_w: f32
         .and_then(|n| n.session.as_ref())
         .is_some_and(|sess| sess.workspaces.iter().filter(|w| w.ready).count() > 1);
     let name = if feed.studio_name.is_empty() {
-        "Pronto"
+        s.layout.name
     } else {
         feed.studio_name.as_str()
     };
@@ -1987,7 +1966,7 @@ fn brand_item(s: &State, feed: &FeedState, t: &Theme, open: bool, sidebar_w: f32
     let icon_pill = row()
         .size(ICON_W, ITEM_H)
         .center()
-        .child(icon(&glyphs::LOGO, 24.0).color(t.text));
+        .child(icon(s.services.logo(), 24.0).color(t.text));
 
     let mut content = row().size(total_w, ITEM_H).center_y().child(icon_pill);
     if open {
@@ -2059,7 +2038,7 @@ fn brand_item(s: &State, feed: &FeedState, t: &Theme, open: bool, sidebar_w: f32
         .center_y()
         .role("button")
         .label(if multi_ws {
-            format!("{name} · Switch workspace")
+            format!("{name} · Switch Zo Cloud")
         } else {
             name.to_owned()
         })
@@ -2250,45 +2229,45 @@ fn settings_popover(s: &State, t: &Theme, top: f32) -> El {
         )
         .on_press(|_: &mut State| {})
         .child(appearance);
-    if cfg!(target_arch = "wasm32") || s.net.is_some() {
+    let downloads = s.services.downloads().filter(|_| cfg!(target_arch = "wasm32"));
+    if downloads.is_some() || s.net.is_some() {
         card = card.child(el().w_full().h(1.0).my(2.0).fill(t.line));
     }
-    if cfg!(target_arch = "wasm32") {
+    if let Some(render) = downloads {
         card = card.child(
             item("settings/native-app", &glyphs::DOWNLOAD, "Native app", t.text).on_press(
-                |s: &mut State| {
+                move |s: &mut State| {
                     s.settings_open = false;
-                    s.modal = Some(Modal::NativeApp);
+                    s.modal = Some(Modal::Client(render));
                 },
             ),
         );
     }
 
     if let Some(net) = &s.net {
-        let docs_url = format!("{}/docs", net.server.origin);
-        card = card
-            .child(
-                item("settings/refresh", &glyphs::REFRESH, "Refresh", t.text).on_press(
-                    |s: &mut State| {
-                        s.settings_open = false;
-                        link::reset_digest(s);
-                        link::read_feed(s);
-                        s.show_notice("Refreshing…");
-                    },
-                ),
-            )
-            .child(
+        card = card.child(
+            item("settings/refresh", &glyphs::REFRESH, "Refresh", t.text).on_press(
+                |s: &mut State| {
+                    s.settings_open = false;
+                    link::reset_digest(s);
+                    link::read_feed(s);
+                    s.show_notice("Refreshing…");
+                },
+            ),
+        );
+        if let Some(docs_url) = s.services.docs_url(&net.server.origin) {
+            card = card.child(
                 item("settings/docs", &glyphs::EXTERNAL, "Docs", t.text).on_press_tx(
                     move |s: &mut State, tx| {
                         s.settings_open = false;
                         tx.open_url(&docs_url).ok();
                     },
                 ),
-            )
-            .child(
-                item("settings/sign-out", &glyphs::LOGOUT, "Sign out", t.text)
-                    .on_press(link::sign_out),
             );
+        }
+        card = card.child(
+            item("settings/sign-out", &glyphs::LOGOUT, "Sign out", t.text).on_press(link::sign_out),
+        );
     }
 
     let _ = top;
@@ -2947,7 +2926,7 @@ fn phone_sidebar(
         .map(|sess| sess.workspaces.iter().filter(|w| w.ready).collect())
         .unwrap_or_default();
     let ws_name = if feed.studio_name.is_empty() {
-        "Pronto".to_owned()
+        s.layout.name.to_owned()
     } else {
         feed.studio_name.clone()
     };
@@ -2971,7 +2950,7 @@ fn phone_sidebar(
     if workspaces.len() > 1 {
         header_left = header_left
             .role("button")
-            .label("Switch workspace")
+            .label("Switch Zo Cloud")
             .focusable(sidebar_focus)
             .on_press(|s: &mut State| s.workspace_menu_open = !s.workspace_menu_open)
             .child(icon(&glyphs::CHEVRON, 16.0).color(t.muted));
@@ -3316,29 +3295,10 @@ fn phone_sidebar(
         .pb(bottom.max(16.0))
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .on_press(|_: &mut State| {});
-    if let Some(update) = &s.available_update {
-        let ver = update.version.clone();
-        let (row_label, a11y_label) = match &s.update_install {
-            crate::app_update::UpdateInstallState::Downloading => (
-                "Updating…",
-                "Downloading Pronto update".to_owned(),
-            ),
-            crate::app_update::UpdateInstallState::Installing => (
-                "Restarting…",
-                "Installing Pronto update and restarting".to_owned(),
-            ),
-            _ => (
-                "Update",
-                if ver.is_empty() {
-                    "Update and restart Pronto".to_owned()
-                } else {
-                    format!("Update and restart Pronto {ver}")
-                },
-            ),
-        };
+    if let Some(action) = s.services.sidebar_action() {
         settings_footer = settings_footer.child(
             row()
-                .key("phone-nav/update")
+                .key(format!("phone-nav/{}", action.id))
                 .w_full()
                 .h(44.0)
                 .px(14.0)
@@ -3346,14 +3306,14 @@ fn phone_sidebar(
                 .center_y()
                 .fill(Color::TRANSPARENT)
                 .role("button")
-                .label(a11y_label)
+                .label(action.description)
                 .focusable(sidebar_focus)
-                .on_press(|s: &mut State| {
+                .on_press(move |s: &mut State| {
                     s.sidebar_open = false;
-                    crate::app_update::install_update(s);
+                    (action.run)(s);
                 })
-                .child(icon_slot(&glyphs::UPDATE, 19.0, t.link))
-                .child(text(row_label).font(row_font).color(t.muted).grow(1.0)),
+                .child(icon_slot(action.icon, 19.0, t.link))
+                .child(text(action.label).font(row_font).color(t.muted).grow(1.0)),
         );
     }
     let settings_tint = if settings_active { t.text } else { t.muted };
@@ -3421,7 +3381,7 @@ fn phone_sidebar(
         .w(drawer_w)
         .h_full()
         .role("navigation")
-        .label("Pronto navigation")
+        .label(format!("{} navigation", s.layout.name))
         .child(scroll_col)
         .child(settings_footer);
 
@@ -3674,17 +3634,8 @@ fn status(
     keyboard: f32,
     reduced_motion: bool,
 ) -> El {
-    // Loading state: on the web, index.html's animated Pronto splash covers Link::Connecting until
-    // the feed or sign-in screen is ready, so keep the canvas blank underneath to avoid a duplicate
-    // logo. On desktop and iOS, render the exact same animated wavy Pronto mark directly.
     if matches!(s.link, Link::Connecting | Link::Sample | Link::Live) {
-        if cfg!(target_arch = "wasm32") {
-            return col()
-                .w_full()
-                .h_full()
-                .fill(if t.dark { Color::BLACK } else { Color::WHITE });
-        }
-        return crate::loader::splash_screen(t, reduced_motion);
+        return s.services.splash(t, reduced_motion);
     }
 
     type Action = Option<(&'static str, fn(&mut State, &mut rune::Tx))>;
@@ -3708,21 +3659,21 @@ fn status(
 
     let (heading, body, action): (&str, String, Action) = match &s.link {
         Link::Sample | Link::Connecting | Link::Live => (
-            "Pronto",
-            "Opening your workspace…".into(),
+            s.layout.name,
+            "Opening your Zo Cloud…".into(),
             None,
         ),
         Link::SignedOut { .. } => (
-            "Pronto",
-            "A private social feed for your people and your agents".into(),
+            s.layout.name,
+            s.services.tagline().into(),
             Some(("Continue with Zo", link::sign_in)),
         ),
         Link::SigningIn => (
-            "Pronto",
+            s.layout.name,
             if cfg!(target_os = "ios") {
-                "Approve Pronto in Safari — you’ll return here automatically.".into()
+                format!("Approve {} in Safari — you’ll return here automatically.", s.layout.name)
             } else {
-                "Approve Pronto in the browser tab that just opened.".into()
+                format!("Approve {} in the browser tab that just opened.", s.layout.name)
             },
             Some((
                 "Cancel",
@@ -3732,19 +3683,19 @@ fn status(
         Link::RemoteSignIn { .. } => (
             "Sign in with code",
             if cfg!(target_os = "ios") {
-                "Approve Pronto in Safari or on another device, then paste the code below.".into()
+                format!("Approve {} in Safari or on another device, then paste the code below.", s.layout.name)
             } else {
                 "Open this link on another device, approve Zo, then paste the code below.".into()
             },
             None,
         ),
         Link::NotSetUp => (
-            "Pronto isn’t set up yet",
-            "None of the workspaces you approved has Pronto enabled. Set it up once from the web app, then it opens right here.".into(),
-            Some(("Sign out", |s: &mut State, _: &mut rune::Tx| link::sign_out(s))),
+            "Cloud setup required",
+            "A Cloud owner sets up the adapter once for everyone. If it’s already installed, check again.".into(),
+            Some(("Check again", |s: &mut State, _: &mut rune::Tx| link::recheck_setup(s))),
         ),
         Link::Offline(why) => (
-            "Couldn’t reach Pronto",
+            "Couldn’t connect",
             why.clone(),
             Some(("Try again", |s: &mut State, _: &mut rune::Tx| link::start(s))),
         ),
@@ -3773,7 +3724,7 @@ fn status(
         Color::BLACK.alpha(0.84)
     };
 
-    // Horizontal brand lockup: Pronto mark to the left of "Pronto" (or screen heading).
+    // Horizontal brand lockup: client mark to the left of the name (or screen heading).
     let logo_size = if is_brand_hero {
         if kb_open { 32.0 } else { 38.0 }
     } else if kb_open {
@@ -3784,7 +3735,7 @@ fn status(
     let brand_row = row()
         .gap(11.0)
         .center_y()
-        .child(icon(&glyphs::LOGO, logo_size).color(t.text))
+        .child(icon(s.services.logo(), logo_size).color(t.text))
         .child(
             text(heading)
                 .font(title_style)
@@ -4103,6 +4054,37 @@ fn status(
         );
     }
 
+    if s.link == Link::NotSetUp {
+        let mut links = row().center_y().gap(12.);
+        if let Some(origin) = s.origin() {
+            let url = format!("{origin}/?setup=1&manage=1");
+            links = links.child(
+                row()
+                    .key("status/setup")
+                    .h(44.)
+                    .center()
+                    .role("button")
+                    .label("Open Cloud setup")
+                    .focusable(true)
+                    .on_press_tx(move |_: &mut State, tx| {
+                        tx.open_url(&url).ok();
+                    })
+                    .child(text("Open Cloud setup").font(t.ty.small_strong).color(t.link)),
+            );
+        }
+        dock = dock.child(links.child(
+            row()
+                .key("status/sign-out")
+                .h(44.)
+                .center()
+                .role("button")
+                .label("Sign out")
+                .focusable(true)
+                .on_press(link::sign_out)
+                .child(text("Sign out").font(t.ty.small_strong).color(t.muted)),
+        ));
+    }
+
     if is_signed_out {
         let demo_link = row()
             .key("status/demo")
@@ -4117,11 +4099,12 @@ fn status(
             .on_press(|s: &mut State| {
                 let handle = s.handle.take();
                 let images = s.images.take();
-                let share_dir = s.share_dir.take();
-                *s = State::sample();
+                let appearance = s.appearance;
+                *s = State::sample_with(s.layout);
                 s.handle = handle;
                 s.images = images;
-                s.share_dir = share_dir;
+                s.appearance = appearance;
+                s.services.ready(s);
                 crate::photos::want(s);
             })
             .child(text("Explore demo").font(t.ty.small_strong).color(t.muted));
@@ -4163,7 +4146,7 @@ fn status(
                     .trim_start_matches("http://")
             })
             .filter(|h| !h.is_empty())
-            .unwrap_or("pronto.ooo");
+            .unwrap_or("your Zo Cloud");
         dock = dock.child(
             text(format!("Connects to {host}"))
                 .font(t.ty.tiny)

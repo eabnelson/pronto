@@ -116,8 +116,17 @@ fn one_thread_across_chat_board_and_feed() {
             .is_err()
     );
     assert_eq!(chat.queued_ids(), vec![id.clone()]);
+    // Restart the sender before retrying. Recreate the original checklist
+    // write from private storage and verify that the adapter deduplicates it.
+    let outbox = feed_core::Outbox::new("chat", &server, &session, chat.id().unwrap()).unwrap();
+    let pending = outbox.snapshot(&chat).unwrap();
+    chat = Workspace::default();
+    chat.connect(&session, None).unwrap();
+    assert_eq!(outbox.restore(&mut chat, &pending), 1);
+    assert!(chat.queued_ids().is_empty());
     let answer = send(&server, chat.retry(&id).unwrap());
     chat.complete(&id, Ok(&answer)).unwrap().unwrap();
+    assert!(outbox.snapshot(&chat).is_none());
     assert!(matches!(event(), Event::Changed));
     assert!(
         pollster::block_on(inbox.next_update())
@@ -182,6 +191,8 @@ fn one_thread_across_chat_board_and_feed() {
     );
     pollster::block_on(async {
         assert_eq!(inbox.space(&space).unwrap(), space);
+        assert_eq!(inbox.thread(root).await.unwrap().replies.len(), 1);
+        assert_eq!(inbox.thread(root).await.unwrap().replies.len(), 1);
         inbox.reply(root, "Notes attached").await.unwrap();
         assert_eq!(inbox.thread(root).await.unwrap().replies.len(), 2);
         let (ticket, request) = chat.read_thread(root, true).unwrap();
@@ -223,5 +234,34 @@ fn one_thread_across_chat_board_and_feed() {
             assert!(updated.post(root).is_some());
         }
         assert_eq!(updated.posts[0].text, "Newest");
+
+        // Replacing a stream discards any buffered hints. The opening
+        // catch-up must include every committed write in the gap.
+        let mut keys = Vec::new();
+        let (tx, rx) = mpsc::channel();
+        for index in 0..20 {
+            let id = chat.post(&space, format!("Burst {index}")).unwrap();
+            let tx = tx.clone();
+            api::send(&server, chat.retry(&id).unwrap(), move |reply| {
+                tx.send(reply).unwrap();
+            });
+            keys.push(id);
+        }
+        for _ in &keys {
+            let reply = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+            api::parse_answer(&reply).unwrap();
+        }
+        inbox.subscribe().unwrap();
+        let caught_up = inbox.next_update().await.unwrap();
+        for id in keys {
+            assert_eq!(
+                caught_up
+                    .posts
+                    .iter()
+                    .filter(|p| p.client_id.as_ref() == Some(&id))
+                    .count(),
+                1
+            );
+        }
     });
 }

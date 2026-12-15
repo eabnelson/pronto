@@ -3,12 +3,14 @@
 #![forbid(unsafe_code)]
 
 mod client;
+mod outbox;
 pub use client::Client;
 pub use feed_client as api;
 use feed_client::snapshot::{Cache, Page};
 pub use feed_client::{Problem, Reply, Request, Scope, Server, Session};
 pub use feed_model as model;
 use feed_model::{FeedState, ThreadData, WidgetDefinition};
+pub use outbox::Outbox;
 use std::collections::HashSet;
 pub use zo_sync as live;
 
@@ -43,10 +45,12 @@ pub struct Submission {
     pub parent: Option<String>,
     pub error: Option<String>,
     pub accepted: bool,
+    // A read already in flight at acknowledgment can predate the write.
+    accepted_during: Option<Ticket>,
     pub queued: bool,
     attempts: u8,
     sending: bool,
-    request: Request,
+    content: outbox::Content,
 }
 
 /// Each read has an opaque ticket. A workspace switch or a newer request
@@ -57,6 +61,7 @@ pub struct Ticket(u64);
 #[derive(Default)]
 pub struct Workspace {
     id: Option<String>,
+    reader: Option<String>,
     scope: Scope,
     page: Page,
     digest: Option<String>,
@@ -91,6 +96,7 @@ impl Workspace {
             .find(|w| Some(w.id.as_str()) == preferred)
             .or_else(|| ready.next());
         self.reset(selected.map(|w| w.id.clone()));
+        self.reader = session.person.as_ref().map(|p| p.id.clone());
         self.id()
     }
 
@@ -194,7 +200,7 @@ impl Workspace {
         {
             self.forget_page();
             return Err(Problem::Refused(
-                "Unexpected workspace in the response.".into(),
+                "Unexpected Zo Cloud in the response.".into(),
             ));
         }
         if let Some(page) = &state
@@ -212,7 +218,7 @@ impl Workspace {
             if item.parent.is_some() && thread_open && self.thread.is_some() {
                 return true;
             }
-            !item.accepted
+            (!item.accepted || item.accepted_during == Some(ticket))
                 && !state.as_ref().is_some_and(|f| {
                     f.posts
                         .iter()
@@ -280,6 +286,10 @@ impl Workspace {
         self.thread = Some(post.to_owned());
         self.thread_dirty = false;
         self.thread_seq += 1;
+        Some((Ticket(self.thread_seq), self.thread_request(post, visible)?))
+    }
+
+    fn thread_request(&self, post: &str, visible: bool) -> Option<Request> {
         let digest = self
             .thread_digest
             .as_ref()
@@ -290,9 +300,11 @@ impl Workspace {
         } else {
             &[]
         };
-        Some((
-            Ticket(self.thread_seq),
-            api::thread_request_with_versions(self.id()?, post, digest, Some(versions)),
+        Some(api::thread_request_with_versions(
+            self.id()?,
+            post,
+            digest,
+            Some(versions),
         ))
     }
 
@@ -314,6 +326,15 @@ impl Workspace {
             self.thread_page = Page::default();
             self.thread_digest = None;
         })?;
+        if thread.is_none()
+            && !self.thread_digest.as_ref().is_some_and(|(id, known)| {
+                id == &post_id && digest.as_ref() == Some(known)
+            })
+        {
+            self.thread_digest = None;
+            self.thread_page = Page::default();
+            return Err(Problem::Unreachable("Unconfirmed thread version".into()));
+        }
         self.thread_digest = digest.map(|d| (post_id, d));
         if let Some(thread) = &thread {
             self.submissions.retain(|item| {
@@ -345,46 +366,24 @@ impl Workspace {
 
     pub fn enqueue(
         &mut self,
-        mut text: String,
+        text: String,
         destination: Option<String>,
         parent: Option<String>,
         files: &[String],
         widgets: &[WidgetDefinition],
     ) -> Option<String> {
+        self.id()?;
         let id = api::new_client_id();
-        let request = api::create_post_request(
-            self.id()?,
-            &id,
-            &text,
-            destination.as_deref(),
-            parent.as_deref(),
-            files,
-            widgets,
-        );
-        for widget in widgets {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(widget.default_title());
-        }
-        if !files.is_empty() {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&format!("Attached files · {}", files.len()));
-        }
-        self.submissions.push(Submission {
-            id: id.clone(),
-            text,
+        self.submissions.push(Submission::new(
+            id.clone(),
             destination,
             parent,
-            error: None,
-            accepted: false,
-            queued: false,
-            attempts: 0,
-            sending: false,
-            request,
-        });
+            outbox::Content {
+                text,
+                files: files.to_vec(),
+                widgets: widgets.to_vec(),
+            },
+        ));
         Some(id)
     }
 
@@ -408,6 +407,7 @@ impl Workspace {
     }
 
     pub fn retry(&mut self, id: &str) -> Option<Request> {
+        let workspace = self.id.as_deref()?;
         let item = self
             .submissions
             .iter_mut()
@@ -416,7 +416,15 @@ impl Workspace {
         item.queued = false;
         item.attempts = item.attempts.saturating_add(1);
         item.error = None;
-        Some(item.request.clone())
+        Some(api::create_post_request(
+            workspace,
+            &item.id,
+            &item.content.text,
+            item.destination.as_deref(),
+            item.parent.as_deref(),
+            &item.content.files,
+            &item.content.widgets,
+        ))
     }
 
     /// A live read may already have confirmed and removed this write.
@@ -437,7 +445,13 @@ impl Workspace {
             .and_then(api::parse_answer)
             .map(|_| ());
         match &result {
-            Ok(()) => item.accepted = true,
+            Ok(()) => {
+                item.accepted = true;
+                item.accepted_during = Some(Ticket(self.seq));
+                if item.parent.is_some() && self.thread.is_some() {
+                    self.thread_dirty = true;
+                }
+            }
             Err(problem) => item.error = Some(problem.to_string()),
         }
         Some(result)

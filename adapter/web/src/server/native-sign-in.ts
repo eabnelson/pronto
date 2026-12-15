@@ -251,7 +251,7 @@ export function copyFailureResponse(problem: string): Response {
       : problem === "expired"
         ? "That sign-in link expired. Generate a fresh one from Zo Feed."
         : problem === "no_workspace"
-          ? "No Zo workspace was approved. Try again and approve at least one workspace."
+          ? "No Zo Cloud was approved. Try again and approve at least one Cloud."
           : "Sign-in could not be completed. Try again from Zo Feed.";
   const html = `<!doctype html>
 <html lang="en">

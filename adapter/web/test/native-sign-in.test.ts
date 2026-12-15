@@ -45,20 +45,49 @@ const codeFrom = (url: string) => {
 
 describe("signing in the Mac and iPhone apps", () => {
   test("the live watch resumes from the committed cursor and publishes a content-free hint", async () => {
+    const baseline = Promise.withResolvers<unknown>();
     const hint = Promise.withResolvers<unknown>();
     const fetcher = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ mark: "10", live: true }))
-      .mockResolvedValueOnce(Response.json({ mark: "11", live: true }));
-    const unsubscribe = subscribe("wsp_live", hint.resolve);
+      .mockResolvedValueOnce(Response.json({ mark: "10:3", live: true }))
+      .mockResolvedValueOnce(Response.json({ mark: "10:4", live: true }));
+    let first = true;
+    const unsubscribe = subscribe("wsp_live", (event) => {
+      (first ? baseline : hint).resolve(event);
+      first = false;
+    });
     const stop = watchFeed("wsp_live", "feed.example.test", session.idToken);
     try {
-      expect(await hint.promise).toEqual({ type: "feed" });
-      expect(fetcher.mock.calls[1]?.[0]).toBe("https://feed.example.test/changes?after=10");
+      expect(await baseline.promise).toEqual({ type: "feed" });
+      expect(await hint.promise).toEqual({ type: "typing" });
+      expect(fetcher.mock.calls[1]?.[0]).toBe("https://feed.example.test/changes?after=10%3A3");
     } finally {
       stop();
       unsubscribe();
       fetcher.mockRestore();
     }
+  });
+
+  test("opening a Cloud selects only a ready Cloud from the session and keeps the demo anonymous", async () => {
+    const jar = new CookieJar(new Request("https://app.example.test"));
+    await writeSession(jar, {
+      ...session,
+      workspaces: [
+        ...session.workspaces,
+        { id: "other", name: "Other", host: "other.example.test" },
+        { id: "pending", name: "Pending", host: null },
+      ],
+    });
+    const cookie = jar.headers().map((header) => header.split(";")[0]).join("; ");
+    for (const cloud of ["other", "pending", "unknown"]) {
+      const page = await (await app.request("/?cloud=" + cloud, { headers: { cookie } })).text();
+      const boot = JSON.parse(page.match(/const initialSession = (.+);/)![1]!);
+      expect(boot.workspaces[0].id).toBe(cloud === "other" ? "other" : "wsp_sample");
+      expect(boot.workspaces).toHaveLength(3);
+    }
+    const demo = await (await app.request("/demo", { headers: { cookie } })).text();
+    expect(demo).toContain("Simulated activity");
+    expect(demo).not.toContain("wsp_sample");
+    expect(demo).not.toContain("initialSession =");
   });
 
   test("native and web streams share one watch and only hear the selected workspace", async () => {
@@ -94,7 +123,11 @@ describe("signing in the Mac and iPhone apps", () => {
       const signal = watch.mock.calls[0]?.[1]?.signal;
       publish("wsp_other");
       publish("wsp_sample");
+      for (let i = 0; i < 100; i++) {
+        publish("wsp_sample", { type: i === 50 ? "feed" : "typing" });
+      }
       for (const reader of readers) {
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"type":"feed"}\n\n');
         expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: {"type":"feed"}\n\n');
         const remaining = reader.read();
         await reader.cancel();

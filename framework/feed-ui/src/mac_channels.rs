@@ -169,7 +169,7 @@ pub fn start_local_relay(
             s.mac_channels.relays.insert(
                 channel_id.to_owned(),
                 LocalRelayStatus::Error(
-                    "Grant Full Disk Access to Pronto first, then click Start iMessage.".into(),
+                    "Grant this app Full Disk Access first, then click Start iMessage.".into(),
                 ),
             );
             return;
@@ -434,7 +434,7 @@ mod platform {
                                 }
                                 let detail = err_text.trim().to_owned();
                                 break AutomationStatus::NeedsApproval(if detail.is_empty() {
-                                    "Click Allow in System Settings -> Automation -> Pronto -> Messages.".into()
+                                    "Click Allow in System Settings -> Automation -> this app -> Messages.".into()
                                 } else {
                                     detail
                                 });
@@ -444,7 +444,7 @@ mod platform {
                                     let _ = child.kill();
                                     let _ = child.wait();
                                     break AutomationStatus::NeedsApproval(
-                                        "Allow Pronto to control Messages in System Settings -> Privacy & Security -> Automation.".into(),
+                                        "Allow this app to control Messages in System Settings -> Privacy & Security -> Automation.".into(),
                                     );
                                 }
                                 std::thread::sleep(Duration::from_millis(120));
@@ -527,7 +527,7 @@ mod platform {
                 s.mac_channels.relays.insert(
                     channel_id,
                     LocalRelayStatus::Error(
-                        "Bundled pronto-channel helper not found. Rebuild Pronto.app.".into(),
+                        "Bundled pronto-channel helper not found. Rebuild the app with the channel helper.".into(),
                     ),
                 );
             });
