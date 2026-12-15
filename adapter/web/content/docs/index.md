@@ -27,7 +27,7 @@ Pronto has no schedules or notification rules of its own. When something should 
 
 Open the [interactive demo](/demo) and choose **Ask Muse**. Send the grocery list draft. Check off an item, watch Devon check off another, then reply “add coffee” in the same thread. Muse updates the original list.
 
-Use **Explore the demo** to try a poll, RSVP, approve a release, find a meeting time, fill out a form or browse a Space’s files and websites. People, agents and channel activity are simulated. Your changes stay in this demo until you reset or reload. Expanding it or changing the theme keeps your work.
+Use **Explore the demo** to try a poll, RSVP, approve a release, find a meeting time, fill out a form or browse a Space’s files and websites. People, agents and channel activity are simulated. Your changes stay in this demo until you reset or reload.
 
 ## Open your Cloud
 

@@ -7,12 +7,13 @@ function runScript(html: string, scope: Record<string, unknown>) {
   new Function(...Object.keys(scope), script)(...Object.values(scope));
 }
 
-test("only the embedded sample enables the tour, and only a confirmed reset remounts it", () => {
+test.each([false, true])("only a confirmed reset reloads the sample (full demo: %s)", (full) => {
+  const html = renderLandingHtml(null, full);
   const events = new EventTarget();
   const location = new URL("https://app.example.test");
   const calls: string[] = [];
   const loads: string[] = [];
-  const dataset = { theme: "", full: "" };
+  const dataset = { theme: "" };
   const nodes = new Map<string, EventTarget>();
   let confirmed = false;
   const get = (key: string) => {
@@ -22,8 +23,6 @@ test("only the embedded sample enables the tour, and only a confirmed reset remo
         Object.assign(new EventTarget(), {
           disabled: true,
           setAttribute() {},
-          focus() {},
-          parentElement: { scrollIntoView() {} },
           selectedOptions: [{ dataset: { hint: "Sample hint" } }],
         }),
       );
@@ -35,19 +34,14 @@ test("only the embedded sample enables the tour, and only a confirmed reset remo
     src: { get: () => loads.at(-1), set: (url: string) => loads.push(url) },
     contentWindow: { value: source },
   });
-  runScript(renderLandingHtml(), {
+  runScript(html, {
     document: {
       documentElement: { dataset },
-      getElementById: (id: string) => (id.endsWith("-avatars") ? null : get(id)),
+      getElementById: (id: string) => (!id.endsWith("-avatars") && html.includes(`id="${id}"`) ? get(id) : null),
     },
     location,
     window: events,
     matchMedia: () => ({ matches: false }),
-    history: {
-      pushState(_: unknown, __: string, path: string) {
-        location.pathname = path;
-      },
-    },
     confirm: () => confirmed,
     setTimeout() {},
     clearTimeout() {},
@@ -59,11 +53,12 @@ test("only the embedded sample enables the tour, and only a confirmed reset remo
   expect(calls).toEqual([]);
   ready(location.origin, source);
   const click = (id: string) => get(id).dispatchEvent(new Event("click"));
-  click("demo-start");
   click("theme-btn");
-  click("demo-size");
-  expect(dataset.full).toBe("true");
-  expect(calls).toEqual(["dark", "groceries", "light"]);
+  expect(calls).toEqual(["dark", "light"]);
+  expect(loads).toEqual(["/app/index.html?sample=1&theme=dark"]);
+  if (!full) return;
+  click("demo-start");
+  expect(calls.at(-1)).toBe("groceries");
   click("demo-reset");
   expect(loads).toEqual(["/app/index.html?sample=1&theme=dark"]);
   confirmed = true;

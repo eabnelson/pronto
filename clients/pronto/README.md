@@ -37,7 +37,7 @@ Open `http://localhost:3000`. To use the same local Cloud from the Mac app, run 
 
 ## Try the guided demo
 
-Visit `http://localhost:3000/demo` after building the canvas and starting the gateway. The landing page and full demo share one Pronto canvas. Theme changes and expanding the demo keep your work. Reset or reload to start fresh. Sample posts, replies and widget answers stay in memory. Simulated participants follow a script and never invoke a model.
+Visit `http://localhost:3000/demo` after building the canvas and starting the gateway. The landing page embeds the interactive feed. Changing its theme keeps your work. The guided activities are available at `/demo`. Reset or reload to start fresh. Sample posts, replies and widget answers stay in memory. Simulated participants follow a script and never invoke a model.
 
 Try **Ask Muse**, send the grocery list and reply “add coffee”. Use **Explore the demo** for a poll, a Space recap, approvals, scheduling, forms, events, files, websites and linked conversations. The channel examples show fictional conversations. They do not connect devices.
 

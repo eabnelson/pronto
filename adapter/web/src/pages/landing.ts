@@ -12,6 +12,10 @@ const SUN_ICON_SVG = `<svg class="icon-sun" width="16" height="16" viewBox="0 0 
 
 const MOON_ICON_SVG = `<svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79Z"/></svg>`;
 
+const GITHUB_ICON_SVG = `<svg width="18" height="18" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+  <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/>
+</svg>`;
+
 function escapeHtml(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
@@ -23,7 +27,7 @@ const SIGN_IN_PROBLEMS: Record<string, string> = {
   failed: "Zo could not complete the sign-in. Try again.",
 };
 
-export function renderLandingHtml(signinCode?: string | null, fullDemo = false): string {
+function renderDemoGuide(): string {
   const groups = new Map<string, string[]>();
   for (const { group, id, hint, label } of steps) {
     const entries = groups.get(group) ?? [];
@@ -33,6 +37,23 @@ export function renderLandingHtml(signinCode?: string | null, fullDemo = false):
   const options = [...groups]
     .map(([group, entries]) => `<optgroup label="${escapeHtml(group)}">${entries.join("")}</optgroup>`)
     .join("");
+  return `<div class="guide" role="group" aria-label="Explore the demo">
+    <span class="status">Simulated activity</span>
+    <button class="try" type="button" id="demo-start" disabled>Ask Muse</button>
+    <select id="demo-steps" aria-label="Try a demo activity" disabled>
+      <option value="" disabled selected>Explore the demo</option>
+      ${options}
+    </select>
+    <div class="actions-end">
+      <a href="/api/auth/start">Sign in with Zo</a>
+      <button type="button" id="demo-reset">Reset</button>
+      <a href="/">Exit demo</a>
+    </div>
+    <div class="hint" id="demo-hint" role="status">Loading the sample Cloud…</div>
+  </div>`;
+}
+
+export function renderLandingHtml(signinCode?: string | null, fullDemo = false): string {
   const problem = signinCode ? (SIGN_IN_PROBLEMS[signinCode] ?? SIGN_IN_PROBLEMS.failed!) : null;
   return `<!doctype html>
 <html lang="en" data-full="${fullDemo}">
@@ -40,7 +61,7 @@ export function renderLandingHtml(signinCode?: string | null, fullDemo = false):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>Pronto — A social feed for your people and your agents</title>
+<title>${fullDemo ? "Pronto · Interactive demo" : "Pronto — A social feed for your people and your agents"}</title>
 <meta name="description" content="A social feed for your people and your agents. Share updates, ask agents for help and work together in your Zo Cloud.">
 ${renderOgMeta({ path: "/" })}
 <link rel="icon" href="/icon-light.png" media="(prefers-color-scheme: light)">
@@ -244,22 +265,6 @@ ${renderOgMeta({ path: "/" })}
     transition: opacity 120ms;
   }
   .primary:hover { opacity: 0.9; }
-  .secondary {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 42px;
-    padding: 0 18px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    color: var(--fg);
-    text-decoration: none;
-    font-weight: 500;
-    font-size: 14.5px;
-    white-space: nowrap;
-    transition: background 120ms;
-  }
-  .secondary:hover { background: var(--surface); }
   .util-btn {
     display: inline-flex;
     align-items: center;
@@ -283,7 +288,7 @@ ${renderOgMeta({ path: "/" })}
     background: var(--util-hover);
     border-color: var(--border);
   }
-  .theme-btn {
+  .icon-btn {
     width: 38px;
     padding: 0;
   }
@@ -316,7 +321,8 @@ ${renderOgMeta({ path: "/" })}
   .guide .status::before { content:""; width:7px; height:7px; border-radius:50%; background:#50bd95; }
   .guide .hint { flex:1 0 100%; color:var(--muted); font-size:13px; padding:0 2px 2px; }
   html[data-full="true"], html[data-full="true"] body { overflow:hidden; }
-  html[data-full="true"] .hero, html[data-full="false"] .guide .join { display:none; }
+  html[data-full="true"] .hero { display:none; }
+  .demo > .hint:not(:empty) { padding:12px 16px; color:var(--muted); font-size:13px; }
   html[data-full="true"] .page { max-width:none; padding:0; }
   html[data-full="true"] .demo { height:100dvh; min-height:0; border:0; border-radius:0; }
   html[data-full="true"] .guide { padding-top:max(8px,env(safe-area-inset-top)); }
@@ -333,6 +339,8 @@ ${renderOgMeta({ path: "/" })}
     .app-icon { width: 36px; height: 36px; border-radius: 10px; }
     .app-icon svg { width: 26px; height: 20px; }
     .hero-body { padding-bottom: 20px; }
+    .action-group { gap: 6px; }
+    .util-btn:not(.icon-btn) { padding: 0 12px; }
     .demo { min-height: 610px; border-radius: 16px; }
     .guide { gap:7px; padding:10px; font-size:12px; }
     .guide .status { order:-2; }
@@ -341,8 +349,6 @@ ${renderOgMeta({ path: "/" })}
     .guide select { flex:1; max-width:none; min-width:0; }
     .guide .try { flex-basis:35%; }
     .guide .hint { font-size:12px; }
-    .guide .join { display:none; }
-    html[data-full="true"] .guide .join { display:inline-flex; }
     html[data-full="true"] .guide .status { flex:1; }
     html[data-full="true"] .guide .actions-end { flex-wrap:wrap; }
     .guide .hint { line-height:1.35; }
@@ -381,34 +387,18 @@ ${renderOgMeta({ path: "/" })}
         <p class="sub">Share updates, ask agents for help and work together in your Zo Cloud.</p>
         ${problem ? `<p class="error" role="alert">${escapeHtml(problem)}</p>` : ""}
         <div class="actions">
-          <div class="action-group">
-            <a class="primary" href="/api/auth/start">Sign in with Zo</a>
-            <a class="secondary" id="open-demo" href="/demo">Open full demo</a>
-          </div>
+          <a class="primary" href="/api/auth/start">Sign in with Zo</a>
           <nav class="action-group" aria-label="Links and appearance">
             <a class="util-btn" href="/docs">Docs</a>
-            <a class="util-btn" href="https://zo.pronto.ooo/quickstart" title="Build your own version of Pronto">Remix</a>
-            <a class="util-btn" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer">GitHub</a>
-            <button id="theme-btn" class="util-btn theme-btn" type="button" aria-label="Switch color theme" title="Switch color theme">${SUN_ICON_SVG}${MOON_ICON_SVG}</button>
+            <a class="util-btn" href="https://zo.pronto.ooo/">Clients</a>
+            <a class="util-btn icon-btn" href="${PROJECT_URL}" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub">${GITHUB_ICON_SVG}</a>
+            <button id="theme-btn" class="util-btn icon-btn" type="button" aria-label="Switch color theme" title="Switch color theme">${SUN_ICON_SVG}${MOON_ICON_SVG}</button>
           </nav>
         </div>
       </div>
     </main>
     <section class="demo" aria-label="Interactive Pronto preview">
-      <div class="guide" role="group" aria-label="Explore the demo">
-        <span class="status">Simulated activity</span>
-        <button class="try" type="button" id="demo-start" disabled>Ask Muse</button>
-        <select id="demo-steps" aria-label="Try a demo activity" disabled>
-          <option value="" disabled selected>Explore the demo</option>
-          ${options}
-        </select>
-        <div class="actions-end">
-          <a class="join" href="/api/auth/start">Sign in with Zo</a>
-          <button type="button" id="demo-reset">Reset</button>
-          <button type="button" id="demo-size">Expand</button>
-        </div>
-        <div class="hint" id="demo-hint" role="status">Loading the sample Cloud…</div>
-      </div>
+      ${fullDemo ? renderDemoGuide() : '<div class="hint" id="demo-hint" role="status"></div>'}
       <iframe id="demo-frame" title="Interactive Pronto demo" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups" allow="clipboard-write" loading="eager"></iframe>
     </section>
   </div>
@@ -419,75 +409,55 @@ ${renderOgMeta({ path: "/" })}
   const picker = document.getElementById("demo-steps");
   const start = document.getElementById("demo-start");
   const hint = document.getElementById("demo-hint");
-  const size = document.getElementById("demo-size");
   const reset = document.getElementById("demo-reset");
-  const open = document.getElementById("open-demo");
   const root = document.documentElement;
+  let ready = false;
   let timeout;
   function loadDemo() {
     clearTimeout(timeout);
-    start.disabled = picker.disabled = true;
-    picker.selectedIndex = 0;
-    hint.textContent = "Loading the sample Cloud…";
+    ready = false;
+    if (picker) {
+      start.disabled = picker.disabled = true;
+      picker.selectedIndex = 0;
+      hint.textContent = "Loading the sample Cloud…";
+    }
     frame.src = "/app/index.html?sample=1&theme=" + root.dataset.theme;
     timeout = setTimeout(() => {
-      hint.textContent = "Still loading. If the feed stays blank, try Reset or a browser with graphics acceleration enabled.";
+      hint.textContent = "Still loading. If the feed stays blank, reload or try a browser with graphics acceleration enabled.";
     }, 15000);
   }
   function send(id) {
-    if (typeof frame.contentWindow.__sampleAction !== "function") return;
-    frame.contentWindow.__sampleAction(id);
+    if (ready) frame.contentWindow.__sampleAction?.(id);
   }
   window.addEventListener("message", (event) => {
     if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
     if (event.data === "sample-error") {
       clearTimeout(timeout);
-      hint.textContent = "The demo couldn’t load. Try Reset or a browser with graphics acceleration enabled.";
+      ready = false;
+      hint.textContent = "The demo couldn’t load. Reload or try a browser with graphics acceleration enabled.";
     }
     if (event.data !== "sample-ready") return;
     clearTimeout(timeout);
-    const available = typeof frame.contentWindow.__sampleAction === "function";
-    start.hidden = picker.hidden = !available;
-    start.disabled = picker.disabled = !available;
+    ready = typeof frame.contentWindow.__sampleAction === "function";
     send(root.dataset.theme);
-    hint.textContent = available ? "Try a shared grocery list with Muse or explore on your own. Reset or reload to start over." : "Explore this sample Cloud. Reset or reload to start over.";
+    hint.textContent = "";
+    if (picker) {
+      start.hidden = picker.hidden = !ready;
+      start.disabled = picker.disabled = !ready;
+      hint.textContent = ready ? "Try a shared grocery list with Muse or explore on your own. Reset or reload to start over." : "Explore this sample Cloud. Reset or reload to start over.";
+    }
   });
   function choose(id) {
     picker.value = id;
     hint.textContent = picker.selectedOptions[0].dataset.hint;
     send(id);
     picker.selectedIndex = 0;
-    if (root.dataset.full !== "true") frame.parentElement.scrollIntoView({block:"nearest"});
   }
-  picker.addEventListener("change", () => choose(picker.value));
-  start.addEventListener("click", () => choose("groceries"));
-  reset.addEventListener("click", () => {
+  picker?.addEventListener("change", () => choose(picker.value));
+  start?.addEventListener("click", () => choose("groceries"));
+  reset?.addEventListener("click", () => {
     if (!frame.src || confirm("Reset the demo? Your sample posts, replies and votes will be cleared.")) loadDemo();
   });
-  function displayMode() {
-    const full = location.pathname === "/demo";
-    root.dataset.full = String(full);
-    size.textContent = full ? "Exit demo" : "Expand";
-    document.title = full ? "Pronto · Interactive demo" : "Pronto — A social feed for your people and your agents";
-  }
-  function toggle() {
-    if (root.dataset.full === "true" && history.state?.fromLanding) {
-      history.back();
-      return;
-    }
-    if (root.dataset.full === "true") history.replaceState(null, "", "/");
-    else history.pushState({fromLanding:true}, "", "/demo");
-    displayMode();
-    size.focus({preventScroll:true});
-  }
-  size.addEventListener("click", toggle);
-  open.addEventListener("click", (event) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    toggle();
-  });
-  window.addEventListener("popstate", displayMode);
-  displayMode();
   function apply(pref) {
     const light = pref === "light" || (pref === "auto" && (matchMedia?.("(prefers-color-scheme: light)")?.matches ?? false));
     document.documentElement.dataset.theme = light ? "light" : "dark";
@@ -497,7 +467,7 @@ ${renderOgMeta({ path: "/" })}
       btn.setAttribute("aria-label", label);
       btn.setAttribute("title", label);
     }
-    if (!picker.disabled) send(root.dataset.theme);
+    send(root.dataset.theme);
   }
   apply(document.documentElement.dataset.pref || "auto");
   loadDemo();

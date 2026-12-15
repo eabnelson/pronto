@@ -51,7 +51,7 @@ test("agent discovery separates shipped tools from developer schemas", async () 
   expect(how.body).not.toContain("bun run create-client");
   expect(build.body).toContain("bun run create-client");
   const landing = await (await app.request(client + "/")).text();
-  expect(landing).toContain(`href="${zo}/quickstart"`);
+  expect(landing).toContain(`href="${zo}/">Clients</a>`);
   expect(await (await app.request(zo + "/quickstart.md")).text()).toContain("bun run remix my-feed");
   expect(how.manifest.revision).toBe(build.manifest.revision);
   expect(how.manifest.tools).toEqual(JSON.parse(JSON.stringify(MCP_TOOLS)));

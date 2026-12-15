@@ -29,16 +29,24 @@ describe("Hono web host routes", () => {
     expect(body).toContain('property="og:video" content="https://pronto.ooo/og.mp4"');
     expect(body).toContain('property="og:video:type" content="video/mp4"');
     expect(body).toContain('name="twitter:card" content="summary_large_image"');
+    expect(body).toContain('href="/api/auth/start">Sign in with Zo</a>');
+    expect(body).toContain('href="/docs">Docs</a>');
+    expect(body).toMatch(/aria-label="GitHub"[^>]*><svg/);
+    expect(body).toMatch(/aria-label="Switch color theme"[^>]*><svg/);
+    expect(body).not.toContain("Open full demo");
+    expect(body).not.toContain('class="guide"');
+    expect(body).not.toContain("Simulated activity");
 
     const demo = await app.request("https://pronto.ooo/demo");
     expect(demo.status).toBe(200);
     const full = await demo.text();
     expect(full).toContain('data-full="true"');
+    expect(full).toContain('id="demo-reset"');
+    expect(full).toContain('value="groceries"');
+    expect(full).toContain("Simulated activity");
+    expect(full).toContain('href="/">Exit demo</a>');
     for (const page of [body, full]) {
       expect(page).toContain("/app/index.html?sample=1&theme=");
-      expect(page).toContain('id="demo-reset"');
-      expect(page).toContain('value="groceries"');
-      expect(page).toContain("Simulated activity");
       expect(page).not.toContain("initialSession =");
       for (const script of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(script[1]!);
     }
@@ -101,7 +109,9 @@ describe("Hono web host routes", () => {
   test("Mac downloads switch when the disk image goes public and preserve the older signed appcast", async () => {
     const check = spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
-      .mockResolvedValueOnce(new Response(null, { headers: { "content-disposition": "attachment; filename=Pronto.dmg" } }));
+      .mockResolvedValueOnce(
+        new Response(null, { headers: { "content-disposition": "attachment; filename=Pronto.dmg" } }),
+      );
     try {
       const before = await app.request("/download");
       expect(before.headers.get("location")).toBe("https://downloads.pronto.ooo/mac/Pronto.dmg");
