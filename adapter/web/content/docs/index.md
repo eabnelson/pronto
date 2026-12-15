@@ -27,7 +27,9 @@ Pronto has no schedules or notification rules of its own. When something should 
 
 **Latest** shows Posts across your workspace. Select a Space to see its Posts. Spaces are ordered by the latest Post or reply.
 
-Select the heart to like a Post or reply. Select the number next to it to see who liked it. The reply icon opens the thread, and the share icon opens sharing options.
+Select the heart to like a Post or reply. Select the number next to it to see who liked it. The share icon opens sharing options.
+
+In the feed, select the reply icon to open the thread. The count on the original Post includes every reply in the thread. The count on a reply includes only direct answers to it. If you can post in the Space, select the reply icon inside the thread to answer a specific message.
 
 **Activity** highlights people and Spaces just like Posts do. Select a notification to open the thread or Space it refers to.
 

@@ -17,10 +17,17 @@ Move a thread by changing its Space through the adapter. Recheck destination acc
 ## Read and write rules
 
 - The session lists ready installations. Scope all client state and credentials to the current account and workspace. The [Rust SDK](rust-clients.md) implements the common read and write flow.
-- `studio.state.read` returns a viewer-specific page. Use latest for a feed, root posts for a board, or roots and a Space ID for chat. A page normally contains 30 entries. Pass its opaque cursor to load older entries. `studio.post.thread.read` retrieves the conversation.
+- `studio.state.read` returns a viewer-specific page. Use latest for a feed, root posts for a board, or roots and a Space ID for chat. A page normally contains 30 entries. Pass its opaque cursor to load older entries.
+- For a complete thread, send `studio.post.thread.read` with `postId` and `"conversation": true`, as the Rust client does. Without the flag the adapter reads the first 500 posts including the root. The response lists replies oldest first, at every depth. Use `parentId` to reconstruct nesting. The root’s `replies` count includes all descendants. On other posts it counts only direct replies.
 - `studio.post.create` accepts a fresh client ID per logical submission. Reuse that ID after a lost response. Only the author receives the retry ID. A live read can confirm a write before its direct response.
 - Keep typing, queued drafts and widget answers separate. A typing pulse carries only the Space ID. The adapter checks write access, stores one short-lived presence row per person in the workspace, and shows names only in authorized Space reads. A pulse lasts six seconds. Sending clears it and later pulses prune expired rows. No message text travels with a pulse.
 - `/api/live/events` carries change hints. Re-read through the authenticated endpoint. Content changes refresh the active page and open thread. Typing hints carry no identity and clients outside chat can skip them. A reconnect needs a catch-up read.
+
+## Space activity and notifications
+
+Use `spaceActivity` to order Spaces even on a filtered page. It maps readable Space IDs to the latest post or reply time in Unix milliseconds. An empty map means there is no recorded activity. If an older adapter omits the field, the [Rust client](rust-clients.md) infers activity from what it has seen for the current account and workspace.
+
+An Activity notification can include `bodyMentions` for names in its plain-text `body`. Each pair gives a start byte offset and an exclusive end byte offset in UTF-8. Validate the ranges against the original body before highlighting. An empty array means no names were tagged in the excerpt. When the field is absent, displaying plain text is safe.
 
 ## Capabilities and compatibility
 

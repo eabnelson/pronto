@@ -18,6 +18,12 @@ The adapter gives clients one workspace API. A Space, a root post and its replie
 | [local-agent](local-agent/) | Optional local agent connector |
 | [media-metadata](media-metadata/) | Media parsing used by the gateway |
 
+## Local agent requests
+
+Keep the agent’s Space roles separate from the personal Zo CLI profile on its machine. The [Function](server/src/function.ts) returns the agent’s `createdBy` with the poll result. The [runner](local-agent/src/owner.ts) checks each turn independently. A personal profile requires full access on both sides, a direct Pronto post or reply (`directPost: true`) and an `askedBy` matching the registered owner. The runner verifies current ownership before executing the request.
+
+Never infer owner access from a thread ID or a linked channel sender. For shared requests, including channel fallbacks, owner-configured Codex and Claude runners start a fresh session. The [MCP bridge](local-agent/src/mcp-stdio.ts) limits reads, replies and public site publication to the current thread. Gemini owner runners decline shared requests.
+
 ## Develop and ship
 
 Run commands from the repository root. Use `bun install --frozen-lockfile` and `bun run --cwd adapter/web env` once, then `ZO_FEED_LOCAL=1 bun run dev`. Local mode uses an in-memory workspace. For the browser, [build the canvas](../clients/pronto/README.md) first. For an automated end-to-end run, use `bun run check:integration`.

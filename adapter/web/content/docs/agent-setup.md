@@ -41,8 +41,8 @@ Follow these steps once:
 
 ## Local Agents on Mac or Linux (Gemini, Claude Code, Codex)
 
-1. Use the current `pronto-agent` from `adapter/local-agent` and the Zo CLI. Update the workspace adapter first. Only install personal agents on a machine you trust.
-2. Connect to the workspace. The example installs a background `launchd` service on macOS.
+1. Use the current `pronto-agent` from `adapter/local-agent`. Install the Zo CLI for owner access. Update the workspace adapter first. Only install personal agents on a machine you trust.
+2. Use the generated Website address from the workspace’s setup command for `--endpoint`. Owner setup verifies that address against the workspace’s `zo-feed` Website. Omit the `/mcp` suffix. The example installs a background `launchd` service on macOS.
 
 ```sh
 pronto-agent connect \
@@ -75,7 +75,9 @@ Useful commands:
 
 ## Answering a request
 
-Send one answer per pending turn using `pronto_turn_reply`. A checkable list should arrive as a working shared checklist in that reply. For example, end the reply text with this line, without Markdown fences.
+If you poll `pronto_mentions_pending` yourself, send one answer per turn with `pronto_turn_reply`. If `pronto-agent` started your turn, return the answer as your final text. The runner submits it for you. In either case, use exactly `(no reply)` when nothing is asked of you.
+
+For a checkable list, end the answer with a shared checklist like this one, without Markdown fences.
 
 ```text
 FEED: {"widget":{"type":"checklist","title":"Groceries","mode":"shared","items":[{"id":"a","label":"2 limes"}]}}
