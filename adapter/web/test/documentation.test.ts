@@ -59,4 +59,8 @@ test("agent discovery separates shipped tools from developer schemas", async () 
   expect(build.manifest.operations).toContain("artifact.upload.prepare");
   expect(build.manifest.actions["cloud.post.create"].required).not.toContain("studioId");
   expect(build.manifest.actions["cloud.post.create"].properties.clientId).toBeDefined();
+  expect(build.manifest.actions["cloud.local_agent.create_scoped"].required).toEqual(
+    expect.arrayContaining(["role", "spaceIds"]),
+  );
+  expect(how.manifest.tools.some((tool: { name: string }) => tool.name === "feed_agent_create_scoped")).toBe(true);
 });

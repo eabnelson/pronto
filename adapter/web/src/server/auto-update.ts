@@ -4,6 +4,7 @@ import {
   planUpdate,
   refreshInstalledGuide,
   rootRoute,
+  runPending,
   type FunctionState,
   type Route,
   type SetupCursor,
@@ -90,6 +91,8 @@ export async function updateAdapter(
     type Run = {
       run_id?: string;
       status?: string;
+      state?: string;
+      result_available?: boolean;
       result?: { ok?: boolean; result?: { studioId?: string; posts?: unknown } };
     };
     let run = await deps.zo<Run>("zo.function.invoke", {
@@ -97,15 +100,16 @@ export async function updateAdapter(
       contract_version: 1,
       input: { action: "cloud.state.read", input: { limit: 1 } },
     });
-    while (
-      run.run_id &&
-      ["accepted", "queued", "starting", "running"].includes(run.status ?? "") &&
-      now() < deadline + 25_000
-    ) {
+    const runId = run.run_id;
+    while (runId && now() < deadline + 25_000) {
+      const state = run.state ?? run.status ?? "";
+      if (!runPending(state) && !(state === "succeeded" && run.result_available === false)) break;
       await pause(1500);
-      run = await deps.zo<Run>("zo.function.get_run", { function_id: ids.functionId, run_id: run.run_id });
+      run = await deps.zo<Run>("zo.function.get_run", { function_id: ids.functionId, run_id: runId });
     }
     if (
+      (run.state ?? run.status) !== "succeeded" ||
+      run.result_available === false ||
       !run.result?.ok ||
       run.result.result?.studioId !== workspaceId ||
       !Array.isArray(run.result.result.posts) ||

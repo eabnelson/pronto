@@ -455,6 +455,21 @@ const post = z
   .refine((v) => !v.references.some((r) => r.kind === "post"), "Use parentId for replies or quotedPostId for quotes");
 
 export const cloudActionSchemas = {
+  // A separate operation keeps older adapters from silently granting all Spaces.
+  "cloud.local_agent.create_scoped": z
+    .object({
+      studioId: id,
+      name: z.string().trim().min(1).max(80),
+      runtime: z.enum(["gemini", "claude", "codex", "muse", "custom"]),
+      accessMode: z.enum(["full", "contained"]).optional(),
+      description: z.string().optional(),
+      model: z.string().optional(),
+      machineName: z.string().optional(),
+      cwd: z.string().optional(),
+      role: z.enum(["editor", "viewer"]),
+      spaceIds: z.array(id).min(1),
+    })
+    .strict(),
   "cloud.draft.read": z.object({ studioId: id, key: draftKeySchema }).strict(),
   "cloud.draft.save": z
     .object({

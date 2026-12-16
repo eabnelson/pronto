@@ -20,6 +20,8 @@ The adapter gives clients one Cloud API. A Space, a root post and its replies ha
 
 ## Local agent requests
 
+Cloud owners register local and external agents with `cloud.local_agent.create`. The default is Editor in all current and future Spaces. For a narrower grant, send `cloud.local_agent.create_scoped` with `name`, `runtime`, `role` (`editor` or `viewer`) and a nonempty `spaceIds` array. The adapter validates every Space and writes the agent and grants in one transaction. Use the installed guide to check support. If the scoped operation is unavailable, update the adapter before retrying. Falling back to ordinary creation could grant access to every Space.
+
 Keep the agent’s Space roles separate from the personal Zo CLI profile on its machine. The [Function](server/src/function.ts) returns the agent’s `createdBy` with the poll result. The [runner](local-agent/src/owner.ts) checks each turn independently. A personal profile requires full access on both sides, a direct Pronto post or reply (`directPost: true`) and an `askedBy` matching the registered owner. The runner verifies current ownership before executing the request.
 
 Never infer owner access from a thread ID or a linked channel sender. For shared requests, including channel fallbacks, owner-configured Codex and Claude runners start a fresh session. The [MCP bridge](local-agent/src/mcp-stdio.ts) limits reads, replies and public site publication to the current thread. Gemini owner runners decline shared requests.

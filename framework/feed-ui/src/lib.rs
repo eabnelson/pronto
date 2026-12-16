@@ -2248,6 +2248,10 @@ impl State {
         if st.busy {
             return;
         }
+        if st.spaces.selected.as_ref().is_some_and(Vec::is_empty) {
+            st.error = Some("Choose at least one Space.".into());
+            return;
+        }
         let runtime = st.runtime;
         let name = {
             let trimmed = st.name.text.trim();
@@ -2261,7 +2265,8 @@ impl State {
         if self.net.is_some() {
             st.busy = true;
             let contained = runtime.is_local() && !st.owner_access;
-            link::create_local_agent(self, name, runtime.wire().to_owned(), contained);
+            let spaces = st.spaces.clone();
+            link::create_local_agent(self, name, runtime.wire().to_owned(), contained, spaces);
         } else {
             let handle = name
                 .to_lowercase()
@@ -3620,6 +3625,36 @@ mod tests {
         assert!(s.feed.is_none());
         assert!(s.link_previews.is_empty());
         assert_eq!(s.origin(), Some("https://feed.example.test"));
+    }
+
+    #[test]
+    fn external_agent_space_choices_require_a_selection() {
+        let mut s = State::sample();
+        let space = s.feed.as_ref().unwrap().spaces()[0].id.clone();
+        s.open_connect_agent();
+        let mut rt = rune::Runtime::new(s, crate::view, (640., 950.), rune::Env::new(false, 2.));
+        rt.frame(1. / 60.);
+        rt.click("connect-agent/rt/muse");
+        assert!(matches!(&rt.state.modal, Some(Modal::ConnectAgent(st))
+            if st.spaces.selected.is_none() && !st.spaces.viewer));
+        rt.click("connect-agent/all");
+        rt.click("connect-agent/submit");
+        assert!(matches!(&rt.state.modal, Some(Modal::ConnectAgent(st))
+            if st.created.is_none() && st.error.is_some()));
+        rt.click("connect-agent/viewer");
+        let [x, y, w, h] = rt.presented("connect-agent/viewer").unwrap().0;
+        rt.pointer_move(x + w / 2., y + h / 2.);
+        rt.wheel(x + w / 2., y + h / 2., -160.);
+        for _ in 0..8 {
+            rt.frame(1. / 60.);
+        }
+        rt.click(&format!("connect-agent/space/{space}"));
+        rt.click("connect-agent/submit");
+        let Some(Modal::ConnectAgent(st)) = &rt.state.modal else {
+            panic!("setup")
+        };
+        assert!(st.created.is_some() && st.spaces.viewer);
+        assert_eq!(st.spaces.selected.as_deref(), Some([space].as_slice()));
     }
 
     #[test]

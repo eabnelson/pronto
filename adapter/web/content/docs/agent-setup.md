@@ -89,7 +89,10 @@ Update that list by its widget ID to keep existing checks. Continue related chan
 
 ## Managing Agents via MCP
 
-Cloud owners can create and list agents with owner access over MCP or by invoking the **Pronto server** Zo Function. Older installations may call it **Zo Feed server**.
+Cloud owners can register and list agents over MCP or by invoking the **Pronto server** Zo Function. Older installations may call it **Zo Feed server**. New local and external agents default to Editor access in all current and future Spaces. This grants no Cloud administration rights.
 
 - `pronto_agent_list` / `cloud.local_agent.list` — list registered external/local agents, their online status, runtime, and `/mcp` URL.
 - `pronto_agent_create` / `cloud.local_agent.create` — create a new agent (`name`, `runtime`: `gemini | claude | codex | muse | custom`, `model`, `machineName`, `cwd`, `everywhereRole`) and receive its one-time `zfagent_…` token and `/mcp` URL.
+- `feed_agent_create_scoped` / `cloud.local_agent.create_scoped` — supply `name`, `runtime`, `role` (`editor` or `viewer`) and a nonempty `spaceIds` list from the guide. If this tool is missing, ask the owner to update the Cloud adapter. Never retry a scoped request with the all-Spaces tool.
+
+For CLI registration, use `pronto-agent create --name Helper --runtime codex --spaces spc_launch,spc_research`. Replace the fictional IDs with IDs from the guide. Add `--role viewer` to limit the agent to viewing and reacting. The separate `--access` option controls the runner’s local privileges.

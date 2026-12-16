@@ -1910,14 +1910,19 @@ fn send_action(
     });
 }
 
-pub fn create_local_agent(s: &mut State, name: String, runtime: String, contained: bool) {
+pub fn create_local_agent(
+    s: &mut State,
+    name: String,
+    runtime: String,
+    contained: bool,
+    spaces: feed_client::AgentSpaces,
+) {
     let Some(net) = &mut s.net else { return };
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
     let handle = net.handle.clone();
-    let request =
-        feed_client::create_local_agent_with_access(&workspace, &name, &runtime, contained);
+    let request = feed_client::register_agent(&workspace, &name, &runtime, contained, &spaces);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
             let result = reply.map_err(Problem::Unreachable).and_then(|reply| {

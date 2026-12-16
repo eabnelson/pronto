@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { routeTurn, localAccess, ownerMatches } from "../src/owner";
+import { agentSpaces, routeTurn, localAccess, ownerMatches } from "../src/owner";
 import { createStdioMcpSession } from "../src/mcp-stdio";
 import { runAgentTurn } from "../src/runtimes";
 import type { PollResponse, PollTurn } from "../src/runner";
@@ -23,6 +23,24 @@ const turn: PollTurn = {
   turnId: "t", rootId: "p", postId: "p", spaceId: "s", spaceName: "Sample",
   askedBy: owner.id, prompt: "Example", directPost: true, createdAt: "", isFollowUp: false,
 };
+
+test("Space selection is independent of local runner access", () => {
+  expect(agentSpaces({ access: "contained" })).toEqual({ everywhereRole: "editor" });
+  expect(agentSpaces({ "no-everywhere": true })).toEqual({ everywhereRole: null });
+  expect(agentSpaces({ spaces: "a, b", role: "viewer" })).toEqual({ spaceIds: ["a", "b"], role: "viewer" });
+  for (const spaces of [true, "", "a,", "*"]) expect(() => agentSpaces({ spaces })).toThrow();
+  expect(() => agentSpaces({ role: "owner" })).toThrow();
+  expect(() => agentSpaces({ spaces: "a", "no-everywhere": true })).toThrow();
+  expect(() => agentSpaces({ "no-everywhere": "" })).toThrow();
+});
+
+test("create rejects ambiguous access options before signing in", () => {
+  for (const args of [["--space", "a"], ["--spaces", "a", "--spaces=b"], ["--role=viewer", "--role=editor"]]) {
+    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), "create", ...args]);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("--spaces");
+  }
+});
 
 test("new local runners default to owner and respect explicit restrictions", () => {
   expect(localAccess(undefined)).toBe("owner");

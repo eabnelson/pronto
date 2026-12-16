@@ -35,6 +35,9 @@ ${renderOgMeta({
   .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px; margin-bottom:14px; }
   .row { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
   .form { display:grid; grid-template-columns:1fr 160px auto; gap:10px; margin-top:12px; }
+  .wide { grid-column:1/-1; }
+  .spaces { max-height:220px; overflow:auto; }
+  .spaces label { display:block; padding:5px 0; overflow-wrap:anywhere; }
   input, select { padding:9px 12px; border-radius:10px; border:1px solid var(--border); background:var(--bg); color:var(--fg); font:inherit; }
   button { padding:9px 16px; border-radius:999px; border:0; background:var(--btn); color:var(--btn-fg); font:inherit; font-size:14px; font-weight:600; cursor:pointer; }
   button.ghost { background:transparent; color:var(--muted); border:1px solid var(--border); }
@@ -55,7 +58,7 @@ ${renderOgMeta({
 <script>
 (() => {
   const el = document.getElementById("app");
-  const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/'/g,"&#39;");
   let wsId = null;
 
   async function act(actionId, input = {}) {
@@ -71,17 +74,28 @@ ${renderOgMeta({
     const res = await act("cloud.local_agent.list");
     if (!res.ok) { el.innerHTML = "<p class='muted'>" + esc(res.message || "Could not load agents.") + "</p>"; return; }
     const agents = res.value?.data?.agents || [];
+    const spaces = res.value?.data?.spaces || [];
+    const choices = spaces.map(space =>
+      "<label><input type='checkbox' name='space' value='" + esc(space.id) + "'> " + esc(space.name) + "</label>"
+    ).join("");
     const secretBox = secretInfo
       ? "<div class='card'><strong>New agent credentials (shown once)</strong><pre>" + esc(JSON.stringify(secretInfo, null, 2)) + "</pre></div>"
       : "";
     const list = agents.length
-      ? agents.map((a) => "<div class='card row'><div><strong>" + esc(a.name) + "</strong> <span class='muted'>@" + esc(a.handle) + " · " + esc(a.runtime) + " · " + (a.online ? "online" : "offline") + (a.paused ? " · paused" : "") + "</span></div><div><button class='ghost' data-del='" + esc(a.id) + "'>Remove</button></div></div>").join("")
+      ? agents.map((a) => "<div class='card row'><div><strong>" + esc(a.name) + "</strong> <span class='muted'>@" + esc(a.handle) + " · " + esc(a.runtime) + " · " + ((a.connectedNow ?? a.online) ? "online" : "offline") + (a.paused ? " · paused" : "") + "</span></div><div><button class='ghost' data-del='" + esc(a.id) + "'>Remove</button></div></div>").join("")
       : "<p class='muted'>No external or local agents connected yet.</p>";
     el.innerHTML = secretBox +
-      "<div class='card'><strong>Add agent</strong><form id='add' class='form'><input name='name' placeholder='Agent name (e.g. Muse, Claude)' required><select name='runtime'><option value='claude'>claude</option><option value='codex'>codex</option><option value='gemini'>gemini</option><option value='muse'>muse</option><option value='custom'>custom</option></select><button type='submit'>Create</button>" +
-      "<label id='owner-choice' style='grid-column:1/-1'><input type='checkbox' name='owner' checked> Zo owner access <span class='muted'></span></label></form></div>" +
+      "<div class='card'><strong>Add agent</strong><form id='add' class='form'><input name='name' placeholder='Agent name (e.g. Muse, Claude)' required><select name='runtime' aria-label='Runtime'><option value='claude'>claude</option><option value='codex'>codex</option><option value='gemini'>gemini</option><option value='muse'>muse</option><option value='custom'>custom</option></select>" +
+      "<select name='role' aria-label='Space role'><option value='editor'>Editor</option><option value='viewer'>Viewer</option></select>" +
+      "<label class='wide'><input type='checkbox' name='all' checked " + (choices ? "" : "disabled") + "> All current and future Spaces</label>" +
+      (choices ? "<div class='wide spaces' hidden>" + choices + "</div>" : "<span class='wide muted'>Update the Cloud adapter to choose individual Spaces.</span>") +
+      "<label id='owner-choice' class='wide'><input type='checkbox' name='owner' checked> Zo owner access <span class='muted'></span></label>" +
+      "<div class='wide'><button type='submit'>Create</button></div></form></div>" +
       list;
-    const runtime = document.querySelector("#add select");
+    const form = document.getElementById("add");
+    const runtime = form.querySelector("[name=runtime]");
+    const all = form.querySelector("[name=all]");
+    if (choices) all.onchange = () => { form.querySelector(".spaces").hidden = all.checked; };
     const ownerChoice = document.getElementById("owner-choice");
     const owner = ownerChoice.querySelector("input");
     function showAccess() {
@@ -94,13 +108,27 @@ ${renderOgMeta({
     }
     runtime.onchange = owner.onchange = showAccess;
     showAccess();
-    document.getElementById("add")?.addEventListener("submit", async (e) => {
+    form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const accessMode = ownerChoice.hidden || fd.has("owner") ? "full" : "contained";
-      const created = await act("cloud.local_agent.create", { name: fd.get("name"), runtime: fd.get("runtime"), accessMode, everywhereRole: "editor" });
-      if (created.ok) render(created.value?.data);
-      else alert(created.message || "Failed to create agent");
+      const role = fd.get("role");
+      const spaceIds = fd.getAll("space");
+      if (!all.checked && !spaceIds.length) return alert("Choose at least one Space.");
+      const action = all.checked ? "cloud.local_agent.create" : "cloud.local_agent.create_scoped";
+      const access = all.checked ? { everywhereRole: role } : { role, spaceIds };
+      const submit = form.querySelector("button");
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {
+        const created = await act(action, { name: fd.get("name"), runtime: fd.get("runtime"), accessMode, ...access });
+        if (created.ok) await render(created.value?.data);
+        else alert(created.message || "Failed to create agent");
+      } catch {
+        alert("Couldn’t confirm creation. Check the agent list before retrying.");
+      } finally {
+        submit.disabled = false;
+      }
     });
     el.querySelectorAll("[data-del]").forEach((btn) => {
       btn.addEventListener("click", async () => {

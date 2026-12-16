@@ -731,6 +731,11 @@ async function connect(zo: Zo, ids: Ids, deploymentId: string) {
     });
 }
 
+async function deleteFunction(zo: Zo, function_id: string) {
+  const { revision } = await zo<{ revision: number }>("zo.function.get", { function_id });
+  await zo("zo.function.delete", { function_id, expected_revision: revision });
+}
+
 /**
  * The new server serves the workspace's own database, with every row of an
  * earlier install copied in before it answered anyone. What is left is moving
@@ -800,7 +805,7 @@ async function move(deps: SetupDeps, workspaceId: string, ids: Ids, cursor: Setu
       waitMs: stuck ? 2000 : 0,
     };
   }
-  for (const old of ids.retiring ?? []) await zo("zo.function.delete", { function_id: old }).catch(gone);
+  for (const old of ids.retiring ?? []) await deleteFunction(zo, old).catch(gone);
   // A database is removed for good: only once the server says every row of it came over and nothing has
   // been written to it since.
   if (ids.movingFrom && moved.copiedFrom.includes(ids.movingFrom))
@@ -813,6 +818,10 @@ async function move(deps: SetupDeps, workspaceId: string, ids: Ids, cursor: Setu
 
 /** A build or deployment that takes longer than this is given up on. */
 const GIVE_UP_MS = 20 * 60_000;
+
+export function runPending(state: string) {
+  return ["accepted", "queued", "starting", "running", "cancel_requested"].includes(state);
+}
 
 /**
  * Does the next piece of a setup and says where it stands. The app calls it
@@ -962,7 +971,7 @@ export async function advanceSetup(
             input: { action: "guide" },
           });
       const state = run.state ?? run.status ?? "";
-      const pending = ["accepted", "queued", "starting", "running", "cancel_requested"].includes(state);
+      const pending = runPending(state);
       if (state !== "succeeded" && !pending) {
         const detail = [
           run.error_code,
@@ -990,7 +999,12 @@ export async function advanceSetup(
           };
         return working({ ...cursor, copyRun: undefined, copyTries: tries }, "connect", 3000);
       }
-      if (pending) return working({ ...cursor, copyRun: run.run_id }, "connect", 3000);
+      if (pending) {
+        // Only invoke returns run_id. Polling get_run must never restart a copy.
+        const copyRun = cursor.copyRun ?? run.run_id;
+        if (!copyRun) throw new Error("Zo did not return a copy run ID.");
+        return working({ ...cursor, copyRun }, "connect", 3000);
+      }
       cursor = { ...cursor, copied: true, copyRun: undefined };
     }
     await connect(zo, ids, deployment.id);
@@ -998,7 +1012,7 @@ export async function advanceSetup(
     // The address takes a moment to follow the new deployment.
     if (!health?.serves || health.version !== cursor.version) return working(cursor, "connect", 3000);
     // Nothing reaches an earlier server now; removing it at once stops it writing to the old database.
-    for (const old of ids.retiring ?? []) await zo("zo.function.delete", { function_id: old }).catch(() => undefined);
+    for (const old of ids.retiring ?? []) await deleteFunction(zo, old).catch(() => undefined);
     return working({ ids, version: cursor.version }, "move");
   } catch (error) {
     const { code, message } = failure(error);
@@ -1065,7 +1079,7 @@ export async function resetWorkspace(
     // If Zo refuses to delete a Function while the Website route still targets it, the next setup retires it
     // right after moving the route to the new server.
     for (const fn of functions.filter(isServerFunction))
-      await zo("zo.function.delete", { function_id: fn.id }).catch(() => undefined);
+      await deleteFunction(zo, fn.id).catch(() => undefined);
 
     for (const entry of entries) {
       if (

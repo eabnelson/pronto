@@ -80,6 +80,8 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
     oldWritten: false,
     healthDown: false,
     invoked: [] as string[],
+    background: false,
+    polls: [] as string[],
     buildFails: options.buildFails ?? 0,
   };
   const refuse = (status: number, code: string) => Object.assign(new Error(code), { status, code });
@@ -142,9 +144,20 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
         const config = configOf(String(input.function_id));
         if (typeof config?.movingFrom === "string") state.copiedFrom.add(config.movingFrom);
         state.invoked.push(String(input.function_id));
+        if (state.background) return { run_id: "run_test", status: "accepted", state: "queued", result: null };
         if ((input.input as { action: string }).action === "cloud.state.read")
           return { status: "succeeded", result: { ok: true, result: { studioId: config?.workspaceId, posts: [] } } };
         return { run_id: id("run"), status: "succeeded", state: "succeeded", result: { ok: true } };
+      }
+      case "zo.function.get_run": {
+        state.polls.push(String(input.run_id));
+        const available = state.polls.length >= 3;
+        return {
+          id: "run_test",
+          state: state.polls.length === 1 ? "running" : "succeeded",
+          result_available: available,
+          result: available ? { ok: true, result: { studioId: WORKSPACE, posts: [] } } : null,
+        };
       }
       case "zo.function.create": {
         const row = {
@@ -189,6 +202,7 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
       }
       case "zo.function.get": {
         const row = fn();
+        if (!row) throw refuse(404, "resource_not_found");
         for (const build of row.builds)
           if (build.status === "building" && ++build.polls >= 2)
             build.status = state.buildFails-- > 0 ? "failed" : "succeeded";
@@ -282,6 +296,7 @@ function fakeZo(options: { membership?: string; buildFails?: number } = {}) {
         return { id: file.id };
       }
       case "zo.function.delete": {
+        if (input.expected_revision !== fn().revision) throw refuse(409, "conflict");
         state.functions = state.functions.filter((row) => row.id !== input.function_id);
         state.made.push(action);
         return {};
@@ -498,6 +513,15 @@ describe("automatic adapter updates", () => {
     await updateAdapter(next, WORKSPACE, host, { pause });
     expect(file.content).toBe("A personal guide");
     expect(state.made).toEqual(["zo.file.update"]);
+  });
+
+  test("verifies the same background run until the feed result is available", async () => {
+    const { state, next, serving, original, host } = await installed();
+    state.background = true;
+    await updateAdapter(next, WORKSPACE, host, { pause });
+    expect(state.polls).toEqual(["run_test", "run_test", "run_test"]);
+    expect(state.invoked).toHaveLength(1);
+    expect(serving()?.version).not.toBe(original.version);
   });
 
   test("upgrades once in place, preserving clients, resources and grants", async () => {
@@ -890,6 +914,17 @@ describe("setting up a workspace", () => {
     const { progress } = await run(zo.deps());
     expect(progress).toMatchObject({ state: "failed", step: "prepare" });
     expect(zo.state.functions[0]?.builds ?? []).toHaveLength(0);
+  });
+
+  test("keeps the copy run across pending migration polls", async () => {
+    const zo = fakeZo();
+    await run(zo.deps());
+    zo.state.databases[0]!.visibility = "protected";
+    zo.state.functions[0]!.visibility = "protected";
+    zo.state.background = true;
+    expect((await run(zo.deps())).progress.state).toBe("ready");
+    expect(zo.state.invoked).toHaveLength(1);
+    expect(zo.state.polls).toEqual(["run_test", "run_test"]);
   });
 
   test("an earlier setup's protected database and folder move into the workspace's own, then go", async () => {

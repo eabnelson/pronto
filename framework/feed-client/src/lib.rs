@@ -589,17 +589,38 @@ pub fn create_local_agent_with_access(
     runtime: &str,
     contained: bool,
 ) -> Request {
-    action_request(
-        workspace,
-        "cloud.local_agent.create",
-        json!({
-            "name": name,
-            "runtime": runtime,
-            "accessMode": if contained { "contained" } else { "full" },
-            "everywhereRole": "editor",
-        }),
-        None,
-    )
+    register_agent(workspace, name, runtime, contained, &AgentSpaces::default())
+}
+
+#[derive(Clone, Default)]
+pub struct AgentSpaces {
+    pub viewer: bool,
+    /// None covers current and future Spaces. An empty selection never grants access.
+    pub selected: Option<Vec<String>>,
+}
+
+pub fn register_agent(
+    workspace: &str,
+    name: &str,
+    runtime: &str,
+    contained: bool,
+    spaces: &AgentSpaces,
+) -> Request {
+    let mut input = json!({
+        "name": name,
+        "runtime": runtime,
+        "accessMode": if contained { "contained" } else { "full" },
+    });
+    let role = json!(if spaces.viewer { "viewer" } else { "editor" });
+    let action = if let Some(ids) = &spaces.selected {
+        input["role"] = role;
+        input["spaceIds"] = json!(ids);
+        "cloud.local_agent.create_scoped"
+    } else {
+        input["everywhereRole"] = role;
+        "cloud.local_agent.create"
+    };
+    action_request(workspace, action, input, None)
 }
 
 pub fn parse_created_local_agent(reply: &Reply) -> Result<CreatedLocalAgent, Problem> {
@@ -944,6 +965,27 @@ pub fn parse_link_preview(reply: &Reply) -> Result<LinkPreview, Problem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_space_selection_never_falls_back_to_all_spaces() {
+        let body = |r: Request| serde_json::from_str::<Value>(&r.body.unwrap()).unwrap();
+        let default = body(create_local_agent_with_access(
+            "sample", "Helper", "codex", true,
+        ));
+        assert_eq!(default["input"]["everywhereRole"], "editor");
+        assert_eq!(default["input"]["accessMode"], "contained");
+        for ids in [vec![], vec!["home".to_owned()]] {
+            let access = AgentSpaces {
+                viewer: true,
+                selected: Some(ids.clone()),
+            };
+            let scoped = body(register_agent("sample", "Helper", "muse", false, &access));
+            assert_eq!(scoped["actionId"], "cloud.local_agent.create_scoped");
+            assert_eq!(scoped["input"]["spaceIds"], json!(ids));
+            assert_eq!(scoped["input"]["role"], "viewer");
+            assert!(scoped["input"].get("everywhereRole").is_none());
+        }
+    }
 
     fn reply(status: u16, body: &str) -> Reply {
         Reply {

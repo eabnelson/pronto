@@ -216,6 +216,7 @@ impl CreatedAgentSetup {
 pub struct ConnectAgentState {
     pub runtime: AgentRuntime,
     pub owner_access: bool,
+    pub spaces: feed_client::AgentSpaces,
     pub name: TextEdit,
     pub busy: bool,
     pub error: Option<String>,
@@ -227,6 +228,7 @@ impl ConnectAgentState {
         Self {
             runtime: AgentRuntime::Gemini,
             owner_access: true,
+            spaces: Default::default(),
             name: TextEdit::new(AgentRuntime::Gemini.default_name()),
             busy: false,
             error: None,
@@ -2510,6 +2512,42 @@ fn dialog_shell_with_overlays(
     backdrop
 }
 
+fn agent_space_option(
+    key: &str,
+    label: &str,
+    checked: bool,
+    busy: bool,
+    t: &Theme,
+    toggle: impl Fn(&mut feed_client::AgentSpaces) + 'static,
+) -> El {
+    row()
+        .key(format!("connect-agent/{key}"))
+        .w_full()
+        .min_h(36.0)
+        .gap(10.0)
+        .center_y()
+        .role("checkbox")
+        .label(label.to_owned())
+        .checked(checked)
+        .focusable(!busy)
+        .on_press(move |s: &mut State| {
+            if let Some(Modal::ConnectAgent(st)) = &mut s.modal
+                && !st.busy
+            {
+                toggle(&mut st.spaces);
+                st.error = None;
+            }
+        })
+        .child(check_box(checked, t))
+        .child(
+            text(label.to_owned())
+                .font(t.ty.small)
+                .color(t.text)
+                .shrink()
+                .wrap(),
+        )
+}
+
 fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewport) -> El {
     let app_origin = s.origin().unwrap_or("https://feed.example.test");
 
@@ -2671,7 +2709,9 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
                 .label(rt.label())
                 .focusable(!st.busy)
                 .on_press(move |s: &mut State| {
-                    if let Some(Modal::ConnectAgent(st)) = &mut s.modal {
+                    if let Some(Modal::ConnectAgent(st)) = &mut s.modal
+                        && !st.busy
+                    {
                         st.select_runtime(rt);
                     }
                 })
@@ -2762,10 +2802,65 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
                 ),
         );
     }
-    if let Some(err) = &st.error {
-        body = body.child(text(err.clone()).font(t.ty.small).color(t.danger).wrap());
+    let mut access = col()
+        .w_full()
+        .child(text("Space access").font(t.ty.small_strong).color(t.text))
+        .child(agent_space_option(
+            "all",
+            "All current and future Spaces",
+            st.spaces.selected.is_none(),
+            st.busy,
+            t,
+            |spaces| spaces.selected = spaces.selected.is_none().then(Vec::new),
+        ))
+        .child(agent_space_option(
+            "viewer",
+            "Viewer only",
+            st.spaces.viewer,
+            st.busy,
+            t,
+            |spaces| spaces.viewer = !spaces.viewer,
+        ))
+        .child(
+            text(if st.spaces.viewer {
+                "Viewers can read and react but can’t post or reply."
+            } else {
+                "Editors can read, post and reply when tagged."
+            })
+            .font(t.ty.small)
+            .color(t.muted)
+            .wrap(),
+        );
+    if let Some(selected) = &st.spaces.selected
+        && let Some(feed) = &s.feed
+    {
+        access = access.child(
+            text("Choose Spaces")
+                .mt(10.0)
+                .font(t.ty.small_strong)
+                .color(t.text),
+        );
+        for space in feed.spaces() {
+            let id = space.id.clone();
+            access = access.child(agent_space_option(
+                &format!("space/{id}"),
+                &space.name,
+                selected.contains(&id),
+                st.busy,
+                t,
+                move |spaces| {
+                    if let Some(ids) = &mut spaces.selected {
+                        if ids.contains(&id) {
+                            ids.retain(|other| other != &id);
+                        } else {
+                            ids.push(id.clone());
+                        }
+                    }
+                },
+            ));
+        }
     }
-
+    body = body.child(access);
     let footer = row()
         .w_full()
         .gap(8.0)
@@ -2808,6 +2903,16 @@ fn connect_agent_dialog(s: &State, st: &ConnectAgentState, t: &Theme, vp: Viewpo
                 ),
         );
 
+    // Keep validation visible when the list of Spaces scrolls past the footer.
+    let footer = if let Some(err) = &st.error {
+        col()
+            .w_full()
+            .gap(8.0)
+            .child(text(err.clone()).font(t.ty.small).color(t.danger).wrap())
+            .child(footer)
+    } else {
+        footer
+    };
     dialog_shell("Connect an agent", 460.0, vp, t, body, Some(footer))
 }
 

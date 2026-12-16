@@ -18,6 +18,20 @@ export function localAccess(access: unknown, hasToken = false) {
   return access;
 }
 
+export function agentSpaces(flags: Record<string, string | boolean>) {
+  const role = flags.role ?? "editor";
+  if (role !== "editor" && role !== "viewer") throw new Error("Choose --role editor or viewer.");
+  if (flags["no-everywhere"] !== undefined) {
+    if (flags["no-everywhere"] !== true) throw new Error("--no-everywhere takes no value.");
+    if (flags.spaces !== undefined || flags.role !== undefined) throw new Error("Use --no-everywhere on its own.");
+    return { everywhereRole: null };
+  }
+  if (flags.spaces === undefined) return { everywhereRole: role };
+  const spaceIds = typeof flags.spaces === "string" ? flags.spaces.split(",").map((id) => id.trim()) : [];
+  if (!spaceIds.length || spaceIds.some((id) => !id || id === "*")) throw new Error("Provide --spaces with comma-separated Space IDs.");
+  return { spaceIds, role };
+}
+
 export function zoEnvironment() {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: runnerPath() };
   // A bearer in the parent environment takes precedence even over an explicit profile.

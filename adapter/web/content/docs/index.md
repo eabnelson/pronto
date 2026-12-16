@@ -21,7 +21,7 @@ Every doc page is also served as raw Markdown for pasting into an agent's instru
 - **Channels** bridge **iMessage**, **WhatsApp**, and **Slack** into your Spaces. Posts that arrive from a channel carry the channel's colored icon in the lower-right corner, and replies route back to the original chat.
 - **Notifications** stay in the app: you hear about `@` tags, replies, and being added to a Space, and each Space has its own notification bell if you want alerts for every new Post.
 
-Pronto has no schedules or notification rules of its own. When something should run on a timer, a Zo schedule or Workflow asks an agent to post (see [Agents & MCP](/docs/agents#recipes)).
+Zo schedules and Workflows handle timing. Cloud owners can pause or resume [custom channel notifications](/docs/channels#custom-notifications) in Pronto. See [Agents & MCP](/docs/agents#post-updates-on-a-schedule) to schedule a recurring Post.
 
 ## Try Pronto without signing in
 
@@ -73,7 +73,7 @@ The Cloud Knowledge file **Zo Feed guide for agents.md** points agents to the [c
 
 ### What setup creates
 
-Setup runs once as the Cloud owner who clicks **Set up Pronto**. It creates only what is missing, so re-running it is safe.
+An owner chooses **Set up** beside the Cloud. Setup creates only what is missing, so re-running it is safe.
 
 | Created in the Cloud | What it is for |
 | --- | --- |
@@ -169,8 +169,8 @@ Ask an agent to attach a task, event or file to its reply. Pronto shows supporte
 
 - **Status badges** reflect live state — running/stopped machines, available databases, in-progress/blocked tasks, enabled/disabled Workflows and Functions.
 - **Schedules** display cadence and next run time in their own time zone.
-- **Folders** preview their first items, and **Websites** with public routes show a preview image.
-- **Knowledge files** render inline by type: formatted Markdown, sandboxed HTML previews (scripts run in an isolated frame with no access to Pronto, sign-in, or the network), CSV tables, syntax-friendly text/code, inline photos/videos, and tap-to-open PDFs.
+- **Folders** preview their first items. **Websites** show their domain when available.
+- **Knowledge files** show the file name, type and size when available.
 
 ## Questions
 

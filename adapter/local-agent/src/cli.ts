@@ -28,26 +28,30 @@ import {
 import { installLaunchAgent, isLaunchAgentLoaded, logFilePath, uninstallLaunchAgent } from "./launchd";
 import { runStdioMcp } from "./mcp-stdio";
 import { pollOnce, runLoop } from "./runner";
-import { connectOwner, localAccess } from "./owner";
+import { agentSpaces, connectOwner, localAccess } from "./owner";
 
 const CLI_ENTRY = resolve(import.meta.filename);
 
 function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string | boolean> } {
   const positional: string[] = [];
-  const flags: Record<string, string | boolean> = {};
+  const flags: Record<string, string | boolean> = Object.create(null);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
+      const key = arg.slice(2, eq === -1 ? undefined : eq);
+      if (["spaces", "role", "access"].includes(key) && key in flags) {
+        throw new Error("Specify each access option only once. Use comma-separated IDs for --spaces.");
+      }
       if (eq !== -1) {
-        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+        flags[key] = arg.slice(eq + 1);
       } else {
         const next = argv[i + 1];
         if (next && !next.startsWith("--")) {
-          flags[arg.slice(2)] = next;
+          flags[key] = next;
           i++;
         } else {
-          flags[arg.slice(2)] = true;
+          flags[key] = true;
         }
       }
     } else {
@@ -75,6 +79,8 @@ Commands:
              --name <name> --runtime <gemini|claude|codex|muse|custom>
              [--workspace <id|name>] [--model <model>] [--machine <name>]
              [--cwd <directory>] [--description <bio>] [--connect] [--install]
+             [--spaces <id,id,...>] [--role <editor|viewer>] or [--no-everywhere]
+             Defaults to Editor in all current and future Spaces.
   connect    Register and verify a local agent on this machine
              --endpoint <https://zo-feed-...zo.site>
              --token <zfagent_...>
@@ -144,6 +150,14 @@ async function main() {
       break;
     }
     case "create": {
+      const supported = new Set([
+        "name", "runtime", "workspace", "app", "model", "machine", "cwd", "description", "connect", "install",
+        "access", "zo-token", "zo-profile", "command", "json", "spaces", "role", "no-everywhere",
+      ]);
+      if (positional.length || Object.keys(flags).some((flag) => !supported.has(flag))) {
+        throw new Error("Unknown create option. To restrict access, use --spaces with comma-separated Space IDs and --role editor or viewer.");
+      }
+      const spaces = agentSpaces(flags);
       const name = strFlag(flags, "name");
       const runtime = (strFlag(flags, "runtime") ?? "").toLowerCase();
       if (!name || !["gemini", "claude", "codex", "muse", "custom"].includes(runtime)) {
@@ -163,7 +177,7 @@ async function main() {
         token: string;
         endpoint: string | null;
         mcpUrl: string | null;
-      }>(s2, workspace.id, "cloud.local_agent.create", {
+      }>(s2, workspace.id, spaces.spaceIds ? "cloud.local_agent.create_scoped" : "cloud.local_agent.create", {
         name,
         runtime,
         description,
@@ -171,7 +185,7 @@ async function main() {
         ...(cwd ? { cwd } : {}),
         ...(model ? { model } : {}),
         accessMode: access === "contained" ? "contained" : "full",
-        everywhereRole: flags["no-everywhere"] ? null : "editor",
+        ...spaces,
       });
       const endpoint = created.endpoint ?? "";
       const mcpUrl = created.mcpUrl ?? (endpoint ? `${endpoint}/mcp` : "");

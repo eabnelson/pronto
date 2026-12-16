@@ -2570,12 +2570,80 @@ describe("local and external MCP agents", () => {
     expect(await s.authenticateExternalAgent(rotated.token)).toBeNull();
   });
 
+  test("owner-added agents edit current and future Spaces unless scoped at creation", async () => {
+    const { server: s } = await createLocalServer();
+    const home = (await readOn(s, alex)).homeId;
+    const agentId = (data: unknown) => (data as { agent: { id: string } }).agent.id;
+    const guide = (id: string) => s.handle({ kind: "agent", id }, "guide") as Promise<{
+      spaces: { id: string; canPost: boolean; canManage: boolean }[];
+    }>;
+    const all = agentId(await s.handle(alex, "cloud.local_agent.create", {
+      name: "Local", runtime: "codex", accessMode: "contained",
+    }));
+    const selected = { name: "External", runtime: "muse", role: "editor", spaceIds: [home] };
+    const create = "cloud.local_agent.create_scoped";
+    const one = agentId(await s.handle(alex, create, selected));
+    const later = (await s.handle(alex, "cloud.space.create", { name: "Research" }) as { id: string }).id;
+    expect((await guide(all)).spaces).toEqual(expect.arrayContaining([home, later].map((id) =>
+      expect.objectContaining({ id, canPost: true, canManage: false }))));
+    expect((await guide(one)).spaces).toEqual([expect.objectContaining({ id: home, canPost: true })]);
+    expect((await refusal(s.handle({ kind: "agent", id: one }, "cloud.post.create", {
+      text: "Outside scope", destinationId: later,
+    }))).code).not.toBe("none");
+    const viewer = agentId(await s.handle(alex, create, { ...selected, role: "viewer", spaceIds: [home, later, later] }));
+    expect((await guide(viewer)).spaces.map((space) => space.canPost)).toEqual([false, false]);
+    expect((await refusal(s.handle(sam, create, selected))).message).toContain("Only a Cloud owner");
+    for (const spaceIds of [[], [home, "unknown"], ["*"]]) {
+      await expect(s.handle(alex, create, { ...selected, spaceIds })).rejects.toThrow();
+    }
+    await expect(s.handle(alex, create, { ...selected, everywhereRole: "editor" })).rejects.toThrow();
+    await expect(s.handle(alex, "cloud.local_agent.create", selected)).rejects.toThrow();
+    await expect(s.handle(alex, "cloud.local_agent.create", { payload: { name: "Helper" }, spaceIds: [home] })).rejects.toThrow();
+    expect((await s.handle(alex, "cloud.local_agent.list") as { agents: unknown[] }).agents).toHaveLength(3);
+  });
+
+  test("channel requests respect scoped agents, including fallbacks and revoked access", async () => {
+    const { server: s } = await createLocalServer();
+    const home = (await readOn(s, alex)).homeId;
+    const { id: other } = await s.handle(alex, "cloud.space.create", { name: "Private plans" }) as { id: string };
+    const create = async (name: string, role: string) => {
+      const res = await s.handle(alex, "cloud.local_agent.create_scoped", { name, runtime: "codex", role, spaceIds: [home] });
+      return (res as { agent: { id: string } }).agent.id;
+    };
+    const viewer = await create("Reader", "viewer");
+    const editor = await create("Writer", "editor");
+    const { channel } = await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage", name: "Messages", triggerTag: "@helper", agentId: viewer, fallbackAgentId: editor,
+    }) as { channel: { id: string } };
+    const ask = (own: boolean) => s.ingestChannelMessage(channel.id, {
+      externalChatId: own ? "self" : "outside", externalMessageId: crypto.randomUUID(),
+      text: "@helper recap", isGroup: false, sender: { handle: own ? "alex@example.test" : "guest@example.test", isOwner: own },
+    });
+    expect((await ask(false)).triggered).toBe(false);
+    expect((await s.pollExternalAgent(editor))?.turns).toHaveLength(0);
+    const allowed = await ask(true);
+    expect(allowed.triggered).toBe(true);
+    expect((await s.pollExternalAgent(viewer))?.turns).toHaveLength(0);
+    const turn = (await s.pollExternalAgent(editor, { claim: false }))!.turns[0]!;
+    expect(turn.spaceId).toBe(home);
+    expect(turn.prompt).not.toContain(other);
+    expect(await s.completeExternalAgentTurn(viewer, { turnId: turn.turnId, status: "failed" }))
+      .toMatchObject({ ok: false });
+    expect((await s.pollExternalAgent(editor, { claim: false }))?.turns).toHaveLength(1);
+    await s.handle(alex, "cloud.space.access.set", { spaceId: home, actorId: editor, role: "viewer" });
+    expect((await s.pollExternalAgent(editor))?.turns).toHaveLength(0);
+    expect(await s.completeExternalAgentTurn(editor, { turnId: turn.turnId, status: "answered", text: "Late" }))
+      .toMatchObject({ ok: false });
+    await expect(s.handle({ kind: "agent", id: viewer }, "cloud.channel.notify", { spaceId: home, text: "Test" })).rejects.toThrow();
+  });
+
   test("an owner can create and list agents over MCP", async () => {
     const { server: s } = await createLocalServer({ everywhere: EVERYONE });
     const owner = { kind: "person" as const, id: alex.id };
     const tools = await handleMcpRequest(s, owner, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     const names = (tools.body as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
     expect(names).toContain("pronto_agent_create");
+    expect(names).toContain("feed_agent_create_scoped");
     expect(names).toContain("pronto_agent_list");
 
     const createdRes = await handleMcpRequest(s, owner, {
@@ -2592,6 +2660,15 @@ describe("local and external MCP agents", () => {
     ) as { agent: { id: string; runtime: string }; token: string };
     expect(createdPayload.agent.runtime).toBe("claude");
     expect(createdPayload.token.startsWith("zfagent_")).toBe(true);
+
+    const home = (await readOn(s, alex)).homeId;
+    const scoped = await handleMcpRequest(s, owner, {
+      jsonrpc: "2.0", id: 4, method: "tools/call",
+      params: { name: "feed_agent_create_scoped", arguments: { name: "Helper", runtime: "muse", role: "viewer", spaceIds: [home] } },
+    });
+    const scopedId = JSON.parse((scoped.body as { result: { content: { text: string }[] } }).result.content[0]!.text).agent.id;
+    const access = await s.handle({ kind: "agent", id: scopedId }, "guide") as { spaces: { id: string; role: string }[] };
+    expect(access.spaces).toEqual([expect.objectContaining({ id: home, role: "viewer" })]);
 
     const listedRes = await handleMcpRequest(s, owner, {
       jsonrpc: "2.0",

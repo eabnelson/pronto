@@ -780,7 +780,8 @@ export function createServer(deps: {
     const members: Context["members"] = new Map();
     for (const space of candidates) {
       const held = membership(space.id);
-      const role = boundSpaceId === space.id ? "editor" : roleIn(space, held, caller.id);
+      // A guest binding narrows the agent's existing grants.
+      const role = roleIn(space, held, caller.id);
       if (!role) continue;
       roles.set(space.id, role);
       members.set(space.id, held);
@@ -2690,8 +2691,12 @@ export function createServer(deps: {
           input: {},
         },
         "cloud.local_agent.create": {
-          does: "Registers a local (gemini, claude, codex) or external MCP (muse, custom) agent and returns its one-time bearer token (`zfagent_...`), endpoint, and `/mcp` URL. Cloud owners only.",
+          does: "Cloud owners can register a local or external agent. Defaults to Editor in every current and future Space. Use cloud.local_agent.create_scoped for selected Spaces.",
           input: { name: "Muse", runtime: "muse", everywhereRole: "editor" },
+        },
+        "cloud.local_agent.create_scoped": {
+          does: "Cloud owners can register a local or external agent as an Editor or Viewer in just the selected Spaces. Both creation actions return credentials once.",
+          input: { name: "Muse", runtime: "muse", role: "editor", spaceIds: ["<space id>"] },
         },
         "cloud.tag.list": {
           does: "The Cloud's tags, which are Zo's own: each with its `id`, its `name`, the `token` that writes it in a Post after a `#`, and how many Posts carry it, the most used first. `query` narrows by name. A new tag is made in Zo, by tagging something with it.",
@@ -4152,7 +4157,8 @@ export function createServer(deps: {
       case "cloud.local_agent.list":
         return listLocalAgents(ctx);
       case "cloud.local_agent.create":
-        return createLocalAgent(ctx, raw);
+      case "cloud.local_agent.create_scoped":
+        return createLocalAgent(ctx, raw, action === "cloud.local_agent.create_scoped");
       case "cloud.local_agent.update":
         return updateLocalAgent(ctx, raw);
       case "cloud.local_agent.rotate_token":
@@ -4218,12 +4224,13 @@ export function createServer(deps: {
     const origin = config.publicOrigin ?? null;
     return {
       agents: ctx.externalAgents.map((row) => summaryOfExternal(ctx, row)),
+      spaces: ctx.spaces.filter((space) => !space.archived).map(({ id, name }) => ({ id, name })),
       endpoint: origin,
       mcpUrl: origin ? `${origin}/mcp` : null,
     };
   }
 
-  async function createLocalAgent(ctx: Context, raw: Record<string, unknown>) {
+  async function createLocalAgent(ctx: Context, raw: Record<string, unknown>, scoped: boolean) {
     if (!ctx.isOwner) throw actionRefused("Only a Cloud owner can add connected agents.");
     const payload = (raw.payload && typeof raw.payload === "object" ? raw.payload : raw) as Record<string, unknown>;
     const name = typeof payload.name === "string" ? payload.name.trim().slice(0, 80) : "";
@@ -4244,12 +4251,23 @@ export function createServer(deps: {
       typeof payload.avatar === "string" && payload.avatar.trim()
         ? payload.avatar.trim().slice(0, 2000)
         : RUNTIME_AVATARS[runtime];
-    const everywhereRole: Role | null =
-      payload.everywhereRole === null
-        ? null
-        : payload.everywhereRole === "viewer"
-          ? "viewer"
-          : "editor";
+    let spaceIds: string[] = [];
+    let role: Role = "editor";
+    if (scoped) {
+      const selection = cloudActionSchemas["cloud.local_agent.create_scoped"].parse({ ...raw, studioId: config.workspaceId });
+      role = selection.role;
+      spaceIds = [...new Set(selection.spaceIds)];
+      for (const spaceId of spaceIds) {
+        if (requireSpace(ctx, spaceId).archived) throw actionRefused("Choose an active Space.");
+      }
+    } else if (["spaceIds", "spaceId", "spaces", "role"].some((key) => key in raw || key in payload)) {
+      throw actionRefused("Use cloud.local_agent.create_scoped for selected Spaces.");
+    } else if (payload.everywhereRole !== null) {
+      const everywhere = payload.everywhereRole ?? "editor";
+      if (everywhere !== "editor" && everywhere !== "viewer") throw actionRefused("Choose Editor or Viewer.");
+      role = everywhere;
+      spaceIds = ["*"];
+    }
 
     const id = `ext_${crypto.randomUUID()}`;
     const token = generateAgentToken();
@@ -4261,10 +4279,11 @@ export function createServer(deps: {
         params: [id, name, description, runtime, model, avatar, machineName, cwd, accessMode, tokenHash, ctx.caller.id],
       },
     ];
-    if (everywhereRole)
+    if (spaceIds.length)
       statements.push({
-        sql: `insert into external_agent_access (agent_id, space_id, role) values ($1, '*', $2)`,
-        params: [id, everywhereRole],
+        sql: `insert into external_agent_access (agent_id, space_id, role)
+              select $1, jsonb_array_elements_text($2::jsonb), $3`,
+        params: [id, JSON.stringify(spaceIds), role],
       });
     await db.run(statements);
     const fresh = await context(ctx.caller);
@@ -4422,9 +4441,13 @@ export function createServer(deps: {
       },
       {
         sql: `with oldest as (
-                select distinct on (root_id) id, claimed_at from agent_turn
-                where agent_id = $1 and status = 'running' and delivery = 'pull'
-                order by root_id, created_at, id
+                select distinct on (t.root_id) t.id, t.claimed_at from agent_turn t
+                join post p on p.id = t.post_id join space s on s.id = p.space_id
+                where t.agent_id = $1 and t.status = 'running' and t.delivery = 'pull'
+                  and not s.archived and (s.created_by = $1 and not s.home or exists (
+                    select 1 from external_agent_access a
+                    where a.agent_id = $1 and a.space_id in ('*', s.id) and a.role = 'editor'))
+                order by t.root_id, t.created_at, t.id
               ), available as (
                 select o.id, o.claimed_at, a.machine_name from oldest o join external_agent a on a.id = $1
                 where not a.paused and (o.claimed_at is null or o.claimed_at < now() - ($2 || ' seconds')::interval)
@@ -4491,6 +4514,17 @@ export function createServer(deps: {
     if (!turnId) throw actionRefused("Missing turnId.");
     const caller: Caller = { kind: "agent", id: agentId, via: { kind: "agent", label: null } };
     const ctx = await context(caller);
+    // A failure can hand the prompt to another agent. Authorize it just like a reply.
+    const [turn] = (await db.run([
+      {
+        sql: `select row_to_json(t)::text as data from
+            (select id, agent_id, channel_id, channel_chat_id, guest_mode, reply_to_external_id
+             from agent_turn where id = $1 and agent_id = $2 and delivery = 'pull' and status = 'running'
+               and post_id in (select id from post where space_id = any($3::text[]))) t`,
+        params: [turnId, agentId, ctx.writable],
+      },
+    ])) as [ReplyTurn | null];
+    if (!turn) return { ok: false, postId: null };
     if (input.status === "failed") {
       const reason = typeof input.reason === "string" && input.reason.trim() ? input.reason.trim() : "failed";
       const fellBack = await tryChannelFallback(turnId, reason);
@@ -4504,15 +4538,6 @@ export function createServer(deps: {
       ]);
       return { ok: true, postId: null };
     }
-    const [turn] = (await db.run([
-      {
-        sql: `select row_to_json(t)::text as data from
-            (select id, agent_id, channel_id, channel_chat_id, guest_mode, reply_to_external_id
-             from agent_turn where id = $1 and agent_id = $2 and delivery = 'pull' and status = 'running') t`,
-        params: [turnId, agentId],
-      },
-    ])) as [ReplyTurn | null];
-    if (!turn) return { ok: false, postId: null };
     return finishReply(
       ctx,
       turn,
@@ -5549,13 +5574,16 @@ export function createServer(deps: {
       string | null,
     ];
 
-    // Pick primary agent, or immediately fail over to fallbackAgentId if primary local agent is paused/offline.
+    // A channel never grants a local or external agent access to a new Space.
+    const canRoute = (id: string) =>
+      !isExternalAgentId(id) || (!space?.archived && freshCtx.standing(chat.space_id, id) === "editor");
+    const fallback = channel.fallback_agent_id && canRoute(channel.fallback_agent_id) ? channel.fallback_agent_id : null;
     let chosenAgentId = channel.agent_id;
     let usedFallback = false;
     if (isExternalAgentId(chosenAgentId)) {
       const extRow = freshCtx.externalAgents.find((a) => a.id === chosenAgentId);
-      if ((!extRow || extRow.paused || !isOnlineExternal(extRow)) && channel.fallback_agent_id) {
-        chosenAgentId = channel.fallback_agent_id;
+      if ((!canRoute(chosenAgentId) || !extRow || extRow.paused || !isOnlineExternal(extRow)) && fallback) {
+        chosenAgentId = fallback;
         usedFallback = true;
       }
     }
@@ -5608,10 +5636,16 @@ export function createServer(deps: {
       });
     }
 
+    if (!canRoute(chosenAgentId)) {
+      await notAsked(freshCtx, { id: mirroredPostId, root_id: rootId, space_id: chat.space_id }, [chosenAgentId]);
+      return { ok: true, triggered: false, chatId: chat.id, spaceId: chat.space_id, turnId: null, guestMode: chat.has_guests };
+    }
     const delivery = isExternalAgentId(chosenAgentId) ? "pull" : "zo";
+    // A delayed fallback reuses this prompt, so only advertise destinations both can edit.
+    const recipients = [chosenAgentId, ...(fallback && !usedFallback ? [fallback] : [])].filter(isExternalAgentId);
     const availableSpaces = !chat.has_guests
       ? freshCtx.spaces
-          .filter((sp) => !sp.archived)
+          .filter((sp) => !sp.archived && recipients.every((id) => freshCtx.standing(sp.id, id) === "editor"))
           .map((sp) => ({ id: sp.id, name: sp.name, handle: sp.handle }))
       : undefined;
 
@@ -5681,7 +5715,7 @@ export function createServer(deps: {
           chat.id,
           chat.has_guests,
           chat.has_guests ? chat.space_id : null,
-          usedFallback ? null : channel.fallback_agent_id,
+          usedFallback ? null : fallback,
           usedFallback,
           payload.replyToExternalId ?? payload.externalMessageId ?? null,
           senderContact?.id ?? null,
@@ -6004,7 +6038,7 @@ export function createServer(deps: {
     ];
     if (!target) throw actionNotFound("No channel chat is bound to that Space.");
     if (!target.notify_enabled) throw actionRefused("Notifications are turned off for this channel chat.");
-    if (!ctx.roles.has(target.space_id) && !ctx.isOwner && !isAutomation) {
+    if (ctx.roles.get(target.space_id) !== "editor" && !ctx.isOwner && !isAutomation) {
       throw actionRefused("You cannot notify this Space.");
     }
 

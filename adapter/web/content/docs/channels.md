@@ -38,9 +38,14 @@ Only one Mac needs to host an iMessage or WhatsApp channel at a time. When you o
 Pronto reuses the Space already linked to a conversation. For a new chat, the participants determine where the conversation goes.
 
 - **Owner self-chat.** A chat with just yourself goes to your default Space, usually Home.
+- **Agent access.** A local or external agent needs Editor access in the conversation Space to answer. If you chose individual Spaces during setup, grant access to a new chat’s Space before asking again. The same rule applies to fallback agents.
 - **Direct messages with someone else and group chats.** Each conversation gets its own Space. Reply to a message to keep the discussion under one Post. Agents can also [continue a recent thread](/docs/agents#interactive-replies) for a related follow-up. A new topic can start a new Post.
 - **Trigger matching** — messages match `@tag`, `#tag`, or `tag:` (case-insensitive). In 1:1 chats, you can optionally respond without requiring the tag (`dmWithoutTag`).
 - **Proactive messages from agents** — agents can also send updates or reminders into a bound channel chat using the `pronto_channel_send` MCP tool (controlled per chat by its notification toggle).
+
+## Custom notifications
+
+Open a channel and look under **Custom notifications** for reminders and recaps set up by a Zo automation. Cloud owners can select **Active** to pause a notification or **Paused** to resume it. Pausing skips deliveries that use that notification’s ID. The Zo schedule keeps running, and other messages can still arrive.
 
 ## Shared checklists
 

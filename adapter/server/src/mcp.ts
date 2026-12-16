@@ -18,6 +18,15 @@ type JsonRpcRequest = {
 
 const PROTOCOL_VERSION = "2025-03-26";
 
+const agentFields = {
+  name: { type: "string", description: "Display name for the agent." },
+  runtime: { type: "string", enum: ["gemini", "claude", "codex", "muse", "custom"] },
+  description: { type: "string" },
+  model: { type: "string" },
+  machineName: { type: "string" },
+  cwd: { type: "string" },
+} as const;
+
 export const MCP_TOOLS = [
   {
     name: "pronto_guide",
@@ -179,18 +188,27 @@ export const MCP_TOOLS = [
   {
     name: "pronto_agent_create",
     description:
-      "Owner-only: register a new local or external MCP agent (Gemini, Claude Code, Codex, Muse, or custom) in this Zo Cloud and return its one-time bearer token and /mcp URL.",
+      "Owner-only: register a local or external agent in every current and future Space (Editor by default). Returns a one-time bearer token and /mcp URL.",
     inputSchema: {
       type: "object",
       required: ["name", "runtime"],
       properties: {
-        name: { type: "string", description: "Display name for the agent (e.g. 'Gemini', 'Claude', 'Codex', 'Muse')." },
-        runtime: { type: "string", enum: ["gemini", "claude", "codex", "muse", "custom"] },
-        description: { type: "string" },
-        model: { type: "string" },
-        machineName: { type: "string" },
-        cwd: { type: "string" },
+        ...agentFields,
         everywhereRole: { type: "string", enum: ["editor", "viewer"] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "feed_agent_create_scoped",
+    description: "Owner-only: register an agent only in the selected Spaces. Use Space IDs from pronto_guide. Returns a one-time bearer token and /mcp URL.",
+    inputSchema: {
+      type: "object",
+      required: ["name", "runtime", "role", "spaceIds"],
+      properties: {
+        ...agentFields,
+        role: { type: "string", enum: ["editor", "viewer"] },
+        spaceIds: { type: "array", minItems: 1, items: { type: "string" } },
       },
       additionalProperties: false,
     },
@@ -470,6 +488,9 @@ export async function handleMcpRequest(
         break;
       case "pronto_agent_create":
         data = await server.handle(caller, "cloud.local_agent.create", args);
+        break;
+      case "feed_agent_create_scoped":
+        data = await server.handle(caller, "cloud.local_agent.create_scoped", args);
         break;
       case "pronto_space_site_publish":
         data = await server.handle(caller, "cloud.space.site.publish", args);
