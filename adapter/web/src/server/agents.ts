@@ -14,6 +14,12 @@ const MOST = 2_000;
 type Kept = { at: number; ids: string[] };
 const globals = globalThis as typeof globalThis & { zoFeedSeenAgents?: Map<string, Kept> };
 const kept = (globals.zoFeedSeenAgents ??= new Map<string, Kept>());
+const pending = new Map<string, Promise<string[]>>();
+
+export function cachedAgents(personId: string, workspaceId: string): string[] | undefined {
+  const last = kept.get(JSON.stringify([workspaceId, personId]));
+  return last && Date.now() - last.at < KEPT_MS ? last.ids : undefined;
+}
 
 async function ask(accessToken: string, workspaceId: string): Promise<string[]> {
   const ids: string[] = [];
@@ -42,15 +48,21 @@ async function ask(accessToken: string, workspaceId: string): Promise<string[]> 
  * rather than every one.
  */
 export async function seenAgents(accessToken: string, personId: string, workspaceId: string): Promise<string[]> {
-  const key = `${workspaceId}:${personId}`;
-  const last = kept.get(key);
-  if (last && Date.now() - last.at < KEPT_MS) return last.ids;
-  try {
-    const ids = await ask(accessToken, workspaceId);
-    kept.set(key, { at: Date.now(), ids });
-    return ids;
-  } catch (error) {
-    console.error("agents not listed", error instanceof ZoError ? `${error.status} ${error.code}` : "failed");
-    return last?.ids ?? [];
-  }
+  const cached = cachedAgents(personId, workspaceId);
+  if (cached) return cached;
+  const key = JSON.stringify([workspaceId, personId]);
+  const active = pending.get(key);
+  if (active) return active;
+  const request = ask(accessToken, workspaceId)
+    .then((ids) => {
+      kept.set(key, { at: Date.now(), ids });
+      return ids;
+    })
+    .catch((error) => {
+      console.error("agents not listed", error instanceof ZoError ? `${error.status} ${error.code}` : "failed");
+      return kept.get(key)?.ids ?? [];
+    })
+    .finally(() => pending.delete(key));
+  pending.set(key, request);
+  return request;
 }

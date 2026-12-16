@@ -1,7 +1,7 @@
 import type { ActionEnvelope, Caller, Server } from "@zo-feed/server";
-import { seenAgents } from "./agents";
+import { cachedAgents, seenAgents } from "./agents";
 import { changes, publish } from "./live";
-import { resourceAction, seeResources } from "./resources";
+import { deferPreviews, resourceAction, seeResources } from "./resources";
 import type { Session } from "./session";
 import { CLIENT_ID, websites, zoInvoke } from "./zo";
 
@@ -129,6 +129,8 @@ export type ActionRequest = {
   knownDigest?: unknown;
   knownPosts?: unknown;
   knownDirectory?: unknown;
+  feedFirst?: unknown;
+  preload?: unknown;
   /** Sample mode only: which of the made-up people acts, so two of them can be tried against each other. */
   as?: unknown;
 };
@@ -142,6 +144,15 @@ export async function act(session: Session | null, workspaceId: string, request:
   const forward = (next: ActionRequest) => send(session, workspaceId, next);
   // Signed out, the workspace's server is asked anyway: it answers that the person must sign in.
   if (!LOCAL && !session) return forward(request);
+  // Only a new, full page can opt in. Deltas and writes always use the normal path.
+  if (request.feedFirst === true && request.actionId === "studio.state.read" &&
+      !request.knownDigest && !request.knownDirectory &&
+      (!request.knownPosts || (Array.isArray(request.knownPosts) && !request.knownPosts.length))) {
+    const agents = LOCAL ? [] : cachedAgents(session!.person.id, workspaceId);
+    const reply = await send(session, workspaceId, request, agents ?? []);
+    deferPreviews(reply, agents === undefined);
+    return reply;
+  }
   const handled = await resourceAction(LOCAL ? null : session!.accessToken, workspaceId, request, forward);
   const reply = handled ?? (await forward(request));
   // A write is committed. Other readers need not wait for this person's Zo previews.
@@ -188,7 +199,7 @@ function throughThisApp(reply: ActionReply, workspaceId: string): ActionReply {
 }
 
 /** Sends one action to a workspace's server as the signed-in person. */
-async function send(session: Session | null, workspaceId: string, request: ActionRequest): Promise<ActionReply> {
+async function send(session: Session | null, workspaceId: string, request: ActionRequest, directory?: string[]): Promise<ActionReply> {
   if (LOCAL) {
     const { server, answer, workspaceId: id } = await local();
     const who =
@@ -208,7 +219,7 @@ async function send(session: Session | null, workspaceId: string, request: Actio
   if (!session) return refuse(401, "signed_out", "Sign in with Zo again.");
   const workspace = session.workspaces.find((candidate) => candidate.id === workspaceId);
   if (!workspace?.host) return refuse(404, "not_found", "Pronto isn’t set up in that Zo Cloud.");
-  const agentIds = await seenAgents(session.accessToken, session.person.id, workspaceId);
+  const agentIds = directory ?? await seenAgents(session.accessToken, session.person.id, workspaceId);
   let response: Response;
   try {
     response = await fetch(`https://${workspace.host}/actions`, {

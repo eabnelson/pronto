@@ -6,6 +6,8 @@
 //! The sample workspace has no link: mutations update the local in-memory state directly so the
 //! full experience works offline too.
 
+mod clouds;
+
 use feed_client::snapshot::Cache;
 use feed_client::{Problem, Reply, Server, Session, live};
 use feed_model::WidgetDefinition;
@@ -47,6 +49,7 @@ use live::{AGENT_MS, BURST_MS, FALLBACK_MS};
 /// Talking to the Zo Feed web app.
 pub struct Net {
     pub client: Workspace,
+    clouds: clouds::Clouds,
     pub(crate) recovery: Option<crate::outbox::Recovery>,
     pub(crate) previews: std::collections::HashMap<String, feed_model::Post>,
     pub handle: AppHandle<State>,
@@ -69,6 +72,7 @@ impl Net {
     pub fn new(handle: AppHandle<State>, origin: String) -> Net {
         Net {
             client: Workspace::default(),
+            clouds: Default::default(),
             recovery: None,
             previews: Default::default(),
             handle,
@@ -104,8 +108,37 @@ impl Net {
         self.typing_epoch += 1;
     }
 
+    fn cloud_handle(&self) -> CloudHandle {
+        CloudHandle {
+            handle: self.handle.clone(),
+            generation: self.generation,
+        }
+    }
+
     fn cache(&self) -> Option<Cache> {
         Cache::new(&self.server, self.session.as_ref()?, self.client.id()?)
+    }
+}
+
+/// A delayed action must not update the next Cloud, even after switching back.
+struct CloudHandle {
+    handle: AppHandle<State>,
+    generation: u64,
+}
+
+impl CloudHandle {
+    fn update(self, apply: impl FnOnce(&mut State, &mut Tx) + Send + 'static) {
+        let generation = self.generation;
+        self.handle.update_if(move |s, tx| {
+            if s.net
+                .as_ref()
+                .is_none_or(|net| net.generation != generation)
+            {
+                return false;
+            }
+            apply(s, tx);
+            true
+        });
     }
 }
 
@@ -150,47 +183,16 @@ pub fn start(s: &mut State) {
 }
 
 /// Switches to another ready workspace in the current session.
-pub fn switch_workspace(s: &mut State, workspace_id: String) {
-    let Some(net) = &mut s.net else { return };
-    if net.client.id() == Some(workspace_id.as_str())
-        || !net.session.as_ref().is_some_and(|session| {
-            session.signed_in
-                && session
-                    .workspaces
-                    .iter()
-                    .any(|w| w.id == workspace_id && w.ready)
-        })
-    {
+pub fn switch_workspace(s: &mut State, workspace_id: &str, tx: &mut Tx) {
+    if !clouds::switch(s, workspace_id, now_ms(), tx) {
         return;
     }
-    net.reset_workspace(Some(workspace_id));
     #[cfg(target_os = "ios")]
     s.services.sync_destinations(None);
-    s.pending_new_posts.clear();
-    s.feed = None;
-    s.loading_more = false;
-    s.thread_loading = false;
-    s.active_topic = None;
-    s.selected_space = None;
-    s.drafts.clear();
-    s.reply = None;
-    s.loaded_thread = None;
-    s.workspace_tags.clear();
-    s.recent.clear();
-    s.route = Route::Feed;
-    s.back.clear();
-    s.extra_columns.clear();
-    s.add_column_menu = None;
-    s.settings_open = false;
-    s.workspace_menu_open = false;
-    s.link = Link::Connecting;
-    crate::outbox::open(net, s.layout.name());
-    listen(net);
-    s.close_modal();
-    s.quick_message = Default::default();
-    clear_media(s);
-    read_feed(s);
-    load_tags(s);
+    open_workspace(s);
+    if let Route::Thread(id) = s.route.clone() {
+        read_thread(s, &id);
+    }
 }
 
 pub fn recheck_setup(s: &mut State) {
@@ -206,7 +208,7 @@ fn read_session(s: &mut State) {
 
 fn request_session(s: &mut State, request: feed_client::Request) {
     let Some(net) = &s.net else { return };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, tx| on_session(s, reply, tx));
     });
@@ -242,6 +244,13 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     if !session.signed_in {
         return signed_out(s, None);
     }
+    if net.session.is_some() {
+        // Re-authorizing can change the reader or remove a previously ready Cloud.
+        net.clouds = Default::default();
+        s.feed = None;
+        clouds::reset_view(s);
+    }
+    let Some(net) = &mut s.net else { return };
     let preferred = net.client.id().map(str::to_owned);
     let chosen = net
         .client
@@ -259,9 +268,15 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
         return;
     }
     tx.instant();
+    open_workspace(s);
+}
+
+fn open_workspace(s: &mut State) {
+    let Some(net) = &mut s.net else { return };
     crate::outbox::open(net, s.layout.name());
     listen(net);
-    if s.layout.page == crate::HomePage::Latest
+    if s.feed.is_none()
+        && s.layout.page == crate::HomePage::Latest
         && let Some(cache) = net.cache()
     {
         let generation = net.generation;
@@ -285,6 +300,9 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
                 true
             });
         });
+    }
+    if s.feed.is_some() {
+        crate::photos::want(s);
     }
     read_feed(s);
     load_tags(s);
@@ -315,6 +333,11 @@ pub fn read_feed(s: &mut State) {
     let Some((ticket, request)) = net.client.read(scope, s.feed.as_ref(), now_ms()) else {
         return;
     };
+    let request = if s.feed.is_none() {
+        feed_client::feed_first(request, false)
+    } else {
+        request
+    };
     let handle = net.handle.clone();
     feed_client::send(&net.server, request, move |reply| {
         handle.update_if(move |s, tx| {
@@ -331,20 +354,20 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
     if let Ok(reply) = &reply {
         keep_renewed_token(s, reply);
         if matches!(reply.status, 403 | 404) {
-            Cache::clear();
+            if let Some(net) = &mut s.net {
+                net.clouds.confirmed = None;
+                if let Some(cache) = net.cache() {
+                    cache.remove();
+                }
+            }
+            clouds::reset_view(s);
             #[cfg(target_os = "ios")]
             s.services.sync_destinations(None);
-            s.pending_new_posts.clear();
             s.feed = None;
-            s.loaded_thread = None;
             if matches!(
                 s.net.as_ref().map(|net| net.client.scope()),
                 Some(Scope::Space(_))
             ) {
-                s.selected_space = None;
-                s.quick_message = Default::default();
-                s.drafts.clear();
-                s.reply = None;
                 s.link = Link::Connecting;
                 read_feed(s);
                 return;
@@ -362,6 +385,9 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
     match result {
         Ok(state) => {
             let first = s.feed.is_none() || s.link != Link::Live;
+            if let Some(net) = &mut s.net {
+                net.clouds.confirmed = Some(now_ms());
+            }
             if s.net.as_ref().is_some_and(|net| net.pending_actions == 0) {
                 s.liked.clear();
                 s.votes.clear();
@@ -374,7 +400,8 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
                 if state.typing.is_some() {
                     expire_typing(s);
                 }
-                if let Some(net) = &s.net
+                if !state.previews_pending
+                    && let Some(net) = &s.net
                     && let Some(session) = &net.session
                 {
                     net.client.save(&net.server, session, now_ms());
@@ -396,6 +423,9 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
             }
             if s.choose_initial_space() {
                 read_feed(s);
+            }
+            if s.feed.as_ref().is_some_and(|feed| !feed.previews_pending) {
+                clouds::warm(s);
             }
             if first {
                 tx.instant();
@@ -640,6 +670,7 @@ fn signed_out(s: &mut State, problem: Option<String>) {
     if let Some(net) = &mut s.net {
         crate::outbox::clear(net, s.layout.name());
         net.session = None;
+        net.clouds = Default::default();
         net.reset_workspace(None);
         #[cfg(not(target_arch = "wasm32"))]
         if net.server.token.take().is_some() {
@@ -651,17 +682,8 @@ fn signed_out(s: &mut State, problem: Option<String>) {
             });
         }
     }
-    s.close_modal();
-    s.pending_new_posts.clear();
+    clouds::reset_view(s);
     s.feed = None;
-    s.selected_space = None;
-    s.quick_message = Default::default();
-    s.drafts.clear();
-    s.reply = None;
-    s.loaded_thread = None;
-    s.extra_columns.clear();
-    s.add_column_menu = None;
-    clear_media(s);
     s.link = Link::SignedOut { problem };
     notify_web_ready();
 }
@@ -1046,7 +1068,7 @@ pub fn load_likes(s: &mut State, post_id: &str) {
     };
     s.likes_loading = true;
     s.likes_error = None;
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::likes_request(&workspace, post_id, None);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1284,7 +1306,7 @@ pub fn update_post(s: &mut State, post_id: &str, revision: u32, text: &str) {
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::update_post_request(&workspace, post_id, revision, text);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1321,7 +1343,7 @@ pub fn delete_post(s: &mut State, post_id: &str) {
         return;
     };
     let pid = post_id.to_owned();
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::delete_post_request(&workspace, post_id);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1417,7 +1439,7 @@ pub fn save_space(
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = match &space_id {
         Some(id) => {
             feed_client::update_space_request(&workspace, id, &name, &description, &links, archived)
@@ -1464,7 +1486,7 @@ pub fn delete_space(s: &mut State, space_id: &str) {
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::delete_space_request(&workspace, space_id);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1500,7 +1522,7 @@ pub fn load_tags(s: &mut State) {
         return;
     };
     s.workspace_tags_loading = true;
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::tag_list_request(&workspace);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1521,7 +1543,7 @@ pub fn save_topic(s: &mut State, topic_id: Option<String>, name: String, tags: V
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::topic_save_request(&workspace, topic_id.as_deref(), &name, &tags);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1555,7 +1577,7 @@ pub fn delete_topic(s: &mut State, topic_id: &str) {
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::topic_delete_request(&workspace, topic_id);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1594,7 +1616,7 @@ pub fn search_server(s: &mut State, query: &str) {
     };
     net.search_seq += 1;
     let seq = net.search_seq;
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::reference_search_request(&workspace, query);
     s.search_loading = true;
     feed_client::send(&net.server, request, move |reply| {
@@ -1628,7 +1650,7 @@ pub fn load_space_access(s: &mut State, space_id: &str) {
     };
     s.space_access_loading = true;
     s.space_access_error = None;
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::space_access_read_request(&workspace, space_id);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1657,7 +1679,7 @@ pub fn set_space_access(
         return;
     };
     s.access_busy = true;
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::space_access_set_request(&workspace, &space_id, &actor_id, role);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1695,7 +1717,7 @@ pub fn load_actor_access(s: &mut State, actor_id: &str) {
     };
     s.actor_access_loading = true;
     s.actor_access_error = None;
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::actor_access_read_request(&workspace, actor_id);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1718,7 +1740,7 @@ pub fn set_actor_everywhere(s: &mut State, actor_id: String, role: Option<&str>)
         return;
     };
     s.access_busy = true;
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::actor_access_everywhere_set_request(&workspace, &actor_id, role);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1775,7 +1797,7 @@ pub fn upload_attachment(
         set_attachment_error(s, local_id, "Choose files smaller than 50 MB.".into());
         return;
     }
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let req = feed_client::upload_prepare_request(&workspace, &space_id, bytes.len(), &mime_type);
     feed_client::send(&net.server, req, move |reply| {
         handle.update(move |s, _| {
@@ -1791,7 +1813,7 @@ pub fn upload_attachment(
                 }
             };
             let Some(net) = &s.net else { return };
-            let handle2 = net.handle.clone();
+            let handle2 = net.cloud_handle();
             let intent_id = prepared.upload_intent_id.clone();
             feed_client::put_bytes(&net.server, &prepared.upload_url, bytes, move |res| {
                 handle2.update(move |s, _| {
@@ -1809,7 +1831,7 @@ pub fn upload_attachment(
                         }
                     }
                     let Some(net) = &s.net else { return };
-                    let handle3 = net.handle.clone();
+                    let handle3 = net.cloud_handle();
                     let complete_req = feed_client::upload_complete_request(
                         &workspace, &space_id, &intent_id, &name,
                     );
@@ -1921,7 +1943,7 @@ pub fn create_local_agent(
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::register_agent(&workspace, &name, &runtime, contained, &spaces);
     feed_client::send(&net.server, request, move |reply| {
         handle.update(move |s, _| {
@@ -1977,7 +1999,7 @@ pub fn create_channel(
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::create_channel_request(
         &workspace,
         kind.wire(),
@@ -2070,7 +2092,7 @@ pub fn update_channel(
     let Some(workspace) = net.client.id().map(str::to_owned) else {
         return;
     };
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let request = feed_client::update_channel_request(
         &workspace,
         &channel_id,
@@ -2168,7 +2190,7 @@ pub fn connect_channel_on_this_mac(s: &mut State, channel_id: &str, kind: &str) 
         channel_id.to_owned(),
         crate::mac_channels::LocalRelayStatus::Starting,
     );
-    let handle = net.handle.clone();
+    let handle = net.cloud_handle();
     let cid = channel_id.to_owned();
     let kind_owned = kind.to_owned();
     let request = feed_client::rotate_channel_token_request(&workspace, channel_id);

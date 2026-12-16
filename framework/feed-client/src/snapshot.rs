@@ -5,7 +5,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
-const LIFETIME_MS: i64 = 300_000;
+pub const LIFETIME_MS: i64 = 300_000;
+const MAX_PAGES: usize = 5;
 
 #[cfg(test)]
 mod tests {
@@ -64,7 +65,9 @@ mod tests {
             .unwrap();
             Cache::new(&server, &session, workspace).unwrap()
         };
-        let a = cache("alex", "one");
+        let a = cache("usr_alex", "wsp_local");
+        assert_ne!(a.name(), cache("sam", "wsp_local").name());
+        assert_ne!(a.name(), cache("usr_alex", "two").name());
         let mut data: Value = serde_json::from_str(feed_model::SAMPLE_FEED).unwrap();
         data["channelContacts"] = json!([{"id":"sample-contact"}]);
         let bytes = a.encode(&Page(data), 100).unwrap();
@@ -75,8 +78,8 @@ mod tests {
                 .contains("channelContacts")
         );
         assert!(a.decode(&bytes, 100 + LIFETIME_MS).is_none());
-        assert!(cache("sam", "one").decode(&bytes, 101).is_none());
-        assert!(cache("alex", "two").decode(&bytes, 101).is_none());
+        assert!(cache("sam", "wsp_local").decode(&bytes, 101).is_none());
+        assert!(cache("usr_alex", "two").decode(&bytes, 101).is_none());
     }
 }
 
@@ -173,7 +176,7 @@ impl Page {
     }
 }
 
-/// One short-lived snapshot per application. A fresh, signed-in session must
+/// One short-lived snapshot per Cloud. A fresh, signed-in session must
 /// select the same person, origin and ready workspace before it may be drawn.
 pub struct Cache {
     scope: String,
@@ -182,6 +185,15 @@ pub struct Cache {
 }
 
 impl Cache {
+    const PREFIX: &str = "zo-feed-page-v2-";
+
+    fn name(&self) -> String {
+        // This is a storage locator only. Always verify the full scope on read.
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.scope.hash(&mut h);
+        format!("{}{:016x}", Self::PREFIX, h.finish())
+    }
     pub fn new(server: &Server, session: &Session, workspace: &str) -> Option<Self> {
         if !session.signed_in
             || !session
@@ -213,8 +225,12 @@ impl Cache {
             return None;
         }
         let (scope, saved, data): (String, i64, FeedState) = serde_json::from_slice(bytes).ok()?;
-        (scope == self.scope && (0..LIFETIME_MS).contains(&now.saturating_sub(saved)))
-            .then_some(data)
+        let (_, person, workspace): (String, String, String) = serde_json::from_str(&scope).ok()?;
+        (scope == self.scope
+            && data.me.id == person
+            && data.studio_id == workspace
+            && (0..LIFETIME_MS).contains(&now.saturating_sub(saved)))
+        .then_some(data)
     }
 
     fn encode(&self, page: &Page, now: i64) -> Option<Vec<u8>> {
@@ -242,19 +258,19 @@ impl Cache {
         if let Some(bytes) = self.encode(page, now) {
             self.write(bytes);
         } else {
-            Self::clear();
+            self.remove();
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 impl Cache {
-    const NAME: &str = "zo-feed-page-v1";
+    const INDEX: &str = "zo-feed-pages-v2";
     fn storage() -> Option<web_sys::Storage> {
         web_sys::window()?.session_storage().ok()?
     }
     pub fn load(self, now: i64, done: impl FnOnce(FeedState) + Send + 'static) {
-        if let Some(value) = Self::storage().and_then(|s| s.get_item(Self::NAME).ok().flatten())
+        if let Some(value) = Self::storage().and_then(|s| s.get_item(&self.name()).ok().flatten())
             && let Some(feed) = self.decode(value.as_bytes(), now)
         {
             done(feed);
@@ -262,12 +278,44 @@ impl Cache {
     }
     fn write(self, bytes: Vec<u8>) {
         if let (Some(storage), Ok(value)) = (Self::storage(), String::from_utf8(bytes)) {
-            let _ = storage.set_item(Self::NAME, &value);
+            let name = self.name();
+            let mut pages = Self::pages(&storage);
+            pages.retain(|key| key != &name);
+            pages.insert(0, name.clone());
+            for old in pages.iter().skip(MAX_PAGES) {
+                let _ = storage.remove_item(old);
+            }
+            pages.truncate(MAX_PAGES);
+            if storage
+                .set_item(Self::INDEX, &serde_json::to_string(&pages).unwrap())
+                .is_ok()
+            {
+                let _ = storage.set_item(&name, &value);
+            }
+        }
+    }
+    fn pages(storage: &web_sys::Storage) -> Vec<String> {
+        let mut pages: Vec<String> = storage
+            .get_item(Self::INDEX)
+            .ok()
+            .flatten()
+            .and_then(|value| serde_json::from_str(&value).ok())
+            .unwrap_or_default();
+        pages.retain(|name| name.starts_with(Self::PREFIX));
+        pages
+    }
+    pub fn remove(&self) {
+        if let Some(storage) = Self::storage() {
+            let _ = storage.remove_item(&self.name());
         }
     }
     pub fn clear() {
         if let Some(storage) = Self::storage() {
-            let _ = storage.remove_item(Self::NAME);
+            for name in Self::pages(&storage) {
+                let _ = storage.remove_item(&name);
+            }
+            let _ = storage.remove_item(Self::INDEX);
+            let _ = storage.remove_item("zo-feed-page-v1");
         }
     }
 }
@@ -278,10 +326,37 @@ impl Cache {
 mod native {
     use super::*;
     use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-    use std::{fs, path::PathBuf, sync::Mutex};
-    static FILE: Mutex<u64> = Mutex::new(0);
-    fn path() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/zo-feed/page-v1"))
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::{Arc, LazyLock, Mutex},
+    };
+    // Each write owns its own marker. Replacing or removing it cancels older writes of that Cloud.
+    static WRITES: LazyLock<Mutex<HashMap<PathBuf, Arc<()>>>> = LazyLock::new(Default::default);
+    fn directory() -> Option<PathBuf> {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches/zo-feed"))
+    }
+    fn prune(dir: &Path, keep: usize) {
+        let Ok(files) = fs::read_dir(dir) else { return };
+        let mut pages: Vec<_> = files
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(Cache::PREFIX)
+            })
+            .map(|entry| {
+                (
+                    entry.metadata().and_then(|m| m.modified()).ok(),
+                    entry.path(),
+                )
+            })
+            .collect();
+        pages.sort_unstable_by(|a, b| b.cmp(a));
+        for (_, path) in pages.into_iter().skip(keep) {
+            let _ = fs::remove_file(path);
+        }
     }
     impl Cache {
         fn cipher(&self) -> Option<LessSafeKey> {
@@ -290,7 +365,7 @@ mod native {
             ))
         }
         fn read(&self, now: i64) -> Option<FeedState> {
-            let path = path()?;
+            let path = directory()?.join(self.name());
             if fs::metadata(&path).ok()?.len() > (MAX_BYTES + 28) as u64 {
                 return None;
             }
@@ -314,11 +389,14 @@ mod native {
             });
         }
         pub(super) fn write(self, mut bytes: Vec<u8>) {
-            let Some(path) = path() else { return };
-            let Ok(mut guard) = FILE.lock() else { return };
-            *guard += 1;
-            let version = *guard;
-            drop(guard);
+            let Some(dir) = directory() else { return };
+            let path = dir.join(self.name());
+            let version = Arc::new(());
+            let Ok(mut writes) = WRITES.lock() else {
+                return;
+            };
+            writes.insert(path.clone(), version.clone());
+            drop(writes);
             std::thread::spawn(move || {
                 let mut nonce = [0u8; 12];
                 if getrandom::fill(&mut nonce).is_err() {
@@ -335,26 +413,43 @@ mod native {
                 {
                     return;
                 }
-                let Ok(guard) = FILE.lock() else { return };
-                if *guard != version {
+                let Ok(mut writes) = WRITES.lock() else {
+                    return;
+                };
+                if !writes
+                    .get(&path)
+                    .is_some_and(|current| Arc::ptr_eq(current, &version))
+                {
                     return;
                 }
-                let Some(dir) = path.parent() else { return };
-                if fs::create_dir_all(dir).is_err() {
+                writes.remove(&path);
+                if fs::create_dir_all(&dir).is_err() {
                     return;
                 }
                 let temp = path.with_extension(std::process::id().to_string());
                 if fs::write(&temp, [nonce.as_slice(), &bytes].concat()).is_ok() {
-                    let _ = fs::rename(temp, path);
+                    if fs::rename(temp, path).is_ok() {
+                        prune(&dir, MAX_PAGES);
+                    }
                 }
             });
         }
+        pub fn remove(&self) {
+            if let Ok(mut writes) = WRITES.lock()
+                && let Some(dir) = directory()
+            {
+                let path = dir.join(self.name());
+                writes.remove(&path);
+                let _ = fs::remove_file(path);
+            }
+        }
         pub fn clear() {
-            if let Ok(mut guard) = FILE.lock() {
-                *guard += 1;
-                if let Some(path) = path() {
-                    let _ = fs::remove_file(path);
-                }
+            if let Ok(mut writes) = WRITES.lock()
+                && let Some(dir) = directory()
+            {
+                writes.clear();
+                prune(&dir, 0);
+                let _ = fs::remove_file(dir.join("page-v1"));
             }
         }
     }

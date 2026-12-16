@@ -213,6 +213,10 @@ pub struct Updates {
 }
 
 impl Updates {
+    pub fn is_reading(&self) -> bool {
+        self.reading
+    }
+
     // Keep the periodic timer alive through bursts. On native platforms
     // each scheduled wake holds a sleeping worker until its deadline.
     fn timer(&mut self, delay: i64) -> &mut Option<i64> {

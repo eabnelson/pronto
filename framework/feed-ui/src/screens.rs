@@ -2502,8 +2502,8 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
                         .role("button")
                         .label(format!("Switch to {}", ws.name))
                         .focusable(true)
-                        .on_press(move |s: &mut State| {
-                            link::switch_workspace(s, wid.clone());
+                        .on_press_tx(move |s: &mut State, tx| {
+                            link::switch_workspace(s, &wid, tx);
                         })
                         .child(
                             text(ws.name.clone())

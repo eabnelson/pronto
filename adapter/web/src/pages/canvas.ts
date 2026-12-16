@@ -115,6 +115,7 @@ ${standalone ? "" : `${renderOgMeta({ path: "/" })}
           body: JSON.stringify({
             studioId: firstReady,
             actionId: "studio.state.read",
+            feedFirst: true,
             knownPosts: [],
             input: { mode: "latest", postFilter: "all", includeDeleted: true },
           }),
@@ -149,7 +150,10 @@ ${standalone ? "" : `${renderOgMeta({ path: "/" })}
               parsed &&
               parsed.actionId === "studio.state.read" &&
               parsed.studioId === firstReady &&
+              parsed.feedFirst === true &&
               !parsed.knownDigest &&
+              !parsed.input?.scopeId &&
+              parsed.input?.postFilter === "all" &&
               !parsed.input?.topic &&
               !parsed.input?.before
             ) {

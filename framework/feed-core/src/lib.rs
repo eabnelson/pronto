@@ -117,6 +117,25 @@ impl Workspace {
         self.digest = None;
     }
 
+    /// Recheck the same amount of history after returning to a cached view.
+    /// Keep the new reader's empty digest, so every row is authorized again.
+    pub fn resume_view(&mut self, scope: Scope, feed: &FeedState) {
+        if self.id() != Some(feed.studio_id.as_str()) || self.reader.as_ref() != Some(&feed.me.id) {
+            return;
+        }
+        self.forget_page();
+        self.scope = scope;
+        self.window = if feed.posts.len() > 30
+            && feed
+                .protocol
+                .supports(model::protocol::Feature::HistoryWindow)
+        {
+            feed.posts.len().min(model::protocol::HISTORY_LIMIT)
+        } else {
+            0
+        };
+    }
+
     fn forget_page(&mut self) {
         self.invalidate();
         self.page = Page::default();
@@ -196,6 +215,13 @@ impl Workspace {
         })?;
         if state
             .as_ref()
+            .is_some_and(|feed| self.reader.as_ref().is_some_and(|id| id != &feed.me.id))
+        {
+            self.forget_page();
+            return Err(Problem::SignedOut);
+        }
+        if state
+            .as_ref()
             .is_some_and(|f| Some(f.studio_id.as_str()) != self.id())
         {
             self.forget_page();
@@ -214,6 +240,11 @@ impl Workspace {
             self.fresh_at = now;
         }
         self.digest = digest;
+        if state.as_ref().is_some_and(|page| page.previews_pending) {
+            // A delta could otherwise reuse redacted rows or omit the agent directory.
+            self.forget_page();
+            self.updates.invalidate();
+        }
         self.submissions.retain(|item| {
             if item.parent.is_some() && thread_open && self.thread.is_some() {
                 return true;
@@ -250,6 +281,7 @@ impl Workspace {
         if !self.is_current(ticket)
             || Some(feed.studio_id.as_str()) != self.id()
             || feed.studio_id != older.studio_id
+            || feed.me.id != older.me.id
         {
             return;
         }

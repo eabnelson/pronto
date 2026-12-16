@@ -638,6 +638,29 @@ function resourcesIn(
   for (const child of Object.values(one)) resourcesIn(child, found, null, depth + 1);
 }
 
+/** The first paint may include the tag already visible in a Post, never a
+ * destination, preview or Space attachment before Zo confirms access. */
+export function deferPreviews(reply: ActionReply, directoryPending: boolean) {
+  const body = reply.body as { ok?: boolean; value?: { data?: Record<string, unknown> } } | null;
+  const data = body?.value?.data;
+  if (reply.status !== 200 || !body?.ok || !data) return;
+  const found: { item: Shown; among: unknown[] | null }[] = [];
+  resourcesIn(data, found, null);
+  if (!directoryPending && !found.length) return;
+  for (const { item, among } of found) {
+    if (typeof item.addedBy === "string" && among) {
+      among.splice(among.indexOf(item), 1);
+      continue;
+    }
+    for (const key of Object.keys(item)) {
+      if (!["kind", "id", "resourceType", "label"].includes(key)) delete item[key];
+    }
+    item.href = null;
+    item.available = false;
+  }
+  data.previewsPending = true;
+}
+
 /**
  * Settles every Zo resource in a reply for the person reading it. Each is
  * asked for in Zo as them, so what they see follows their own permissions:

@@ -494,6 +494,8 @@ app.post("/api/studio/actions", async (c) => {
     knownDigest?: unknown;
     knownPosts?: unknown;
     knownDirectory?: unknown;
+    feedFirst?: unknown;
+    preload?: unknown;
     as?: unknown;
   } | null;
   if (!body || typeof body.studioId !== "string" || typeof body.actionId !== "string")
@@ -507,6 +509,7 @@ app.post("/api/studio/actions", async (c) => {
   if (
     session &&
     body.actionId === "studio.state.read" &&
+    body.preload !== true &&
     reply.status === 200 &&
     process.env.VERCEL_ENV === "production" &&
     process.env.ZO_FEED_AUTO_UPDATE !== "0" &&

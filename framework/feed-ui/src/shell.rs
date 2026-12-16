@@ -2096,7 +2096,7 @@ fn workspace_popover(s: &State, t: &Theme, top: f32) -> El {
                 .role("button")
                 .label(ws.name.clone())
                 .focusable(true)
-                .on_press(move |s: &mut State| link::switch_workspace(s, wid.clone()))
+                .on_press_tx(move |s: &mut State, tx| link::switch_workspace(s, &wid, tx))
                 .child(
                     text(ws.name.clone())
                         .font(if on { t.ty.body_strong } else { t.ty.body })
@@ -2987,10 +2987,10 @@ fn phone_sidebar(
                     .role("button")
                     .label(ws.name.clone())
                     .focusable(sidebar_focus)
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         s.workspace_menu_open = false;
                         s.sidebar_open = false;
-                        link::switch_workspace(s, id.clone());
+                        link::switch_workspace(s, &id, tx);
                     })
                     .child(
                         text(ws.name.clone())

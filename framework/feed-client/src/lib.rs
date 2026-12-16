@@ -27,6 +27,20 @@ pub fn feed_request(workspace: &str, known_digest: Option<&str>) -> Request {
     feed_request_with(workspace, None, None, known_digest)
 }
 
+/// Ask the gateway for posts before previews. Older hosts ignore these envelope flags.
+pub fn feed_first(mut request: Request, preload: bool) -> Request {
+    if let Some(body) = &mut request.body
+        && let Ok(mut envelope) = serde_json::from_str::<Value>(body)
+    {
+        envelope["feedFirst"] = json!(true);
+        if preload {
+            envelope["preload"] = json!(true);
+        }
+        *body = envelope.to_string();
+    }
+    request
+}
+
 /// Feed read with optional Topic filter and pagination cursor (`before`).
 pub fn feed_request_with(
     workspace: &str,

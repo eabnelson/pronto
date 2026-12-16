@@ -206,3 +206,54 @@ fn only_negotiated_adapters_receive_extended_history_and_every_refresh_is_author
         assert_eq!(refreshed.actors.len(), feed.actors.len());
     }
 }
+
+#[test]
+fn first_paint_always_refetches_the_full_authorized_page() {
+    let mut client = Workspace::default();
+    client.reset(Some("ready".into()));
+    let (initial, request) = client.read(Scope::Latest, None, 0).unwrap();
+    let first = feed_core::api::feed_first(request, true);
+    let body: Value = serde_json::from_str(first.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["feedFirst"], true);
+    assert_eq!(body["preload"], true);
+    let mut partial = page();
+    let mut body: Value = serde_json::from_str(&partial.body).unwrap();
+    let data = &mut body["value"]["data"];
+    data["previewsPending"] = json!(true);
+    data["directoryVersion"] = json!("original");
+    data["postVersions"] = json!(vec!["original"; data["posts"].as_array().unwrap().len()]);
+    partial.body = body.to_string();
+    let feed = client
+        .apply(initial, Ok(&partial), 0, false)
+        .unwrap()
+        .unwrap();
+    assert!(feed.previews_pending);
+    assert_eq!(client.updates.delay(true, false), feed_core::live::BURST_MS);
+    let (next, request) = client.read(Scope::Latest, Some(&feed), 1).unwrap();
+    let body: Value = serde_json::from_str(request.body.as_deref().unwrap()).unwrap();
+    for key in ["knownDigest", "knownDirectory", "feedFirst", "preload"] {
+        assert!(body.get(key).is_none());
+    }
+    assert_eq!(body["knownPosts"], json!([]));
+    assert!(
+        !client
+            .apply(next, Ok(&page()), 2, false)
+            .unwrap()
+            .unwrap()
+            .previews_pending
+    );
+}
+
+#[test]
+fn a_changed_reader_cannot_populate_the_active_cloud() {
+    let mut client = Workspace::default();
+    let session: Session = serde_json::from_value(json!({"signedIn":true,
+        "person":{"name":"Sam","id":"usr_sam"},"workspaces":[{"id":"ready","name":"Ready","ready":true}]
+    })).unwrap();
+    client.connect(&session, None);
+    let (ticket, _) = client.read(Scope::Latest, None, 0).unwrap();
+    assert!(matches!(
+        client.apply(ticket, Ok(&page()), 0, false),
+        Err(feed_core::Problem::SignedOut)
+    ));
+}

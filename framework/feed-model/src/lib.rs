@@ -27,6 +27,9 @@ pub struct Typing {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedState {
+    /// This page was drawn before Zo confirmed the agent directory or resource previews.
+    #[serde(default)]
+    pub previews_pending: bool,
     #[serde(default)]
     pub space_activity: Option<HashMap<String, i64>>,
     #[serde(default)]
