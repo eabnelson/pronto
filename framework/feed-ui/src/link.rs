@@ -184,15 +184,33 @@ pub fn start(s: &mut State) {
 
 /// Switches to another ready workspace in the current session.
 pub fn switch_workspace(s: &mut State, workspace_id: &str, tx: &mut Tx) {
+    if select_workspace(s, workspace_id, tx)
+        && let Route::Thread(id) = s.route.clone()
+    {
+        read_thread(s, &id);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn forget_background_view(s: &mut State, id: &str) {
+    let Some(net) = &mut s.net else { return };
+    net.clouds.forget(id);
+    if let Some(session) = &net.session
+        && let Some(cache) = Cache::new(&net.server, session, id)
+    {
+        cache.remove();
+    }
+}
+
+/// A banner opens its own destination instead of refreshing a previously cached thread.
+pub(crate) fn select_workspace(s: &mut State, workspace_id: &str, tx: &mut Tx) -> bool {
     if !clouds::switch(s, workspace_id, now_ms(), tx) {
-        return;
+        return false;
     }
     #[cfg(target_os = "ios")]
     s.services.sync_destinations(None);
     open_workspace(s);
-    if let Route::Thread(id) = s.route.clone() {
-        read_thread(s, &id);
-    }
+    true
 }
 
 pub fn recheck_setup(s: &mut State) {
@@ -261,6 +279,7 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     net.search_seq += 1;
     net.pending_actions = 0;
     if chosen.is_none() {
+        crate::desktop_notify::disconnect(s);
         #[cfg(target_os = "ios")]
         s.services.sync_destinations(None);
         s.link = Link::NotSetUp;
@@ -269,6 +288,7 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     }
     tx.instant();
     open_workspace(s);
+    crate::desktop_notify::resume_click(s, tx);
 }
 
 fn open_workspace(s: &mut State) {
@@ -306,6 +326,7 @@ fn open_workspace(s: &mut State) {
     }
     read_feed(s);
     load_tags(s);
+    crate::desktop_notify::watch_workspaces(s);
 }
 
 /// Drops the cached digest so the next read forces a full fetch (e.g. when changing Topic).
@@ -372,6 +393,9 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
                 read_feed(s);
                 return;
             }
+            if let Some(id) = s.net.as_ref().and_then(|n| n.client.id()) {
+                s.desktop_notify.deny(id);
+            }
         }
     }
     let Some(net) = &mut s.net else { return };
@@ -416,6 +440,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
             }
             s.now_ms = now_ms();
             s.link = Link::Live;
+            crate::desktop_notify::sync(s);
             if let Some(net) = &s.net {
                 for id in net.client.queued_ids() {
                     send_submission(s, &id);
@@ -664,6 +689,7 @@ fn offline(s: &mut State, problem: &Problem) {
 }
 
 fn signed_out(s: &mut State, problem: Option<String>) {
+    crate::desktop_notify::disconnect(s);
     #[cfg(target_os = "ios")]
     s.services.sync_destinations(None);
     Cache::clear();

@@ -67,6 +67,14 @@ fn one_thread_across_chat_board_and_feed() {
     chat.connect(&session, None).unwrap();
     board.connect(&session, None).unwrap();
     let initial = read(&mut board, &server, Scope::Roots);
+    let activity = api::parse_notifications(&send(
+        &server,
+        api::notification_page_request(board.id().unwrap()),
+    ))
+    .unwrap();
+    assert_eq!(activity.studio_id, initial.studio_id);
+    assert_eq!(activity.me.id, initial.me.id);
+    assert_eq!(activity.notifications.len(), initial.notifications.len());
     let mut inbox =
         pollster::block_on(feed_core::Client::connect(server.clone(), board.id())).unwrap();
     assert!(

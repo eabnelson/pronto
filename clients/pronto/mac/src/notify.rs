@@ -11,7 +11,9 @@ pub fn install_mac_notifications() {
     use std::sync::{Arc, Mutex, OnceLock};
 
     use block2::{DynBlock, RcBlock};
-    use feed_ui::desktop_notify::{DesktopNotification, DesktopNotifier, register_notifier};
+    use feed_ui::desktop_notify::{
+        ClickHandler, DesktopNotification, DesktopNotifier, Destination, register_notifier,
+    };
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject};
     use objc2::{AnyThread, define_class, msg_send};
@@ -28,13 +30,16 @@ pub fn install_mac_notifications() {
     // `UNNotificationPresentationOptionBanner | UNNotificationPresentationOptionList | UNNotificationPresentationOptionSound`
     const PRESENT_OPTIONS: usize = (1 << 4) | (1 << 3) | (1 << 1);
 
-    type ClickHandler = Arc<dyn Fn(Option<String>) + Send + Sync>;
-
-    static CLICK_HANDLER: OnceLock<Mutex<Option<ClickHandler>>> = OnceLock::new();
+    #[derive(Default)]
+    struct Clicks {
+        handler: Option<ClickHandler>,
+        pending: Option<Destination>,
+    }
+    static CLICK_HANDLER: OnceLock<Mutex<Clicks>> = OnceLock::new();
     static DELEGATE: OnceLock<usize> = OnceLock::new();
 
-    fn click_slot() -> &'static Mutex<Option<ClickHandler>> {
-        CLICK_HANDLER.get_or_init(|| Mutex::new(None))
+    fn click_slot() -> &'static Mutex<Clicks> {
+        CLICK_HANDLER.get_or_init(Default::default)
     }
 
     fn in_app_bundle() -> bool {
@@ -94,8 +99,8 @@ pub fn install_mac_notifications() {
                 response: *mut AnyObject,
                 completion_handler: NonNull<DynBlock<dyn Fn()>>,
             ) {
-                // SAFETY: extracts optional `postId` from `response.notification.request.content.userInfo`.
-                let post_id: Option<String> = unsafe {
+                // SAFETY: read the string stored in the notification's userInfo.
+                let target = unsafe {
                     (|| {
                         if response.is_null() {
                             return None;
@@ -116,17 +121,22 @@ pub fn install_mac_notifications() {
                         if info.is_null() {
                             return None;
                         }
-                        let key = NSString::from_str("postId");
+                        let key = NSString::from_str("destination");
                         let val: *const NSString = msg_send![info, objectForKey: &*key];
                         if val.is_null() {
                             return None;
                         }
-                        Some((*val).to_string())
+                        Destination::decode(&(*val).to_string())
                     })()
                 };
 
-                if let Some(cb) = click_slot().lock().ok().and_then(|g| g.clone()) {
-                    cb(post_id);
+                if let Some(target) = target && let Ok(mut slot) = click_slot().lock() {
+                    if let Some(cb) = slot.handler.clone() {
+                        drop(slot);
+                        cb(target);
+                    } else {
+                        slot.pending = Some(target);
+                    }
                 }
 
                 // SAFETY: UserNotifications requires calling the completion handler once handled.
@@ -221,11 +231,9 @@ pub fn install_mac_notifications() {
                         }
                     }
 
-                    if let Some(pid) = &note.post_id
-                        && let Some(dict_cls) = AnyClass::get(c"NSDictionary")
-                    {
-                        let val = NSString::from_str(pid);
-                        let key = NSString::from_str("postId");
+                    if let Some(dict_cls) = AnyClass::get(c"NSDictionary") {
+                        let val = NSString::from_str(&note.destination.encode());
+                        let key = NSString::from_str("destination");
                         let info: *mut AnyObject = msg_send![
                             dict_cls,
                             dictionaryWithObject: &*val,
@@ -283,7 +291,12 @@ pub fn install_mac_notifications() {
 
         fn set_click_handler(&self, handler: ClickHandler) {
             if let Ok(mut slot) = click_slot().lock() {
-                *slot = Some(handler);
+                slot.handler = Some(handler.clone());
+                let pending = slot.pending.take();
+                drop(slot);
+                if let Some(target) = pending {
+                    handler(target);
+                }
             }
         }
     }

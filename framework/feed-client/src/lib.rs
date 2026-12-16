@@ -378,6 +378,36 @@ pub fn widget_update_request(
     )
 }
 
+/// Reuse the Activity filter on existing installations. Never request previews
+/// or trigger workspace upgrades for a background notification check.
+pub fn notification_page_request(workspace: &str) -> Request {
+    feed_first(
+        action_request(
+            workspace,
+            "studio.state.read",
+            json!({"postFilter":"activity","limit":1}),
+            None,
+        ),
+        true,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationPage {
+    pub studio_id: String,
+    pub studio_name: String,
+    pub me: feed_model::Actor,
+    pub notifications: Vec<feed_model::Notification>,
+}
+
+pub fn parse_notifications(reply: &Reply) -> Option<NotificationPage> {
+    let Answer::Data { data, .. } = parse_answer(reply).ok()? else {
+        return None;
+    };
+    serde_json::from_value(data).ok()
+}
+
 /// Mark one notification read, or all notifications when `notification_id` is `None`.
 pub fn notification_read_request(workspace: &str, notification_id: Option<&str>) -> Request {
     let input = match notification_id {

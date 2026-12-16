@@ -23,6 +23,14 @@ On the web, open **Settings → Native apps** for the Mac download and the TestF
 
 On Mac versions 0.1.2006 through 0.1.2012, choose **Update & restart** in Settings once to get automatic updates. For the older Sparkle app or a read-only installation, [download the signed and notarized installer](/download). Quit Pronto, open the disk image and drag Pronto into Applications on your startup disk. Pronto Next stays on its own development channel.
 
+## Mac notifications across Clouds
+
+Starting with 0.1.2014, Pronto for Mac checks Activity in every ready Zo Cloud on your signed-in account while the app is running. Allow notifications in **System Settings → Notifications → Pronto**. Your notification settings for each Space still apply.
+
+Each banner names the Cloud. Click it to switch there and open the thread, Space or Activity entry. The Cloud picker shows unread counts for each Cloud, and the Dock badge combines them. Existing unread items count toward the badges without sending a burst of banners when you launch Pronto.
+
+Closing the window keeps notifications running. Quitting Pronto stops them until you reopen it.
+
 ## If a post or reply is interrupted
 
 Pronto retries temporary connection failures while the app is open. If delivery is still unconfirmed when you reopen Pronto, choose **Retry** to check or send the original message. Retrying keeps the same message ID. **Dismiss** removes the local copy and leaves any delivered post in your Cloud.

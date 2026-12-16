@@ -2088,6 +2088,7 @@ fn workspace_popover(s: &State, t: &Theme, top: f32) -> El {
         .on_press(|_: &mut State| {});
     for ws in sess.workspaces.iter().filter(|w| w.ready) {
         let on = net.client.id() == Some(ws.id.as_str());
+        let unread = s.desktop_notify.unread(&ws.id);
         let wid = ws.id.clone();
         card = card.child(
             row()
@@ -2112,6 +2113,7 @@ fn workspace_popover(s: &State, t: &Theme, top: f32) -> El {
                         .grow(1.0)
                         .truncate(),
                 )
+                .child(if unread > 0 { count_badge(unread, t) } else { el() })
                 .child(if on {
                     icon(&glyphs::CHECK, 15.0).color(t.link)
                 } else {
@@ -2983,6 +2985,7 @@ fn phone_sidebar(
         let mut ws_rows = Vec::new();
         for ws in workspaces {
             let active = current == Some(ws.id.as_str());
+            let unread = s.desktop_notify.unread(&ws.id);
             let id = ws.id.clone();
             ws_rows.push(
                 row()
@@ -3007,6 +3010,7 @@ fn phone_sidebar(
                             .grow(1.0)
                             .truncate(),
                     )
+                    .child(if unread > 0 { count_badge(unread, t) } else { el() })
                     .child(if active {
                         icon(&glyphs::CHECK, 18.0).color(t.text)
                     } else {

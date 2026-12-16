@@ -985,6 +985,7 @@ dependencies = [
  "qrcode",
  "rune",
  "rune-kit",
+ "serde",
  "serde_json",
  "ui-kit",
  "wasm-bindgen-futures",

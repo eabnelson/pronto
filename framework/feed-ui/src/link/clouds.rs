@@ -55,9 +55,12 @@ fn fresh(entry: &Entry, now: i64) -> bool {
 }
 
 impl Clouds {
+    pub(super) fn forget(&mut self, id: &str) {
+        self.entries.retain(|e| e.feed.studio_id != id);
+    }
+
     fn put(&mut self, entry: Entry) {
-        self.entries
-            .retain(|e| e.feed.studio_id != entry.feed.studio_id);
+        self.forget(&entry.feed.studio_id);
         self.entries.push_front(entry);
         self.entries.truncate(MAX_INACTIVE);
     }
