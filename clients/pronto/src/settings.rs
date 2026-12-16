@@ -21,7 +21,13 @@ pub fn sidebar_action(product: &Product) -> Option<SidebarAction> {
     let ver = update.version.clone();
     let (row_label, a11y_label) = match &product.update_install {
         crate::app_update::UpdateInstallState::Downloading => {
-            ("Updating…", "Downloading Pronto update".to_owned())
+            ("Downloading…", "Downloading Pronto update".to_owned())
+        }
+        crate::app_update::UpdateInstallState::Ready => {
+            ("Restart now", format!("Restart to use Pronto {ver}"))
+        }
+        crate::app_update::UpdateInstallState::Failed(_) => {
+            ("Retry update", "Retry downloading the update".to_owned())
         }
         crate::app_update::UpdateInstallState::Installing => (
             "Restarting…",
@@ -317,13 +323,18 @@ pub fn sections(product: &Product, mut page: El, s: &State, t: &Theme, g: f32) -
         let ver = update.version.clone();
         let (title_text, subtitle, cta_text) = match &product.update_install {
             crate::app_update::UpdateInstallState::Downloading => (
-                "Updating Pronto",
+                "Downloading update",
                 if ver.is_empty() {
                     "Downloading the latest update…".to_owned()
                 } else {
-                    format!("Downloading Pronto {ver}…")
+                    format!("Pronto {ver} will install on your next restart.")
                 },
                 "Downloading…",
+            ),
+            crate::app_update::UpdateInstallState::Ready => (
+                "Update ready",
+                format!("Pronto {ver} will install the next time you open the app."),
+                "Restart now",
             ),
             crate::app_update::UpdateInstallState::Installing => (
                 "Installing update",

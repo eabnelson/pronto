@@ -85,6 +85,12 @@ Start from the tested commit on `main`. Check the web release and Cloud compatib
 - **iPhone and iPad.** On a Mac configured for distribution, use [scripts/ios-testflight](../scripts/ios-testflight) with `--no-upload` for validation only. Run the script without that flag to sign, validate and upload the next build. The app and `.share` extension need separate App Store profiles signed by the same identity. The script searches Xcode’s profile directories or accepts `PROVISIONING_PROFILE` and `SHARE_PROVISIONING_PROFILE`. Both targets use the host’s Keychain access group. Run [scripts/check-ios-share](../scripts/check-ios-share) on macOS after `bun run check:adapter` to exercise the Swift gateway against the in-memory Cloud. Test sharing a link and a photo to a writable Space on a signed-in device. Confirm that signing out disables posting. In App Store Connect, verify processing, beta approval and availability to the external group before announcing the [TestFlight build](https://testflight.apple.com/join/MqxUvxr3).
 - **Public docs.** Edit `adapter/web/content/docs`. Run `bun run check:adapter`. The [documentation workflow](../.github/workflows/documentation.yml) publishes verified changes on main. Compare each `/docs` page and its Markdown version with the generated output. Documentation-only changes can ship independently of the native binaries and the installed Zo Function.
 
+### Test a Mac update
+
+Stable Mac builds from 0.1.2013 read the [stable feed](https://pronto.ooo/download/mac.xml) directly. The updater checks the published checksum, Developer ID team, notarization, bundle identity and version before staging. It checks the staged app again on launch, then exchanges the bundles and starts the new executable. Pronto Next, sample sessions and headless renders skip automatic updates.
+
+To test two published releases, set `MAC_PREVIOUS_APP` to the path of an older signed app and `MAC_UPDATE_VERSION` to the newer version without a leading `v`. Run `cargo test --locked -p social-feed signed_restart -- --ignored`. This downloads the public installer, exercises rollback and renders a sample with the updated app using disposable copies. For an offline run, also set `MAC_UPDATE_DMG` to the downloaded disk image with its `.sha256` file alongside.
+
 ## Keep the adapter current
 
 1. Check whether Zo already supplies the data, permission or event. Reuse Zo identities, resources, tags and grants. Keep the mapping from local Spaces to a future Zo organizing resource behind the adapter so existing thread IDs and visibility survive.

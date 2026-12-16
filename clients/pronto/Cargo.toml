@@ -11,6 +11,11 @@ feed-client.workspace = true
 serde_json.workspace = true
 rune.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+sha2 = "0.10"
+tempfile = "3"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
 js-sys = "0.3"

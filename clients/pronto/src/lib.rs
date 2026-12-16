@@ -144,6 +144,10 @@ fn layout() -> Layout {
 }
 
 pub fn run(config: Config) {
+    #[cfg(target_os = "macos")]
+    if config.origin.is_some() && !rune::is_headless() && !app_icon::is_next_channel() {
+        app_update::apply_on_launch();
+    }
     #[cfg(not(target_os = "macos"))]
     let title = "Pronto";
     #[cfg(target_os = "macos")]

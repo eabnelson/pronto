@@ -8,7 +8,10 @@ fn reusing_the_feed_view_does_not_install_product_services() {
     assert!(remix.services_mut::<Product>().is_none());
     assert!(product(&mut shipping).local_channels());
     assert!(product(&mut shipping).downloads().is_some());
-    assert_eq!(product(&mut shipping).docs_url("").as_deref(), Some("/docs"));
+    assert_eq!(
+        product(&mut shipping).docs_url("").as_deref(),
+        Some("/docs")
+    );
 
     remix.feed = None;
     remix.link = Link::Connecting;
@@ -30,10 +33,10 @@ fn product_settings_show_the_icon_and_install_available_updates() {
     // When a newer download is available, both the sidebar indicator and Settings card appear.
     rt.update(|s, _| {
         product(s).available_update = Some(app_update::AvailableUpdate {
-            version: "0.1.2005".into(),
-            build: 200501,
-            download_url: "https://downloads.pronto.ooo/mac/releases/200501/Pronto-0.1.2005.dmg"
-                .into(),
+            version: "0.1.2345".into(),
+            build: 234501,
+            download_url:
+                "https://github.com/eabnelson/pronto/releases/download/v0.1.2345/Pronto.dmg".into(),
         });
     });
     rt.frame(1.0 / 60.0);
@@ -43,14 +46,27 @@ fn product_settings_show_the_icon_and_install_available_updates() {
         product(&mut rt.state).update_install,
         app_update::UpdateInstallState::Idle
     );
+    rt.update(|s, _| {
+        product(s).update_install = app_update::UpdateInstallState::Downloading;
+    });
+    rt.frame(1.0 / 60.0);
     rt.click("settings/update");
     rt.frame(1.0 / 60.0);
-    // Clicking Update runs the in-place updater instead of opening a browser download;
-    // outside Pronto.app (cargo test binary) it reports that cleanly.
-    assert_ne!(
+    assert_eq!(
         product(&mut rt.state).update_install,
-        app_update::UpdateInstallState::Idle
+        app_update::UpdateInstallState::Downloading
     );
+    rt.update(|s, _| {
+        product(s).update_install = app_update::UpdateInstallState::Ready;
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        settings::sidebar_action(product(&mut rt.state))
+            .unwrap()
+            .label,
+        "Restart now"
+    );
+    assert!(rt.presented("settings/update").is_some());
 
     // On macOS, desktop App Icon options render and toggle AppIconStyle.
     if cfg!(target_os = "macos") {
