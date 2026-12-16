@@ -81,6 +81,7 @@ pub fn prepare(feed: &mut feed_ui::model::FeedState) {
                 items: vec![],
                 status: None,
                 mime_type: None,
+                size: None,
             });
         }
         if post.text.starts_with("**Channel notification findings") {

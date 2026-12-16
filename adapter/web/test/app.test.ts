@@ -4,8 +4,20 @@ import { DOCS } from "../src/pages/docs";
 import app from "../src/server-app";
 import { CookieJar } from "../src/server/cookies";
 import { fileHeaders } from "../src/server/files";
+import { seeResources } from "../src/server/resources";
 
 describe("Hono web host routes", () => {
+  test("a task linked from imported activity keeps its status without previewing its body", async () => {
+    const task = { kind: "resource", resourceType: "task", id: "tsk_launch_copy" };
+    const activity = { via: { kind: "zo_activity" }, references: [{ ...task }] };
+    const post = { references: [{ ...task }] };
+    const body = { ok: true, value: { data: { posts: [activity, post] } } };
+    await seeResources(null, "viewer", "sample", { status: 200, body });
+    expect(activity.references[0]).toHaveProperty("status");
+    expect(activity.references[0]).not.toHaveProperty("description");
+    expect(post.references[0]).toHaveProperty("description");
+  });
+
   test("CookieJar parses incoming cookies and appends multiple Set-Cookie headers", () => {
     const req = new Request("https://pronto.ooo/", { headers: { cookie: "a=hello%20world; b=2" } });
     const jar = new CookieJar(req);

@@ -80,11 +80,10 @@ pub(crate) fn run(s: &mut State, id: &str) -> bool {
                 return false;
             };
             s.go(Route::Profile(space.id.clone()));
-            s.profile_tab = if id == "files" {
-                ProfileTab::Files
-            } else {
-                ProfileTab::Websites
-            };
+            s.select_profile_tab(
+                ProfileTab::Resources,
+                Some(if id == "files" { "file" } else { "website" }),
+            );
         }
         "groceries" | "ask-poll" | "recap" => {
             let (space, prompt) = match id {

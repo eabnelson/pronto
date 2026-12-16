@@ -1471,7 +1471,11 @@ export function createServer(deps: {
             select p.* from post p
             where p.space_id = any($1::text[])
               and ($2::text is null or p.space_id = $2)
-              and ($3::text is null or p.author_id = $3)
+              and ($3::text is null or $3 = case
+                when p.via->>'kind' = 'zo_activity' and p.parent_id is null and p.edited_at is null
+                  and p.via#>>'{activity,revision}' = p.revision::text
+                then coalesce(p.via#>>'{activity,sourceId}', p.author_id)
+                else p.author_id end)
               and ($4::text is null or p.tags && coalesce(
                 (select t.tags from topic t where t.id = $4 or lower(t.name) = lower($4) limit 1), array[]::text[]))
               and (case $5::text
@@ -3057,6 +3061,7 @@ export function createServer(deps: {
       {
         sql: `with updated as (
                 update post set text = $2, body = $3::jsonb, tags = $4::text[], refs = $10::jsonb,
+                       via = case when via->>'kind' = 'zo_activity' then null else via end,
                        revision = revision + 1, edited_at = now()
                 where id = $1 and author_id = $5 and revision = $6 and space_id = any($7::text[])
                 returning id

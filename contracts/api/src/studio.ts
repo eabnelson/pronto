@@ -1684,6 +1684,9 @@ export interface CloudPostWorkspaceTag {
 export interface CloudPostVia {
   kind: string;
   label: string | null;
+  /** For imported Zo activity, the source person, agent or Function and the
+   * exact revision it describes. The signed-in publisher remains author. */
+  activity?: { sourceId: string; revision: number };
 }
 /** Accessible source label for any Post's lower-right footer, or null for the app itself. */
 export function cloudPostViaText(post: Pick<CloudPost, "via" | "activity">): string | null {

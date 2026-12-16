@@ -285,6 +285,14 @@ pub struct PostVia {
     pub label: Option<String>,
     #[serde(default)]
     pub channel_kind: Option<String>,
+    pub activity: Option<ActivitySource>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivitySource {
+    pub source_id: String,
+    pub revision: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -338,6 +346,36 @@ fn default_revision() -> u32 {
 }
 
 impl Post {
+    /// Credit is valid only for the imported snapshot. A new edit belongs
+    /// to its publisher, even when a previous client left the metadata intact.
+    pub fn activity_source(&self) -> Option<&str> {
+        let via = self.via.as_ref()?;
+        let source = via.activity.as_ref()?;
+        (via.kind == "zo_activity"
+            && source.revision == self.revision
+            && self.edited_at.is_none()
+            && !self.is_reply())
+            .then_some(source.source_id.as_str())
+    }
+
+    pub fn contributor<'a>(&'a self, feed: Option<&'a FeedState>) -> &'a Actor {
+        self.activity_source()
+            .and_then(|id| feed?.actor(id))
+            .filter(|a| !a.is_space())
+            .unwrap_or(&self.author)
+    }
+
+    pub fn activity_function(&self) -> Option<&Reference> {
+        let id = self.activity_source()?;
+        self.resources()
+            .find(|r| r.id == id && r.resource_type.as_deref() == Some("function"))
+    }
+
+    pub fn byline<'a>(&'a self, feed: Option<&'a FeedState>) -> &'a str {
+        self.activity_function()
+            .map_or_else(|| self.contributor(feed).name.as_str(), |r| r.label.as_str())
+    }
+
     pub fn is_reply(&self) -> bool {
         self.parent_id.is_some()
     }
@@ -764,7 +802,7 @@ impl FeedState {
 
     /// What a person or an agent posted, as a feed lists it.
     pub fn posts_by(&self, actor: &str) -> Vec<&Post> {
-        self.listed(|p| p.author.id == actor)
+        self.listed(|p| p.contributor(Some(self)).id == actor)
     }
 
     /// Only replies authored by an actor.
@@ -779,7 +817,7 @@ impl FeedState {
     pub fn root_posts_by(&self, actor: &str) -> Vec<&Post> {
         self.posts
             .iter()
-            .filter(|p| p.author.id == actor && !p.is_reply())
+            .filter(|p| !p.is_reply() && p.contributor(Some(self)).id == actor)
             .collect()
     }
 

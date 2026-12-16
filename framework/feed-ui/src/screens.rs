@@ -290,6 +290,10 @@ pub fn timeline(mut out: El, s: &State, feed: &FeedState, t: &Theme, phone: bool
         "Nothing here yet."
     };
     out = out.child(feed_posts(s, list, t, phone, empty, None, active_topic_obj));
+    with_load_more(out, s, feed, t)
+}
+
+fn with_load_more(mut out: El, s: &State, feed: &FeedState, t: &Theme) -> El {
     if feed.next_cursor.is_some() && s.net.is_some() {
         let loading = s.loading_more;
         out = out.child(
@@ -663,8 +667,8 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
 
     // Space links.
     if actor.is_space() && !actor.links.is_empty() {
-        let mut link_row = row().w_full().px(g).pb(12.0).gap(8.0).wrap();
-        for href in &actor.links {
+        let mut link_row = row().w_full().px(g).pb(12.0).gap(8.0).flex_wrap();
+        for (index, href) in actor.links.iter().enumerate() {
             let url = href.clone();
             let shown = href
                 .strip_prefix("https://")
@@ -674,6 +678,9 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                 .to_owned();
             link_row = link_row.child(
                 row()
+                    .key(format!("profile/link/{index}"))
+                    .shrink()
+                    .min_w(0.)
                     .h(30.0)
                     .px(10.0)
                     .gap(5.0)
@@ -688,58 +695,23 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                         tx.open_url(&url).ok();
                     })
                     .child(icon(&glyphs::LINK, 13.0).color(t.link))
-                    .child(text(shown).font(t.ty.tiny).color(t.link).truncate()),
+                    .child(
+                        text(shown)
+                            .font(t.ty.small)
+                            .color(t.link)
+                            .shrink()
+                            .truncate(),
+                    ),
             );
         }
         page = page.child(link_row);
     }
 
-    // Space other Zo resources (chips on profile).
-    if actor.is_space() {
-        let other_res: Vec<&SpaceResource> = actor
-            .resources
-            .iter()
-            .filter(|r| !matches!(r.resource_type.as_str(), "website" | "file" | "folder"))
-            .collect();
-        if !other_res.is_empty() {
-            let mut chips = row().w_full().px(g).pb(12.0).gap(8.0).wrap();
-            for res in other_res {
-                let (kind_label, glyph) = zo_resource_meta(Some(&res.resource_type));
-                let resource = res.clone();
-                chips = chips.child(
-                    row()
-                        .key(format!("sres/chip/{}", res.id))
-                        .h(30.0)
-                        .px(10.0)
-                        .gap(5.0)
-                        .center_y()
-                        .radius(99.0)
-                        .fill(t.raised)
-                        .hover_fill(Theme::mix(t.text, 0.08, t.raised))
-                        .role("button")
-                        .label(format!("{} · {kind_label}", res.label))
-                        .focusable(true)
-                        .on_press_tx(move |s: &mut State, tx| s.open_resource(&resource, tx))
-                        .child(icon(glyph, 13.0).color(t.muted))
-                        .child(text(res.label.clone()).font(t.ty.tiny).color(t.text))
-                        .child(
-                            text(format!("· {kind_label}"))
-                                .font(t.ty.tiny)
-                                .color(t.muted),
-                        ),
-                );
-            }
-            page = page.child(chips);
-        }
-    }
-
-    // Tabs row (Space: Posts / Media / Files / Websites; Person/Agent: Posts / Replies / Media).
     let tab_items: &[(ProfileTab, &str)] = if actor.is_space() {
         &[
             (ProfileTab::Posts, "Posts"),
+            (ProfileTab::Resources, "Resources"),
             (ProfileTab::Media, "Media"),
-            (ProfileTab::Files, "Files"),
-            (ProfileTab::Websites, "Websites"),
         ]
     } else {
         &[
@@ -753,30 +725,58 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
     } else {
         ProfileTab::Posts
     };
+    let filter = active_filter(s, feed, actor);
     let mut tabs = row()
         .key("profile/tabs")
         .w_full()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line);
     for &(tab, label) in tab_items {
         let on = tab == active_tab;
-        tabs = tabs.child(
-            col()
-                .key(format!("profile/tab/{label}"))
-                .grow(1.0)
-                .h(44.0)
-                .center()
-                .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], t.text)
-                .role("tab")
-                .label(label)
-                .checked(on)
-                .focusable(true)
-                .on_press(move |s: &mut State| s.profile_tab = tab)
-                .child(
-                    text(label)
-                        .font(if on { t.ty.body_strong } else { t.ty.body })
-                        .color(if on { t.text } else { t.muted }),
-                ),
-        );
+        let dropdown =
+            on && actor.is_space() && matches!(tab, ProfileTab::Resources | ProfileTab::Media);
+        let title = if dropdown && let Some(kind) = filter {
+            filter_meta(kind).0
+        } else {
+            label.to_owned()
+        };
+        let mut button = row()
+            .key(format!("profile/tab/{label}"))
+            .w(0.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(44.0)
+            .px(5.0)
+            .gap(4.0)
+            .center()
+            .border_sides([0.0, 0.0, if on { 2.0 } else { 0.0 }, 0.0], t.text)
+            .role("tab")
+            .label(if dropdown && filter.is_some() {
+                format!("{label} filtered by {title}")
+            } else {
+                title.clone()
+            })
+            .checked(on)
+            .focusable(true)
+            .on_press(move |s: &mut State| {
+                if dropdown {
+                    let open = !s.profile_filter_open;
+                    s.close_popovers();
+                    s.profile_filter_open = open;
+                } else {
+                    s.select_profile_tab(tab, None);
+                }
+            })
+            .child(
+                text(title)
+                    .font(if on { t.ty.body_strong } else { t.ty.body })
+                    .color(if on { t.text } else { t.muted })
+                    .shrink()
+                    .truncate(),
+            );
+        if dropdown {
+            button = button.child(icon(&glyphs::CHEVRON, 15.0).color(t.text));
+        }
+        tabs = tabs.child(button);
     }
     page = page.child(tabs);
 
@@ -828,57 +828,372 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
             page.child(posts(s, feed.replies_by(id), t, phone, "No replies yet."))
         }
         ProfileTab::Media => {
-            let scoped: Vec<&Post> = if actor.is_space() {
-                feed.threads(Some(id))
+            if !actor.is_space() {
+                let media = feed
+                    .posts_by(id)
+                    .into_iter()
+                    .filter(|p| p.attachments().any(|a| a.is_image() || a.is_video()))
+                    .collect();
+                return page.child(posts(s, media, t, phone, "No media yet."));
+            }
+            let media = feed
+                .posts
+                .iter()
+                .filter(|p| {
+                    p.destination.id == id && p.attachments().any(|a| media_matches(a, filter))
+                })
+                .collect::<Vec<_>>();
+            if media.is_empty() {
+                let message = match filter {
+                    Some("photo") => "No photos yet.",
+                    Some("video") => "No videos yet.",
+                    _ => "No media yet.",
+                };
+                page = page.child(empty_note(message, t));
             } else {
-                feed.posts_by(id)
+                let filter = filter.map(str::to_owned);
+                let theme = t.clone();
+                page = page.child(post_rows(
+                    col().key("profile/media").w_full(),
+                    s,
+                    media,
+                    320.,
+                    move |s, post| {
+                        // Keep the original Post intact when opening a mixed-media thread.
+                        if post
+                            .artifacts
+                            .iter()
+                            .all(|a| media_matches(a, filter.as_deref()))
+                        {
+                            return feed_row(s, post, &theme, phone, Some(&post.destination.id));
+                        }
+                        let mut preview = post.clone();
+                        preview
+                            .artifacts
+                            .retain(|a| media_matches(a, filter.as_deref()));
+                        feed_row(s, &preview, &theme, phone, Some(&post.destination.id))
+                    },
+                ));
+            }
+            with_load_more(page, s, feed, t)
+        }
+        ProfileTab::Resources => {
+            let resources = actor
+                .resources
+                .iter()
+                .filter(|r| filter.is_none_or(|kind| r.resource_type == kind))
+                .collect::<Vec<_>>();
+            let include_uploads = filter.is_none_or(|kind| kind == "file");
+            let files = if include_uploads {
+                space_files(feed, id).collect::<Vec<_>>()
+            } else {
+                vec![]
             };
-            let media_posts: Vec<&Post> = scoped
-                .into_iter()
-                .filter(|p| p.attachments().any(|a| a.is_image() || a.is_video()))
-                .collect();
-            page.child(posts(s, media_posts, t, phone, "No media yet."))
-        }
-        ProfileTab::Files => {
-            let zo_files: Vec<&SpaceResource> = actor
-                .resources
-                .iter()
-                .filter(|r| matches!(r.resource_type.as_str(), "file" | "folder"))
-                .collect();
-            let file_posts: Vec<&Post> = feed
-                .threads(Some(id))
-                .into_iter()
-                .filter(|p| p.attachments().any(|a| !a.is_image() && !a.is_video()))
-                .collect();
-            if !zo_files.is_empty() {
-                page = page.child(space_resource_list(&zo_files, t, phone));
+            if resources.is_empty() && files.is_empty() {
+                page = page.child(empty_note("No resources yet.", t));
             }
-            if file_posts.is_empty() && zo_files.is_empty() {
-                page.child(empty_note("No files yet.", t))
-            } else if file_posts.is_empty() {
+            if !resources.is_empty() {
+                page = page.child(space_resource_list(&resources, t, phone));
+            }
+            if !files.is_empty() {
+                let mut uploads = col().key("profile/uploads").w_full().px(g).py(10.).gap(8.);
+                for file in files {
+                    uploads = uploads.child(crate::post::file_attachment(s, file, t));
+                }
+                page = page.child(uploads);
+            }
+            if include_uploads {
+                with_load_more(page, s, feed, t)
+            } else {
                 page
-            } else {
-                page.child(posts(s, file_posts, t, phone, ""))
-            }
-        }
-        ProfileTab::Websites => {
-            let sites: Vec<&SpaceResource> = actor
-                .resources
-                .iter()
-                .filter(|r| r.resource_type == "website")
-                .collect();
-            if sites.is_empty() {
-                page.child(empty_note("No websites yet.", t))
-            } else {
-                page.child(space_resource_list(&sites, t, phone))
             }
         }
     }
 }
 
+fn space_files<'a>(
+    feed: &'a FeedState,
+    id: &'a str,
+) -> impl Iterator<Item = &'a feed_model::Artifact> {
+    feed.posts
+        .iter()
+        .filter(move |post| post.destination.id == id)
+        .flat_map(Post::attachments)
+        .filter(|a| !a.is_image() && !a.is_video())
+}
+
+fn media_matches(a: &feed_model::Artifact, filter: Option<&str>) -> bool {
+    match filter {
+        Some("photo") => a.is_image(),
+        Some("video") => a.is_video(),
+        _ => a.is_image() || a.is_video(),
+    }
+}
+
+fn filter_meta(kind: &str) -> (String, &'static Icon) {
+    match kind {
+        "photo" => ("Photos".into(), &glyphs::IMAGE),
+        "video" => ("Videos".into(), &glyphs::FILM),
+        _ => {
+            let (label, glyph) = zo_resource_meta(Some(kind));
+            (format!("{label}s"), glyph)
+        }
+    }
+}
+
+fn active_filter<'a>(s: &'a State, feed: &FeedState, actor: &Actor) -> Option<&'a str> {
+    let kind = s.profile_filter.as_deref()?;
+    if !actor.is_space() {
+        return None;
+    }
+    match s.profile_tab {
+        ProfileTab::Media if matches!(kind, "photo" | "video") => Some(kind),
+        ProfileTab::Resources
+            if actor.resources.iter().any(|r| r.resource_type == kind)
+                || (kind == "file" && space_files(feed, &actor.id).next().is_some()) =>
+        {
+            Some(kind)
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn profile_filter_menu(
+    s: &State,
+    feed: &FeedState,
+    space: &Actor,
+    t: &Theme,
+    width: f32,
+) -> El {
+    let (tab, kinds) = match s.profile_tab {
+        ProfileTab::Resources => {
+            let mut kinds: Vec<_> = space
+                .resources
+                .iter()
+                .map(|r| r.resource_type.as_str())
+                .collect();
+            if space_files(feed, &space.id).next().is_some() {
+                kinds.push("file");
+            }
+            kinds.sort_unstable();
+            kinds.dedup();
+            ("Resources", kinds)
+        }
+        ProfileTab::Media => ("Media", vec!["photo", "video"]),
+        _ => return el(),
+    };
+    let selected = active_filter(s, feed, space);
+    let mut list = col()
+        .key("profile/filter-options")
+        .w_full()
+        .min_h(0.)
+        .shrink()
+        .gap(2.0)
+        .padding(6.0)
+        .scroll(Default::default());
+    for kind in std::iter::once(None).chain(kinds.into_iter().map(Some)) {
+        let (title, glyph) = match kind {
+            Some(kind) => filter_meta(kind),
+            None => (format!("All {}", tab.to_lowercase()), &glyphs::MENU),
+        };
+        let checked = selected == kind;
+        let key = format!("profile/filter/{}", kind.unwrap_or("all"));
+        let value = kind.map(str::to_owned);
+        let mut item = row()
+            .key(key)
+            .w_full()
+            .h(42.)
+            .px(10.)
+            .gap(10.)
+            .center_y()
+            .radius(9.)
+            .fill(if checked {
+                t.raised
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(t.hover)
+            .role("menuitemradio")
+            .checked(checked)
+            .label(title.clone())
+            .focusable(true)
+            .on_press(move |s: &mut State| s.select_profile_tab(s.profile_tab, value.as_deref()))
+            .child(icon(glyph, 17.).color(t.muted))
+            .child(
+                text(title)
+                    .font(t.ty.section)
+                    .color(t.text)
+                    .grow(1.)
+                    .shrink()
+                    .truncate(),
+            );
+        if checked {
+            item = item.child(icon(&glyphs::CHECK, 16.).color(t.link));
+        }
+        list = list.child(item);
+    }
+    let menu = col()
+        .key("profile/filter-menu")
+        .role("menu")
+        .w((width - 24.).clamp(0., 248.))
+        .max_h(364.)
+        .radius(14.)
+        .clip_rounded(14.)
+        .border(1., t.line)
+        .fill(t.surface)
+        .shadow(
+            10.,
+            26.,
+            Color::BLACK.alpha(if t.dark { 0.4 } else { 0.14 }),
+        )
+        .on_press(|_: &mut State| {})
+        .child(list)
+        .anchored_fit(
+            format!("profile/tab/{tab}"),
+            rune::Side::Bottom,
+            rune::Align::Center,
+            4.,
+        );
+    col()
+        .key("profile/filter-scrim")
+        .absolute(0., 0.)
+        .w_full()
+        .h_full()
+        .on_press(|s: &mut State| s.close_popovers())
+        .child(menu)
+}
+
+#[test]
+fn space_profile_filters_shared_resources_and_mixed_media() {
+    for size in [(320., 760.), (375., 812.), (1240., 860.)] {
+        let mut state = State::sample();
+        let feed = state.feed.as_mut().unwrap();
+        let space = feed
+            .actors
+            .iter_mut()
+            .find(|a| a.is_space() && !a.home)
+            .unwrap();
+        space.links = vec![
+            "https://example.test".into(),
+            "https://example.test/an-extra-long-saved-link-that-should-always-fit-on-a-phone"
+                .into(),
+        ];
+        space.resources = serde_json::from_value(serde_json::json!([
+            {"id":"plan","label":"#42 Review launch notes","resourceType":"task"},
+            {"id":"preview","label":"Launch preview","resourceType":"website"},
+            {"id":"build","label":"Build server","resourceType":"machine"}
+        ]))
+        .unwrap();
+        if size.0 == 375. {
+            for kind in [
+                "connection",
+                "database",
+                "event",
+                "function",
+                "schedule",
+                "workflow",
+            ] {
+                space.resources.push(
+                    serde_json::from_value(serde_json::json!({
+                        "id":kind, "label":kind, "resourceType":kind
+                    }))
+                    .unwrap(),
+                );
+            }
+        }
+        let mut post = feed.posts[0].clone();
+        post.destination = space.clone();
+        post.text = "Launch notes".into();
+        post.artifacts = serde_json::from_value(serde_json::json!([
+            {"id":"photo","mimeType":"image/jpeg","url":"/photo.jpg"},
+            {"id":"clip","mimeType":"video/mp4","url":"/clip.mp4"},
+            {"id":"notes","mimeType":"application/pdf","url":"/notes.pdf","name":"Notes.pdf"}
+        ]))
+        .unwrap();
+        feed.posts = vec![post];
+        let id = space.id.clone();
+        state.go(Route::Profile(id));
+        let mut rt =
+            rune::Runtime::new(state, crate::view, size, rune::Env::new(size.0 > 400., 1.));
+        let tick = |rt: &mut rune::Runtime<State>| {
+            for _ in 0..60 {
+                rt.frame(1. / 60.);
+            }
+        };
+        tick(&mut rt);
+        assert!(rt.presented("sres/chip/plan").is_none());
+        let link = rt.presented("profile/link/1").unwrap().0;
+        assert!(link[0] + link[2] <= size.0, "{link:?}");
+        rt.click("profile/tab/Resources");
+        tick(&mut rt);
+        assert!(rt.presented("sres/row/plan").is_some());
+        assert!(rt.presented("att/notes").is_some());
+        rt.click("profile/tab/Resources");
+        tick(&mut rt);
+        let menu = rt.presented("profile/filter-menu").unwrap().0;
+        assert!(
+            menu[0] >= 0.
+                && menu[0] + menu[2] <= size.0
+                && menu[1] + menu[3] <= size.1
+                && menu[3] > 100.,
+            "{size:?} {menu:?}"
+        );
+        assert!(rt.presented("profile/filter/file").is_some());
+        assert!(rt.presented("profile/filter/machine").is_some());
+        assert!(rt.presented("profile/filter/website").is_some());
+        assert!(rt.presented("profile/filter/folder").is_none());
+        if size.0 == 375. {
+            let (x, y) = (menu[0] + 30., menu[1] + 60.);
+            rt.pointer_move(x, y);
+            rt.wheel(x, y, -350.);
+            tick(&mut rt);
+            let last = rt.presented("profile/filter/workflow").unwrap().0;
+            assert!(
+                last[1] + last[3] <= menu[1] + menu[3],
+                "{last:?} in {menu:?}"
+            );
+        }
+        rt.click("profile/filter/task");
+        tick(&mut rt);
+        assert_eq!(rt.state.profile_filter.as_deref(), Some("task"));
+        assert!(!rt.state.any_popover_open());
+        assert!(rt.presented("sres/row/plan").is_some());
+        assert!(rt.presented("sres/row/build").is_none());
+        assert!(rt.presented("att/notes").is_none());
+        rt.click("profile/tab/Media");
+        tick(&mut rt);
+        rt.click("profile/tab/Media");
+        tick(&mut rt);
+        rt.click("profile/filter/video");
+        tick(&mut rt);
+        assert!(rt.presented("att/video/clip").is_some());
+        assert!(rt.presented("att/photo").is_none());
+        rt.click("profile/tab/Media");
+        tick(&mut rt);
+        rt.click("profile/filter/photo");
+        tick(&mut rt);
+        assert!(rt.presented("att/photo").is_some());
+        assert!(rt.presented("att/video/clip").is_none());
+        assert_eq!(rt.state.feed.as_ref().unwrap().posts[0].artifacts.len(), 3);
+        rt.click("profile/tab/Media");
+        tick(&mut rt);
+        rt.click("profile/filter/all");
+        tick(&mut rt);
+        assert!(rt.state.profile_filter.is_none());
+        rt.click("profile/tab/Resources");
+        tick(&mut rt);
+        rt.click("profile/tab/Resources");
+        tick(&mut rt);
+        rt.pointer_down(8., 40.);
+        rt.pointer_up(8., 40.);
+        tick(&mut rt);
+        assert!(!rt.state.any_popover_open());
+    }
+}
+
 fn space_resource_list(resources: &[&SpaceResource], t: &Theme, phone: bool) -> El {
     let g = gutter(t, phone);
-    let mut list = col().w_full();
+    let mut list = col().key("profile/resources").w_full();
     for res in resources {
         let (kind_label, glyph) = zo_resource_meta(Some(&res.resource_type));
         let mut sub = vec![kind_label.to_owned()];
@@ -1072,8 +1387,8 @@ fn reply_row(
                 .into_iter()
                 .flat_map(|thread| &thread.replies)
                 .find(|other| other.id == pid)
-                .map(|other| other.author.name.as_str())
-                .or_else(|| feed.post(pid).map(|p| p.author.name.as_str()))
+                .map(|other| other.byline(Some(feed)))
+                .or_else(|| feed.post(pid).map(|p| p.byline(Some(feed))))
         });
     let rail = ThreadRail {
         incoming: true,

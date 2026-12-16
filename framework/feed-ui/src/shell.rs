@@ -155,6 +155,13 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
             frame = frame.child(notif_popover(list, t, width, height, anchor));
         }
     }
+    if s.profile_filter_open
+        && s.modal.is_none()
+        && let Route::Profile(id) = &s.route
+        && let Some(space) = feed.actor(id).filter(|a| a.is_space())
+    {
+        frame = frame.child(screens::profile_filter_menu(s, feed, space, t, width));
+    }
     if s.feed_menu_open && s.route == Route::Feed && s.modal.is_none() {
         let menu_top = if wide_layout { wide_top } else { top };
         let anchor = if wide_layout {
@@ -743,8 +750,9 @@ fn new_posts_pill(
     // Collect up to 3 distinct authors (newest first) for the overlapping avatar stack.
     let mut authors: Vec<&feed_model::Actor> = Vec::new();
     for p in pending.iter().rev() {
-        if !authors.iter().any(|a| a.id == p.author.id) {
-            authors.push(&p.author);
+        let author = p.contributor(s.feed.as_ref());
+        if !authors.iter().any(|a| a.id == author.id) {
+            authors.push(author);
             if authors.len() == 3 {
                 break;
             }

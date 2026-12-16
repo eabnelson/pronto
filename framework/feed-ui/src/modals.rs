@@ -807,10 +807,11 @@ fn share_post_dialog(
             }
         }
     };
+    let byline = post.byline(Some(feed));
     let author_line = if post.destination.is_space() {
-        format!("{} · {}", post.author.name, post.destination.name)
+        format!("{} · {}", byline, post.destination.name)
     } else {
-        post.author.name.clone()
+        byline.to_owned()
     };
     body = body.child(
         row()
@@ -822,7 +823,7 @@ fn share_post_dialog(
             .radius(12.0)
             .fill(Theme::mix(t.text, 0.03, t.surface))
             .border(1.0, t.line)
-            .child(avatar(s, &post.author, 28.0, t))
+            .child(crate::post::post_avatar(s, post, 28.0, t))
             .child(
                 col()
                     .grow(1.0)

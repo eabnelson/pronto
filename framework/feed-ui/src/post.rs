@@ -60,21 +60,24 @@ pub fn post_card(
         14.0
     };
 
-    let mut heading = row().w_full().gap(6.0).center_y().min_h(21.0).child(
-        text(post.author.name.clone())
-            .key(format!("post/{}/author", post.id))
-            .font(t.ty.name)
-            .color(t.text)
-            .max_w(if phone { 150.0 } else { 200.0 })
-            .truncate()
-            .role("link")
-            .focusable(true)
-            .on_press({
-                let id = post.author.id.clone();
-                move |s: &mut State| s.go(Route::Profile(id.clone()))
-            }),
-    );
-    if post.author.verified {
+    let author = post.contributor(s.feed.as_ref());
+    let byline = post.byline(s.feed.as_ref());
+    let mut heading = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .min_h(21.0)
+        .child(byline_link(
+            text(byline.to_owned())
+                .key(format!("post/{}/author", post.id))
+                .font(t.ty.name)
+                .color(t.text)
+                .max_w(if phone { 150.0 } else { 200.0 })
+                .truncate(),
+            post,
+            author,
+        ));
+    if author.verified && post.activity_function().is_none() {
         heading = heading.child(verified(t, 18.0));
     }
     if !post.is_reply() && !in_space {
@@ -98,9 +101,6 @@ pub fn post_card(
             .font(t.ty.meta)
             .color(t.muted),
     );
-    if post.edited_at.is_some() {
-        heading = heading.child(text("Edited").font(t.ty.meta).color(t.muted));
-    }
     if posting {
         heading = heading.min_h(28.0);
     } else {
@@ -138,7 +138,7 @@ pub fn post_card(
             post.parent_id
                 .as_deref()
                 .and_then(|id| s.feed.as_ref()?.post(id))
-                .map(|p| p.author.name.clone())
+                .map(|p| p.byline(s.feed.as_ref()).to_owned())
         } else {
             None
         }
@@ -185,15 +185,13 @@ pub fn post_card(
     if !rail.incoming {
         avatar_col = avatar_col.pt(2.0);
     }
-    let author_id = post.author.id.clone();
-    avatar_col = avatar_col.child(
+    avatar_col = avatar_col.child(byline_link(
         row()
-            .role("button")
-            .label(format!("View {}", post.author.name))
-            .focusable(true)
-            .on_press(move |s: &mut State| s.go(Route::Profile(author_id.clone())))
-            .child(avatar(s, &post.author, t.size.avatar, t)),
-    );
+            .label(format!("View {byline}"))
+            .child(post_avatar(s, post, t.size.avatar, t)),
+        post,
+        author,
+    ));
     if rail.continues {
         avatar_col = avatar_col.child(
             el().w(2.0)
@@ -222,7 +220,7 @@ pub fn post_card(
         .child(avatar_col)
         .child(body)
         .role("article")
-        .label(format!("{}: {}", post.author.name, first_line(&post.text)));
+        .label(format!("{byline}: {}", first_line(&post.text)));
 
     if posting {
         card.opacity(0.70).inert()
@@ -235,6 +233,27 @@ pub fn post_card(
             s.open_thread(&root);
         })
     }
+}
+
+pub(crate) fn post_avatar(s: &State, post: &Post, size: f32, t: &Theme) -> El {
+    if post.activity_function().is_some() {
+        return row()
+            .size(size, size)
+            .radius(size / 2.0)
+            .center()
+            .fill(t.mention_bg)
+            .child(icon(&glyphs::CODE, size * 0.52).color(t.link));
+    }
+    avatar(s, post.contributor(s.feed.as_ref()), size, t)
+}
+
+fn byline_link(node: El, post: &Post, actor: &feed_model::Actor) -> El {
+    let node = node.role("link").focusable(true);
+    if let Some(function) = post.activity_function() {
+        return node.on_press_tx(open_reference(function));
+    }
+    let id = actor.id.clone();
+    node.on_press(move |s: &mut State| s.go(Route::Profile(id.clone())))
 }
 
 /// Shared rich content, independent of the surrounding author, actions and navigation.
@@ -266,7 +285,13 @@ pub fn post_content(s: &State, post: &Post, t: &Theme, place: Place, phone: bool
         _ => display_text.as_str(),
     };
     if !shown_text.is_empty() {
-        body = body.child(post_text(shown_text, post, t, place == Place::Focus));
+        body = body.child(post_text(
+            shown_text,
+            post,
+            &resources,
+            t,
+            place == Place::Focus,
+        ));
     }
     if preview.is_some() {
         let pid = post.id.clone();
@@ -284,6 +309,21 @@ pub fn post_content(s: &State, post: &Post, t: &Theme, place: Place, phone: bool
                     }
                 }),
         );
+    }
+
+    // Show each attached resource once, directly below the text. An imported
+    // function already has a clickable preview in the byline.
+    if !resources.is_empty() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut cards = col().w_full().mt(8.0).gap(6.0);
+        for res in resources {
+            if Some(res.id.as_str()) != post.activity_source() && seen.insert(&res.id) {
+                cards = cards.child(resource_card(s, res, t));
+            }
+        }
+        if !seen.is_empty() {
+            body = body.child(cards);
+        }
     }
 
     // Open Graph link preview cards.
@@ -307,15 +347,6 @@ pub fn post_content(s: &State, post: &Post, t: &Theme, place: Place, phone: bool
     // Native widgets (poll, checklist, event, approval, schedule, form).
     for w in post.widgets() {
         body = body.child(widget(s, w, t));
-    }
-
-    // Zo resource cards.
-    if !resources.is_empty() {
-        let mut cards = col().w_full().mt(6.0).gap(8.0);
-        for res in resources {
-            cards = cards.child(resource_card(s, res, t));
-        }
-        body = body.child(cards);
     }
 
     let images: Vec<_> = attachments
@@ -557,7 +588,7 @@ pub fn post_preview(src: &str) -> Option<String> {
 }
 
 /// Markdown, with pill-styled clickable `@handles`, `#tags`, and `https://` links.
-fn post_text(src: &str, post: &Post, t: &Theme, focus: bool) -> El {
+fn post_text(src: &str, post: &Post, resources: &[&Reference], t: &Theme, focus: bool) -> El {
     let body = if focus {
         TextStyle {
             size: 16.0,
@@ -590,7 +621,8 @@ fn post_text(src: &str, post: &Post, t: &Theme, focus: bool) -> El {
         })
         .collect();
 
-    let rendered = link_tags_resolved(src, &post_tags, &workspace_tags);
+    let rendered = link_tags_resolved(src, &post_tags, &workspace_tags, resources);
+    let targets: Vec<_> = resources.iter().map(|res| space_resource(res)).collect();
 
     Markdown::new(rendered)
         .style(style)
@@ -624,6 +656,10 @@ fn post_text(src: &str, post: &Post, t: &Theme, focus: bool) -> El {
                 }
             } else if let Some(tag) = url.strip_prefix("zofeed:tag/") {
                 s.search_for(&format!("#{tag}"));
+            } else if let Some(index) = url.strip_prefix("zofeed:resource/") {
+                if let Some(resource) = index.parse::<usize>().ok().and_then(|i| targets.get(i)) {
+                    s.open_resource(resource, tx);
+                }
             } else if url.starts_with("https://") || url.starts_with("http://") {
                 tx.open_url(url).ok();
             }
@@ -635,16 +671,72 @@ fn post_text(src: &str, post: &Post, t: &Theme, focus: bool) -> El {
 /// Tags strip their leading `#` so they display as clean highlighted text like tagged names.
 #[cfg(test)]
 pub fn link_tags(src: &str) -> String {
-    link_tags_resolved(src, &[], &[])
+    link_tags_resolved(src, &[], &[], &[])
+}
+
+// Preserve authored link labels (even "#12") without nesting mention links.
+// Only turn a URL into a resource link when it matches a visible reference.
+fn inline_links(src: &str, resources: &[&Reference]) -> Vec<(usize, usize, String)> {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let mut links = Vec::new();
+    if src.contains("](") {
+        for (event, span) in Parser::new(src).into_offset_iter() {
+            let Event::Start(Tag::Link { dest_url, .. }) = event else {
+                continue;
+            };
+            let original = &src[span.clone()];
+            let link = match (
+                original.rsplit_once("]("),
+                resources
+                    .iter()
+                    .position(|res| res.href.as_deref() == Some(dest_url.as_ref())),
+            ) {
+                (Some((label, _)), Some(idx)) => format!("{label}](zofeed:resource/{idx})"),
+                _ => original.to_owned(),
+            };
+            links.push((span.start, span.end, link));
+        }
+    }
+    if resources.is_empty() || !src.contains("https://") {
+        return links;
+    }
+    for (start, end, url) in bare_link_spans(src) {
+        if let Some((idx, res)) = resources
+            .iter()
+            .enumerate()
+            .find(|(_, res)| res.href.as_deref() == Some(url.as_str()))
+            && !links
+                .iter()
+                .any(|(from, to, _)| (*from..*to).contains(&start))
+        {
+            let label = ui_kit::task_number(res).unwrap_or(&res.label);
+            let mut short = String::new();
+            for ch in label.chars().take(40) {
+                if matches!(ch, '\\' | '[' | ']' | '*' | '_' | '`' | '<' | '>') {
+                    short.push('\\');
+                }
+                short.push(if ch.is_whitespace() { ' ' } else { ch });
+            }
+            if label.chars().nth(40).is_some() {
+                short.push('…');
+            }
+            links.push((start, end, format!("[{short}](zofeed:resource/{idx})")));
+        }
+    }
+    links.sort_unstable_by_key(|link| link.0);
+    links
 }
 
 fn link_tags_resolved(
     src: &str,
     actors: &[(String, String, String)],
     workspace_tags: &[(String, String)],
+    resources: &[&Reference],
 ) -> String {
     let mut out = String::with_capacity(src.len() + 32);
     let mut chars = src.char_indices().peekable();
+    let mut links = inline_links(src, resources).into_iter().peekable();
     let mut prev: Option<char> = None;
     let mut prev_was_pill = false;
     let mut gap_since_pill = String::new();
@@ -661,13 +753,31 @@ fn link_tags_resolved(
             prev = Some(c);
             continue;
         }
+        if links.peek().is_some_and(|(start, _, _)| *start == i) {
+            let (_, end, link) = links.next().unwrap();
+            out.push_str(&gap_since_pill);
+            gap_since_pill.clear();
+            out.push_str(&link);
+            while chars.next_if(|(pos, _)| *pos < end).is_some() {}
+            prev = Some(']');
+            prev_was_pill = true;
+            continue;
+        }
         let starts_word = prev.is_none_or(|p| p.is_whitespace() || "([{".contains(p));
         if !in_code && (c == '@' || c == '#') && starts_word {
             let rest = &src[i + 1..];
             let len = rest
                 .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '-'))
                 .unwrap_or(rest.len());
-            if len > 0 && !rest.starts_with(|ch: char| ch.is_ascii_digit() && c == '#') {
+            let numeric = c == '#' && rest.starts_with(|ch: char| ch.is_ascii_digit());
+            let task = if numeric {
+                resources
+                    .iter()
+                    .position(|res| ui_kit::task_number(res) == Some(&src[i..i + 1 + len]))
+            } else {
+                None
+            };
+            if len > 0 && (!numeric || task.is_some()) {
                 if prev_was_pill {
                     // Add clear visual separation between adjacent pill backgrounds so they never overlap.
                     if gap_since_pill.contains('·') {
@@ -681,7 +791,9 @@ fn link_tags_resolved(
                 }
                 let word = &rest[..len];
                 let lower = word.to_lowercase();
-                if c == '@' {
+                if let Some(idx) = task {
+                    out.push_str(&format!("[#{word}](zofeed:resource/{idx})"));
+                } else if c == '@' {
                     let display = actors
                         .iter()
                         .find(|(h, _, _)| h == &lower)
@@ -1483,7 +1595,7 @@ pub(crate) fn lightbox_video_stage(s: &State, item: &MediaItem, t: &Theme) -> El
     )
 }
 
-fn file_attachment(s: &State, a: &Artifact, t: &Theme) -> El {
+pub(crate) fn file_attachment(s: &State, a: &Artifact, t: &Theme) -> El {
     let glyph = if a.is_video() {
         &glyphs::FILM
     } else if a
@@ -1575,19 +1687,64 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 pub use ui_kit::zo_resource_meta;
+
+fn knowledge_thumbnail(res: &Reference, workspace: &str) -> Option<String> {
+    // The Knowledge route serves original bytes. Only load small raster images
+    // through the signed-in viewer's session, never a user-supplied remote URL.
+    let safe_id = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    };
+    (res.available
+        && res.resource_type.as_deref() == Some("file")
+        && matches!(
+            res.mime_type.as_deref(),
+            Some("image/png" | "image/jpeg" | "image/webp")
+        )
+        && matches!(res.size, Some(1..=2_097_152))
+        && safe_id(&res.id)
+        && safe_id(workspace))
+    .then(|| format!("/knowledge/{}?workspace={workspace}", res.id))
+}
+
 fn resource_card(s: &State, res: &Reference, t: &Theme) -> El {
-    if s.link != crate::Link::Sample {
-        return ui_kit::resource_card(res, t, |s: &mut State, message| s.notice = Some(message));
+    let url = s
+        .net
+        .as_ref()
+        .and_then(|net| net.client.id())
+        .and_then(|workspace| knowledge_thumbnail(res, workspace));
+    let thumbnail = url
+        .as_ref()
+        .and_then(|url| s.photos.get(url))
+        .filter(|photo| photo.size().is_some())
+        .map(|photo| {
+            el().w_full()
+                .h_full()
+                .pixels_fit(photo.pixels(), SurfaceFit::Fill)
+        });
+    let card = ui_kit::resource_preview(res, t, thumbnail, open_reference(res));
+    if let Some(url) = url {
+        card.on_mount(move |s: &mut State, _| crate::photos::request(s, &url))
+    } else {
+        card
     }
-    let resource = feed_model::SpaceResource {
+}
+
+fn space_resource(res: &Reference) -> feed_model::SpaceResource {
+    feed_model::SpaceResource {
         id: res.id.clone(),
         label: res.label.clone(),
         resource_type: res.resource_type.clone().unwrap_or_default(),
         description: res.description.clone(),
         detail: res.detail.clone(),
-        href: None,
-    };
-    ui_kit::resource_card_with_action(res, t, move |s: &mut State, tx| s.open_resource(&resource, tx))
+        href: res.href.clone(),
+    }
+}
+
+fn open_reference(res: &Reference) -> impl Fn(&mut State, &mut rune::Tx) + 'static {
+    let resource = space_resource(res);
+    move |s: &mut State, tx| s.open_resource(&resource, tx)
 }
 
 fn agent_reply_warning(
@@ -1749,6 +1906,23 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
             .child(icon(&SHARE_OUT, 20.0).color(t.muted)),
     );
     out = out.child(el().grow(1.0));
+    if post.activity_source().is_some() {
+        let publisher = post.author.name.clone();
+        out = out.child(
+            text("Zo activity")
+                .key(format!("post/{}/source", post.id))
+                .font(t.ty.meta)
+                .color(t.muted)
+                .shrink()
+                .truncate()
+                .role("button")
+                .focusable(true)
+                .label(format!("Zo activity imported by {publisher}"))
+                .on_press(move |s: &mut State| {
+                    s.show_notice(format!("Imported by {publisher} from Zo activity."))
+                }),
+        );
+    }
     if let Some(ch_kind) = post.channel_kind() {
         let ch_name = match ch_kind {
             "imessage" => "iMessage",
@@ -1763,6 +1937,15 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
                 .center()
                 .label(format!("Sent via {ch_name}"))
                 .child(channel_badge(ch_kind, 20.0)),
+        );
+    }
+    if post.edited_at.is_some() {
+        out = out.child(
+            text("Edited")
+                .key(format!("post/{}/edited", post.id))
+                .font(t.ty.meta)
+                .color(t.muted)
+                .ml(6.0),
         );
     }
     out
@@ -2480,6 +2663,162 @@ fn x_post_preview_card(
 #[cfg(test)]
 mod tests {
     use super::{link_tags, links_in_text, post_preview, strip_previewed_links};
+
+    #[test]
+    fn resource_mentions_are_inline_and_scoped_to_the_post() {
+        let task: super::Reference = serde_json::from_value(serde_json::json!({
+            "kind":"resource", "resourceType":"task", "id":"task", "label":"#12 · Launch notes",
+            "href":"https://example.test/tasks/12"
+        }))
+        .unwrap();
+        let file: super::Reference = serde_json::from_value(serde_json::json!({
+            "kind":"resource", "resourceType":"file", "id":"file", "label":"Draft [v2]",
+            "href":"https://example.test/draft"
+        }))
+        .unwrap();
+        let render = |src| super::link_tags_resolved(src, &[], &[], &[&task, &file]);
+        assert_eq!(
+            render("See #12, #123 and `#12`. Read https://example.test/draft."),
+            r"See [#12](zofeed:resource/0), #123 and `#12`. Read [Draft \[v2\]](zofeed:resource/1)."
+        );
+        assert_eq!(
+            render("[Notes](https://example.test/tasks/12) or [#12](https://other.test/)"),
+            "[Notes](zofeed:resource/0) or [#12](https://other.test/)"
+        );
+        assert_eq!(
+            render("https://example.test/drafts"),
+            "https://example.test/drafts"
+        );
+        assert_eq!(link_tags("See #12"), "See #12");
+    }
+
+    #[test]
+    fn image_previews_use_only_small_visible_knowledge_files() {
+        let mut res: super::Reference = serde_json::from_value(serde_json::json!({
+            "kind":"resource", "resourceType":"file", "id":"kb_file", "mimeType":"image/png", "size":1024
+        })).unwrap();
+        let url = |r: &super::Reference| super::knowledge_thumbnail(r, "cloud");
+        assert_eq!(
+            url(&res).as_deref(),
+            Some("/knowledge/kb_file?workspace=cloud")
+        );
+        res.available = false;
+        assert!(url(&res).is_none());
+        res.available = true;
+        res.size = Some(10_000_000);
+        assert!(url(&res).is_none());
+        res.size = Some(1024);
+        res.mime_type = Some("image/svg+xml".into());
+        assert!(url(&res).is_none());
+    }
+
+    #[test]
+    fn activity_previews_fit_between_text_and_actions_on_phone_and_desktop() {
+        for size in [(320., 812.), (375., 812.), (1280., 900.)] {
+            let mut state = crate::State::sample();
+            let feed = state.feed.as_mut().unwrap();
+            let mut post = feed.threads(None)[0].clone();
+            post.text = "Updated #12 in https://example.test/draft.".into();
+            post.edited_at = None;
+            post.via = Some(
+                serde_json::from_value(serde_json::json!({
+                    "kind":"zo_activity", "activity":{"sourceId":"source", "revision":post.revision}
+                }))
+                .unwrap(),
+            );
+            post.references = serde_json::from_value(serde_json::json!([
+                {"kind":"resource","resourceType":"function","id":"source","label":"Updates"},
+                {"kind":"resource","resourceType":"task","id":"ticket","label":"#12 · Review the new sign-in checklist before launch",
+                    "status":{"label":"In progress","tone":"busy"},"detail":"Assigned to Alex Rivera"},
+                {"kind":"resource","resourceType":"file","id":"draft","label":"Draft · Sign-in checklist",
+                    "mimeType":"text/html","detail":"HTML · 4 KB","href":"https://example.test/draft"}
+            ])).unwrap();
+            post.artifacts.clear();
+            let id = post.id.clone();
+            feed.posts = vec![post];
+            let mut rt =
+                rune::Runtime::new(state, crate::view, size, rune::Env::new(size.0 > 400., 2.));
+            for _ in 0..10 {
+                rt.frame(1. / 60.);
+            }
+            assert!(rt.presented("res/source").is_none());
+            assert!(rt.presented(&format!("post/{id}/link/0")).is_none());
+            let task = rt.presented("res/ticket").unwrap().0;
+            let file = rt.presented("res/draft").unwrap().0;
+            let share = rt.presented(&format!("post/{id}/share")).unwrap().0;
+            for card in [task, file] {
+                assert!(
+                    card[0] > 0. && card[0] + card[2] <= size.0 && card[3] >= 58.,
+                    "{size:?}: {card:?}"
+                );
+            }
+            assert!(task[1] + task[3] < file[1] && file[1] + file[3] <= share[1]);
+            if size.0 == 320. {
+                // The assignee wraps below the status on narrow phones.
+                assert!(task[3] >= file[3] + 14.);
+            }
+            rt.click("res/draft");
+            rt.frame(1. / 60.);
+            assert!(rt.presented("resource/preview").is_some());
+        }
+    }
+
+    #[test]
+    fn editing_imported_activity_restores_the_publisher_and_marks_only_the_footer() {
+        let mut state = crate::State::sample();
+        let feed = state.feed.as_mut().unwrap();
+        let mut post = feed.threads(None)[0].clone();
+        let source = feed
+            .actors
+            .iter()
+            .find(|a| a.is_agent() && a.id != post.author.id)
+            .or_else(|| feed.agents.iter().find(|a| a.id != post.author.id))
+            .unwrap();
+        post.via = Some(
+            serde_json::from_value(serde_json::json!({
+                "kind":"zo_activity", "activity":{"sourceId":source.id, "revision":post.revision}
+            }))
+            .unwrap(),
+        );
+        post.text = "Published the launch notes.".into();
+        post.edited_at = None;
+        post.references = serde_json::from_value(serde_json::json!([
+            {"kind":"resource","id":"sample","resourceType":"task","label":"Launch notes","available":true},
+            {"kind":"resource","id":"hidden","resourceType":"file","label":"Restricted","available":false}
+        ])).unwrap();
+        post.artifacts.clear();
+        post.likes = 12;
+        post.replies = 3;
+        assert_eq!(post.byline(Some(feed)), source.name);
+        post.revision += 1;
+        assert_eq!(post.byline(Some(feed)), post.author.name);
+        post.revision -= 1;
+        let id = post.id.clone();
+        feed.posts = vec![post];
+        let mut rt =
+            rune::Runtime::new(state, crate::view, (375., 812.), rune::Env::new(false, 2.));
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.presented("res/sample").is_some());
+        assert!(rt.presented("res/hidden").is_none());
+        assert!(rt.presented(&format!("post/{id}/edited")).is_none());
+        assert!(rt.presented(&format!("post/{id}/source")).is_some());
+        rt.update(|s, _| {
+            let p = &mut s.feed.as_mut().unwrap().posts[0];
+            p.edited_at = Some(p.created_at.clone());
+            assert_eq!(p.byline(None), p.author.name);
+        });
+        for _ in 0..30 {
+            rt.frame(1. / 60.);
+        }
+        assert!(rt.presented(&format!("post/{id}/source")).is_none());
+        let rect = |key: &str| rt.presented(&format!("post/{id}/{key}")).unwrap().0;
+        let edit = rect("edited");
+        let share = rect("share");
+        assert!(edit[0] >= share[0] + share[2] && edit[0] + edit[2] <= 375.);
+        assert!((edit[1] + edit[3] / 2. - share[1] - share[3] / 2.).abs() < 1.);
+    }
 
     #[test]
     fn post_actions_keep_equal_gaps_after_each_icon_and_its_own_count() {

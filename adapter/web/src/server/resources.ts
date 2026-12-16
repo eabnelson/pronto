@@ -614,16 +614,18 @@ const SAMPLE_SEEN: Record<string, Seen> = {
 };
 
 type Shown = Record<string, unknown> & { id: string; resourceType: string };
+type LocatedResource = { item: Shown; among: unknown[] | null; compact: boolean };
 /** Every Zo resource in a reply: the ones Posts point at, and the ones Spaces list. */
 function resourcesIn(
   value: unknown,
-  found: { item: Shown; among: unknown[] | null }[],
+  found: LocatedResource[],
   among: unknown[] | null,
   depth = 0,
+  compact = false,
 ) {
   if (!value || typeof value !== "object" || depth > 14) return;
   if (Array.isArray(value)) {
-    for (const item of value) resourcesIn(item, found, value, depth + 1);
+    for (const item of value) resourcesIn(item, found, value, depth + 1, compact);
     return;
   }
   const one = value as Record<string, unknown>;
@@ -632,10 +634,11 @@ function resourcesIn(
     typeof one.resourceType === "string" &&
     (one.kind === "resource" || typeof one.addedBy === "string")
   ) {
-    found.push({ item: one as Shown, among });
+    found.push({ item: one as Shown, among, compact });
     return;
   }
-  for (const child of Object.values(one)) resourcesIn(child, found, null, depth + 1);
+  const activity = !!one.via && record(one.via).kind === "zo_activity";
+  for (const child of Object.values(one)) resourcesIn(child, found, null, depth + 1, activity);
 }
 
 /** The first paint may include the tag already visible in a Post, never a
@@ -644,7 +647,7 @@ export function deferPreviews(reply: ActionReply, directoryPending: boolean) {
   const body = reply.body as { ok?: boolean; value?: { data?: Record<string, unknown> } } | null;
   const data = body?.value?.data;
   if (reply.status !== 200 || !body?.ok || !data) return;
-  const found: { item: Shown; among: unknown[] | null }[] = [];
+  const found: LocatedResource[] = [];
   resourcesIn(data, found, null);
   if (!directoryPending && !found.length) return;
   for (const { item, among } of found) {
@@ -676,7 +679,7 @@ export async function seeResources(
 ): Promise<void> {
   const body = reply.body as { ok?: boolean; value?: { data?: unknown } } | null;
   if (reply.status !== 200 || body?.ok !== true || !body.value?.data) return;
-  const found: { item: Shown; among: unknown[] | null }[] = [];
+  const found: LocatedResource[] = [];
   resourcesIn(body.value.data, found, null);
   if (!found.length) return;
   const wanted = new Map<string, { type: string; id: string }>();
@@ -699,11 +702,12 @@ export async function seeResources(
         );
       }),
     );
-  for (const { item, among } of found) {
+  for (const { item, among, compact } of found) {
     const answer = answers.get(`${item.resourceType}:${item.id}`) ?? { state: "unknown" };
     for (const key of ["description", "detail", "status", "items", "mimeType", "size"]) delete item[key];
     if (answer.state === "seen") {
-      if (answer.description) item.description = answer.description;
+      // Activity tags link to the source. Keep ticket bodies out of summaries, including on older clients.
+      if (!compact && answer.description) item.description = answer.description;
       if (answer.detail) item.detail = answer.detail;
       if (answer.href) item.href = answer.href;
       if (answer.status) item.status = answer.status;

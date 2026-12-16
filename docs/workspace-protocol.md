@@ -16,6 +16,8 @@ Move a thread by changing its Space through the adapter. Recheck destination acc
 
 ## Read and write rules
 
+An imported activity can carry `via.kind = "zo_activity"` and `via.activity = { sourceId, revision }`. Resolve the source from the viewer's directory or the post's visible Function references. Show its name with an activity label only on the matching unedited root revision. Keep `author` as the authenticated publisher for permissions and notifications. A mention alone never establishes attribution. The ordinary post creation API does not accept client-supplied attribution.
+
 - The session lists ready installations. Scope all client state and credentials to the current account and Cloud. The [Rust SDK](rust-clients.md) implements the common read and write flow.
 - `studio.state.read` returns a viewer-specific page. Use latest for a feed, root posts for a board, or roots and a Space ID for chat. A page normally contains 30 entries. Pass its opaque cursor to load older entries.
 - For a complete thread, send `studio.post.thread.read` with `postId` and `"conversation": true`, as the Rust client does. Without the flag the adapter reads the first 500 posts including the root. The response lists replies oldest first, at every depth. Use `parentId` to reconstruct nesting. The root’s `replies` count includes all descendants. On other posts it counts only direct replies.

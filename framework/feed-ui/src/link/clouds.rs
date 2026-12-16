@@ -32,6 +32,7 @@ struct View {
     topic: Option<String>,
     space: Option<String>,
     profile_tab: ProfileTab,
+    profile_filter: Option<String>,
     activity_filter: ActivityFilter,
     recent: Vec<String>,
     columns: Vec<DeckColumn>,
@@ -115,6 +116,7 @@ pub(super) fn switch(s: &mut State, target: &str, now: i64, tx: &mut rune::Tx) -
                 topic: s.active_topic.take(),
                 space: s.selected_space.take(),
                 profile_tab: s.profile_tab,
+                profile_filter: s.profile_filter.take(),
                 activity_filter: s.activity_filter,
                 recent: take(&mut s.recent),
                 columns: take(&mut s.extra_columns),
@@ -140,6 +142,7 @@ pub(super) fn switch(s: &mut State, target: &str, now: i64, tx: &mut rune::Tx) -
     s.active_topic = view.topic;
     s.selected_space = view.space;
     s.profile_tab = view.profile_tab;
+    s.profile_filter = view.profile_filter;
     s.activity_filter = view.activity_filter;
     s.recent = view.recent;
     s.extra_columns = view.columns;
@@ -165,6 +168,7 @@ pub(super) fn switch(s: &mut State, target: &str, now: i64, tx: &mut rune::Tx) -
 pub(super) fn reset_view(s: &mut State) {
     s.close_modal();
     s.close_popovers();
+    s.profile_filter = None;
     s.sidebar_open = false;
     s.sidebar_drag = None;
     s.pending_new_posts.clear();
@@ -353,6 +357,8 @@ mod tests {
             .0;
         let count = s.feed.as_ref().unwrap().posts.len();
         s.route = Route::Profile("home".into());
+        s.select_profile_tab(ProfileTab::Resources, Some("task"));
+        s.profile_filter_open = true;
         s.back = vec![Route::Feed];
         s.recent = vec!["home".into()];
         s.active_topic = Some("Design".into());
@@ -365,6 +371,7 @@ mod tests {
         assert!(switch(&mut s, "wsp_second", 102, &mut tx));
         assert!(s.feed.is_none() && s.liked.is_empty() && s.link_previews.is_empty());
         assert!(s.search.text.is_empty() && s.back.is_empty());
+        assert!(s.profile_filter.is_none() && !s.profile_filter_open);
         assert_eq!(s.feed_scroll_y(), 0.);
         assert_eq!(s.route, Route::Feed);
         let mut other = State::sample().feed.unwrap();
@@ -379,6 +386,9 @@ mod tests {
         assert_eq!(s.feed.as_ref().unwrap().posts.len(), count);
         assert_eq!(s.feed_scroll_y(), 275.);
         assert_eq!(s.route, Route::Profile("home".into()));
+        assert_eq!(s.profile_tab, ProfileTab::Resources);
+        assert_eq!(s.profile_filter.as_deref(), Some("task"));
+        assert!(!s.profile_filter_open);
         assert_eq!(s.active_topic.as_deref(), Some("Design"));
         assert_eq!(s.recent, ["home"]);
         assert_eq!(s.back, [Route::Feed]);

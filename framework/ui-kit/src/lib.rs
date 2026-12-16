@@ -25,6 +25,16 @@ pub fn zo_resource_meta(resource_type: Option<&str>) -> (&'static str, &'static 
     }
 }
 
+/// Zo task labels begin with a number, optionally followed by a title.
+pub fn task_number(res: &Reference) -> Option<&str> {
+    if res.resource_type.as_deref() != Some("task") {
+        return None;
+    }
+    let number = res.label.split(char::is_whitespace).next()?;
+    let digits = number.strip_prefix('#')?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+}
+
 fn host_of(href: Option<&str>) -> Option<String> {
     let url = href?;
     let rest = url
@@ -54,26 +64,74 @@ pub fn resource_card_with_action<S: 'static>(
     t: &Theme,
     open: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
+    resource_preview(res, t, None, open)
+}
+
+/// A native resource preview. The host supplies any authorized thumbnail.
+pub fn resource_preview<S: 'static>(
+    res: &Reference,
+    t: &Theme,
+    thumbnail: Option<El>,
+    open: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
     let (kind_label, glyph) = zo_resource_meta(res.resource_type.as_deref());
-    let mut header = row()
-        .gap(6.0)
+    let (kind, title) = match task_number(res) {
+        Some(number) if res.label.len() > number.len() => (
+            format!("Task {number}"),
+            res.label[number.len()..].trim_start_matches([' ', '·']),
+        ),
+        _ => (kind_label.to_owned(), res.label.as_str()),
+    };
+    let mut meta = row()
         .center_y()
-        .child(icon(glyph, 12.0).color(t.muted))
-        .child(text(kind_label).font(t.ty.tiny).color(t.muted));
+        .flex_wrap()
+        .gaps(2.0, 7.0)
+        .min_w(0.0)
+        .child(text(kind).font(t.ty.tiny).color(t.muted));
+    let mut tint = t.link;
     if let Some(st) = &res.status {
-        let tone = match st.tone.as_deref() {
-            Some("positive") | Some("success") => t.success,
-            Some("warning") => t.warning,
+        tint = match st.tone.as_deref() {
+            Some("good" | "positive" | "success") => t.success,
+            Some("busy") => t.link,
+            Some("warn" | "warning") => t.warning,
             Some("negative") | Some("danger") | Some("error") => t.danger,
             _ => t.muted,
         };
-        header = header.child(
+        meta = meta.child(
             row()
+                .center_y()
+                .gap(4.0)
                 .px(6.0)
-                .py(1.0)
-                .radius(99.0)
-                .fill(Theme::mix(tone, 0.14, t.canvas))
-                .child(text(st.label.clone()).font(t.ty.tiny).color(tone)),
+                .radius(8.0)
+                .shrink()
+                .min_w(0.)
+                .fill(Theme::mix(tint, 0.10, t.canvas))
+                .child(row().size(5.0, 5.0).radius(3.0).fill(tint))
+                .child(
+                    text(st.label.clone())
+                        .font(t.ty.tiny)
+                        .color(t.text)
+                        .shrink()
+                        .truncate(),
+                ),
+        );
+    }
+    let detail = res.detail.as_deref().filter(|s| !s.is_empty());
+    let host = (res.resource_type.as_deref() == Some("website"))
+        .then(|| host_of(res.href.as_deref()))
+        .flatten();
+    if let Some(detail) = detail.or(host.as_deref()) {
+        let detail = if res.status.is_some() {
+            detail.to_owned()
+        } else {
+            format!("·  {detail}")
+        };
+        meta = meta.child(
+            text(detail)
+                .font(t.ty.tiny)
+                .color(t.muted)
+                .shrink()
+                .max_lines(2),
         );
     }
     let mut info = col()
@@ -81,13 +139,13 @@ pub fn resource_card_with_action<S: 'static>(
         .shrink()
         .min_w(0.0)
         .gap(3.0)
-        .child(header)
         .child(
-            text(res.label.clone())
-                .font(t.ty.small_strong)
+            text(title.to_owned())
+                .font(t.ty.section)
                 .color(t.text)
-                .truncate(),
-        );
+                .max_lines(2),
+        )
+        .child(meta);
     if let Some(desc) = &res.description
         && !desc.is_empty()
     {
@@ -108,46 +166,49 @@ pub fn resource_card_with_action<S: 'static>(
             );
         }
     }
-    let host = host_of(res.href.as_deref());
-    let mut foot_parts = Vec::new();
-    if let Some(d) = &res.detail
-        && !d.is_empty()
-    {
-        foot_parts.push(d.clone());
+    if let Some(host) = host.filter(|_| detail.is_some()) {
+        info = info.child(text(host).font(t.ty.tiny).color(t.muted).truncate());
     }
-    if let Some(h) = host {
-        foot_parts.push(h);
-    } else if foot_parts.is_empty() {
-        foot_parts.push("In Zo".into());
-    }
-    info = info.child(
-        text(foot_parts.join(" · "))
-            .font(t.ty.tiny)
-            .color(t.link)
-            .truncate(),
-    );
 
-    row()
+    let tile = row()
+        .size(40.0, 40.0)
+        .radius(10.0)
+        .clip_rounded(10.0)
+        .center();
+    let tile = if let Some(image) = thumbnail {
+        tile.child(image)
+    } else {
+        let symbol = match res.mime_type.as_deref() {
+            Some("text/html") => &glyphs::CODE,
+            Some(mime) if mime.starts_with("image/") => &glyphs::IMAGE,
+            _ => glyph,
+        };
+        tile.fill(Theme::mix(tint, 0.10, t.canvas))
+            .child(icon(symbol, 21.0).color(tint))
+    };
+    let card = row()
         .key(format!("res/{}", res.id))
         .w_full()
-        .padding(12.0)
-        .gap(12.0)
+        .padding(10.0)
+        .gap(10.0)
         .center_y()
-        .radius(14.0)
-        .fill(t.canvas)
+        .radius(12.0)
+        .fill(t.surface)
         .border(1.0, t.line)
         .hover_fill(t.hover)
         .role("button")
         .label(format!("{kind_label}: {}", res.label))
         .focusable(true)
         .on_press_tx(open)
-        .child(
-            row()
-                .size(44.0, 44.0)
-                .radius(10.0)
-                .center()
-                .fill(t.raised)
-                .child(icon(glyph, 22.0).color(t.muted)),
-        )
-        .child(info)
+        .child(tile)
+        .child(info);
+    if res
+        .href
+        .as_deref()
+        .is_some_and(|url| url.starts_with("https://"))
+    {
+        card.child(icon(&glyphs::EXTERNAL, 15.0).color(t.muted))
+    } else {
+        card
+    }
 }

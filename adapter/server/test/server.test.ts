@@ -130,6 +130,25 @@ describe("the feed", () => {
     expect(after.posts).toEqual([]);
   });
 
+  test("imported activity follows the contributor's profile without transferring edit rights", async () => {
+    const { server: local, db } = await createLocalServer({ everywhere: EVERYONE });
+    const { id } = (await local.handle(alex, "cloud.post.create", { text: "Published launch notes" })) as { id: string };
+    const via = { kind: "zo_activity", label: "Zo activity", activity: { sourceId: sam.id, revision: 1 } };
+    await db.run([{ sql: "update post set via = $1::jsonb where id = $2", params: [JSON.stringify(via), id] }]);
+    const profile = async (scopeId: string) =>
+      ((await local.handle(sam, "cloud.state.read", { scopeId })) as FeedState).posts;
+    const [imported] = await profile(sam.id);
+    expect(imported?.via).toEqual(via);
+    expect(imported?.author.id).toBe(alex.id);
+    expect(imported?.can?.edit).toBe(false);
+    expect(await profile(alex.id)).toHaveLength(0);
+    await local.handle(alex, "cloud.post.update", { postId: id, revision: 1, text: "Revised notes" });
+    expect(await profile(sam.id)).toHaveLength(0);
+    const [edited] = await profile(alex.id);
+    expect(edited?.via).toBeNull();
+    expect(edited?.editedAt).toBeTruthy();
+  });
+
   test("a full conversation includes replies beyond the default thread window", async () => {
     const { server: local, db } = await createLocalServer();
     const { id } = (await local.handle(alex, "cloud.post.create", {

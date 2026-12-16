@@ -158,6 +158,8 @@ pub struct Reference {
     pub status: Option<ResourceStatus>,
     #[serde(default)]
     pub mime_type: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
     #[serde(default = "default_true")]
     pub available: bool,
 }

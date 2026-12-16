@@ -2304,7 +2304,7 @@ pub fn inline_reply_editor(
                     text_input(&r.text, t.ty.body)
                         .key("reply/input")
                         .label("Reply text")
-                        .placeholder(format!("Reply to {}…", post.author.name), t.muted)
+                        .placeholder(format!("Reply to {}…", post.byline(Some(feed))), t.muted)
                         .color(t.text)
                         .spans(tag_spans(s, feed, &r.text.text, t))
                         .w_full()

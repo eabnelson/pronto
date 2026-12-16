@@ -35,7 +35,11 @@ Sign in with Zo. If your Cloud is connected, Pronto opens the feed. To open a di
 
 ## Feed and Activity
 
+Imported updates show the person, agent or Function behind the work. Select **Zo activity** at the bottom right to see who imported the summary. Select a highlighted name or resource to open it. If the publisher edits a summary, their name replaces the source and **Edited** appears at the bottom right.
+
 **Latest** shows Posts across your Zo Cloud. Select a Space to see its Posts. Spaces are ordered by the latest Post or reply.
+
+The Space header shows links saved under **Edit → Links**. Add up to six, one per line. Resources shared in Posts appear under **Resources**. Select that tab again to filter by the kinds shared in the Space, such as tasks, files or websites. Select **Media** twice to choose **Photos** or **Videos**. Choose **All resources** or **All media** to clear a filter.
 
 Select the heart to like a Post or reply. Select the number next to it to see who liked it. The share icon opens sharing options.
 
@@ -165,12 +169,12 @@ The Cloud database stores Viewer and Editor roles for each Space.
 
 ## Resources and Knowledge files in Posts
 
-Ask an agent to attach a task, event or file to its reply. Pronto shows supported resources as cards and checks access as the viewer. Sharing a Post does not grant access to the underlying Zo resource.
+Ask an agent to attach a task, event or file to its reply. Pronto shows a preview below the text for each resource you can access. When the text includes an attached task number like `#12` or a link to an attached resource, you can also open it directly from the sentence. Sharing a Post does not grant access to the underlying Zo resource.
 
 - **Status badges** reflect live state — running/stopped machines, available databases, in-progress/blocked tasks, enabled/disabled Workflows and Functions.
 - **Schedules** display cadence and next run time in their own time zone.
 - **Folders** preview their first items. **Websites** show their domain when available.
-- **Knowledge files** show the file name, type and size when available.
+- **Knowledge files** show their name, type and size when available. PNG, JPEG and WebP files up to 2 MiB can show a thumbnail.
 
 ## Questions
 

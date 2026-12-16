@@ -77,9 +77,8 @@ pub enum ProfileTab {
     #[default]
     Posts,
     Replies,
+    Resources,
     Media,
-    Files,
-    Websites,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -221,6 +220,8 @@ pub struct State {
     /// Selected Topic name (None = Latest).
     pub active_topic: Option<String>,
     pub profile_tab: ProfileTab,
+    pub(crate) profile_filter: Option<String>,
+    pub(crate) profile_filter_open: bool,
     pub activity_filter: ActivityFilter,
     /// Optimistic likes, votes, multi-picks and checklist ticks.
     pub liked: BTreeMap<String, bool>,
@@ -379,6 +380,8 @@ impl State {
             now_ms: 0,
             active_topic: None,
             profile_tab: ProfileTab::Posts,
+            profile_filter: None,
+            profile_filter_open: false,
             activity_filter: ActivityFilter::All,
             liked: BTreeMap::new(),
             votes: BTreeMap::new(),
@@ -613,6 +616,7 @@ impl State {
 
     pub fn any_popover_open(&self) -> bool {
         self.feed_menu_open
+            || self.profile_filter_open
             || self.space_notif_open
             || self.settings_open
             || self.workspace_menu_open
@@ -622,6 +626,7 @@ impl State {
 
     pub fn close_popovers(&mut self) {
         self.feed_menu_open = false;
+        self.profile_filter_open = false;
         self.space_notif_open = false;
         self.settings_open = false;
         self.workspace_menu_open = false;
@@ -756,6 +761,12 @@ impl State {
         true
     }
 
+    pub fn select_profile_tab(&mut self, tab: ProfileTab, filter: Option<&str>) {
+        self.close_popovers();
+        self.profile_tab = tab;
+        self.profile_filter = filter.map(str::to_owned);
+    }
+
     pub fn go(&mut self, route: Route) {
         self.flush_pending_new_posts(None, None);
         self.set_feed_scroll_y(0.0);
@@ -763,7 +774,7 @@ impl State {
         self.sidebar_drag = None;
         self.close_popovers();
         if let Route::Profile(id) = &route {
-            self.profile_tab = ProfileTab::Posts;
+            self.select_profile_tab(ProfileTab::Posts, None);
             if self
                 .feed
                 .as_ref()
@@ -927,7 +938,7 @@ impl State {
                 }
                 FeedColumn::Profile(id) => {
                     self.route = Route::Profile(id);
-                    self.profile_tab = ProfileTab::Posts;
+                    self.select_profile_tab(ProfileTab::Posts, None);
                 }
                 FeedColumn::Activity => {
                     self.route = Route::Activity;
@@ -1995,8 +2006,6 @@ impl State {
             .links
             .text
             .split_whitespace()
-            .filter(|l| !l.is_empty())
-            .take(5)
             .map(|l| {
                 if l.starts_with("https://") || l.starts_with("http://") {
                     l.to_owned()
@@ -2005,6 +2014,10 @@ impl State {
                 }
             })
             .collect();
+        if links.len() > 6 {
+            ed.error = Some("A Space can feature up to six links.".into());
+            return;
+        }
         let archived = ed.archived;
         let space_id = ed.space_id.clone();
         ed.error = None;
@@ -2841,6 +2854,7 @@ pub const SCENES: &[Scene] = &[
                     kind: "channel".into(),
                     label: Some("iMessage".into()),
                     channel_kind: Some("imessage".into()),
+                    ..Default::default()
                 });
             }
             if let Some(p) = feed.posts.get_mut(1) {
@@ -2848,6 +2862,7 @@ pub const SCENES: &[Scene] = &[
                     kind: "channel".into(),
                     label: Some("WhatsApp".into()),
                     channel_kind: Some("whatsapp".into()),
+                    ..Default::default()
                 });
             }
             if let Some(p) = feed.posts.get_mut(2) {
@@ -2855,6 +2870,7 @@ pub const SCENES: &[Scene] = &[
                     kind: "channel".into(),
                     label: Some("Slack".into()),
                     channel_kind: Some("slack".into()),
+                    ..Default::default()
                 });
             }
         }
