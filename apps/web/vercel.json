@@ -27,11 +27,6 @@
       "missing": [{ "type": "query", "key": "sample" }],
       "destination": "/",
       "permanent": false
-    },
-    {
-      "source": "/download/appcast.xml",
-      "destination": "https://downloads.pronto.ooo/mac/appcast.xml",
-      "permanent": false
     }
   ],
   "rewrites": [

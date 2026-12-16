@@ -12,6 +12,7 @@ import { fileHeaders, findFile, MAX_UPLOAD_BYTES, storeUpload, storeUploadPiece 
 import { knowledgeBytes, previewKnowledge } from "./server/knowledge";
 import { getLinkPreview } from "./server/link-preview";
 import { subscribe, watch, type LiveHint } from "./server/live";
+import { macUpdateFeed } from "./server/mac-updates";
 import {
   bearer,
   copyCodeResponse,
@@ -162,7 +163,16 @@ app.get(PRONTO_MAC_DOWNLOAD_PATH, async (c) => {
   c.header("Cache-Control", "no-store");
   return c.redirect(await macInstaller(), 307);
 });
-app.get(PRONTO_MAC_FEED_PATH, (c) => c.redirect(PRONTO_MAC_APPCAST_URL, 307));
+// Shipped Rust clients use fetch_bytes (ureq's default user agent). The original
+// Sparkle bundle shares this URL but requires its own signed feed and identity.
+const macFeedPath = "/download/mac.xml";
+app.get(PRONTO_MAC_FEED_PATH, (c) => {
+  c.header("Cache-Control", "private, no-store");
+  c.header("Vary", "User-Agent");
+  const desktop = /^ureq\/\d+\.\d+\.\d+$/u.test(c.req.header("User-Agent") ?? "");
+  return c.redirect(desktop ? macFeedPath : PRONTO_MAC_APPCAST_URL, 307);
+});
+app.get(macFeedPath, () => macUpdateFeed());
 
 // ---------------------------------------------------------------------------
 // Public Docs & Agents Pages

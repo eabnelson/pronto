@@ -17,7 +17,7 @@ On the web, open **Settings → Native apps** for the Mac download and the TestF
 ## Updating Pronto
 
 - **Web.** Reload [Pronto](/) to load the current client.
-- **Mac.** [Download the latest signed and notarized installer](/download). Quit Pronto, open the disk image and drag Pronto into Applications. Older installations may check a separate update feed. If the app reports that it is current, compare its version with the [latest Mac release](https://github.com/eabnelson/pronto/releases/latest).
+- **Mac.** Stable Pronto for Mac checks for updates automatically at launch. Save any drafts, then select **Update** in the sidebar or **Update & restart** in Settings. If you use the older Sparkle app or the update does not appear after relaunching, [download the latest signed and notarized installer](/download). Quit Pronto, open the disk image and drag Pronto into Applications.
 - **iPhone and iPad.** Open TestFlight and choose **Update** for Pronto, or enable automatic updates there. Build 2005 adds the [Share Extension](#share-from-iphone-or-ipad).
 - **Cloud.** The [Zo adapter updates separately](/docs#cloud-updates). One owner can update the Cloud for all its members.
 

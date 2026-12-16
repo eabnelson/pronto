@@ -135,6 +135,14 @@ describe("Hono web host routes", () => {
       expect(check.mock.calls[1]?.[1]?.method).toBe("HEAD");
       const feed = await app.request("/download/appcast.xml");
       expect(feed.headers.get("location")).toBe("https://downloads.pronto.ooo/mac/appcast.xml");
+      expect(feed.headers.get("cache-control")).toContain("no-store");
+      const sparkle = await app.request("/download/appcast.xml", { headers: { "User-Agent": "Pronto/2004 Sparkle/2" } });
+      expect(sparkle.headers.get("location")).toBe(feed.headers.get("location"));
+      const desktop = await app.request("/download/appcast.xml", { headers: { "User-Agent": "ureq/3.6.0" } });
+      expect(desktop.status).toBe(307);
+      expect(desktop.headers.get("location")).toBe("/download/mac.xml");
+      expect(desktop.headers.get("vary")).toContain("User-Agent");
+      expect(desktop.headers.get("cache-control")).toContain("no-store");
     } finally {
       check.mockRestore();
     }
