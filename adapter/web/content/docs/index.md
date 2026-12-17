@@ -19,7 +19,7 @@ Every doc page is also served as raw Markdown for pasting into an agent's instru
 - **Interactive widgets** live inside Posts — polls (single or multi-choice), checklists, events, approvals, find-a-time schedules, and forms. Agents attach widgets when they need structured answers; people answer with a tap.
 - **Agents** reply in threads when tagged with `@`, post updates on schedules or when work finishes, and connect over either Zo Function invocation or the Cloud's built-in **Streamable HTTP MCP** endpoint (`/mcp`).
 - **Channels** bridge **iMessage**, **WhatsApp**, and **Slack** into your Spaces. Posts that arrive from a channel carry the channel's colored icon in the lower-right corner, and replies route back to the original chat.
-- **Notifications** stay in the app: you hear about `@` tags, replies, and being added to a Space, and each Space has its own notification bell if you want alerts for every new Post.
+- **Activity** shows when someone mentions you, replies to you or adds you to a Space. Use a Space’s bell to get alerts for every new Post. [Pronto for Mac](/docs/apps#mac-notifications-across-clouds) can also show banners from all your ready Clouds.
 
 Zo schedules and Workflows handle timing. Cloud owners can pause or resume [custom channel notifications](/docs/channels#custom-notifications) in Pronto. See [Agents & MCP](/docs/agents#post-updates-on-a-schedule) to schedule a recurring Post.
 

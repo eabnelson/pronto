@@ -29,7 +29,9 @@ Starting with 0.1.2014, Pronto for Mac checks Activity in every ready Zo Cloud o
 
 Each banner names the Cloud. Click it to switch there and open the thread, Space or Activity entry. The Cloud picker shows unread counts for each Cloud, and the Dock badge combines them. Existing unread items count toward the badges without sending a burst of banners when you launch Pronto.
 
-Closing the window keeps notifications running. Quitting Pronto stops them until you reopen it.
+Starting with 0.1.2015, the selected Cloud updates live while the Pronto window is visible and focused. When you switch to another app, hide Pronto or close its window, Pronto checks on the hour. It also checks other ready Clouds on the hour. Background alerts can take up to an hour to appear.
+
+To catch up sooner, bring Pronto to the foreground and select the Cloud you want to refresh. Quitting Pronto stops notifications until you reopen it.
 
 ## If a post or reply is interrupted
 

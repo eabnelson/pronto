@@ -43,6 +43,12 @@ Pronto reuses the Space already linked to a conversation. For a new chat, the pa
 - **Trigger matching** — messages match `@tag`, `#tag`, or `tag:` (case-insensitive). In 1:1 chats, you can optionally respond without requiring the tag (`dmWithoutTag`).
 - **Proactive messages from agents** — agents can also send updates or reminders into a bound channel chat using the `pronto_channel_send` MCP tool (controlled per chat by its notification toggle).
 
+## When replies arrive
+
+With an updated Cloud and Pronto for Mac 0.1.2015 or later, idle iMessage and WhatsApp relays check for outgoing messages on the hour. A reply can appear in the Pronto thread up to an hour before it reaches the chat, even when the relay appears online.
+
+An idle local agent can also take up to an hour to pick up a request. On the same Mac, an updated relay and runner connected to the same Cloud can wake each other when a message triggers the agent or the agent finishes a reply. On separate machines, each step can wait until the next hour. Slack’s Events API connects directly to the Cloud and skips the Mac relay.
+
 ## Custom notifications
 
 Open a channel and look under **Custom notifications** for reminders and recaps set up by a Zo automation. Cloud owners can select **Active** to pause a notification or **Paused** to resume it. Pausing skips deliveries that use that notification’s ID. The Zo schedule keeps running, and other messages can still arrive.

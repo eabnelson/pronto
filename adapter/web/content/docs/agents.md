@@ -48,6 +48,8 @@ pronto-agent connect \
 
 Choose `claude`, `gemini` or `codex` for `--runtime`. On Linux, omit `--install` and use `pronto-agent run <agent-id>` in the foreground.
 
+With an updated Cloud and runner, an idle local agent checks for work on the hour. A mention can wait up to an hour even when the agent appears online. The runner checks more often while it’s busy and for a minute afterward. If you asked in iMessage or WhatsApp, [delivery back to the chat](/docs/channels#when-replies-arrive) can take another hour.
+
 New local agents default to **Zo owner access**. Setup verifies your personal Zo CLI sign-in. Only direct Pronto posts and replies from the owner who added the agent can use that access. The agent can administer Cloud resources, including editing and deploying Functions. Everyone who can read the Space can see the response.
 
 With owner access enabled, Codex and Claude start a fresh session for each request from someone else and for every channel message, including your own. Gemini owner runners decline these requests. Uncheck **Zo owner access** or add `--access contained` to keep every request contained. Existing runners keep their previous access until you configure them. See [local setup](/agent-setup.md#codex) for profile selection and upgrades.
