@@ -71,12 +71,19 @@ pub struct DesktopNotification {
 pub type ClickHandler = Arc<dyn Fn(Destination) + Send + Sync>;
 
 pub trait DesktopNotifier: Send + Sync {
+    fn is_active(&self) -> Option<bool> {
+        None
+    }
     fn deliver(&self, notification: DesktopNotification);
     fn set_badge_count(&self, count: usize);
     fn set_click_handler(&self, handler: ClickHandler);
 }
 
 static NOTIFIER: OnceLock<Arc<dyn DesktopNotifier>> = OnceLock::new();
+
+pub(crate) fn is_active() -> Option<bool> {
+    NOTIFIER.get()?.is_active()
+}
 
 pub fn register_notifier(notifier: Arc<dyn DesktopNotifier>) {
     let _ = NOTIFIER.set(notifier);

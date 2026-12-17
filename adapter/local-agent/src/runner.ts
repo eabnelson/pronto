@@ -1,10 +1,5 @@
-import {
-  agentConfigPath,
-  loadThreadSessions,
-  saveAgentConfig,
-  saveThreadSession,
-  type AgentConfig,
-} from "./config";
+import { IdleChecks } from "../../idle";
+import { agentConfigPath, loadThreadSessions, saveAgentConfig, saveThreadSession, type AgentConfig } from "./config";
 import { runAgentTurn, type TurnAttachment } from "./runtimes";
 import { routeTurn, verifyOwnerProfile } from "./owner";
 
@@ -28,6 +23,7 @@ export type PollTurn = {
 };
 
 export type PollResponse = {
+  hourly?: boolean;
   ok: boolean;
   workspaceId: string;
   workspaceName: string;
@@ -61,6 +57,7 @@ export async function pollOnce(config: AgentConfig, claim = true): Promise<PollR
       model: config.model ?? undefined,
       cwd: config.cwd,
       claim,
+      hourly: claim,
     }),
     signal: AbortSignal.timeout(20_000),
   });
@@ -100,6 +97,7 @@ export async function completeTurn(
 
 export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string): Promise<void> {
   let config = { ...initialConfig };
+  const checks = new IdleChecks(config.endpoint);
   const configPath = agentConfigPath(config.id);
   const controller = new AbortController();
   const inFlight = new Set<string>();
@@ -165,6 +163,7 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
           }).catch((submitErr) => log(config, `Failed to report failure: ${String(submitErr)}`));
         } finally {
           inFlight.delete(turn.turnId);
+          if (turn.channelId) checks.wake();
         }
       });
     threadLocks.set(turn.rootId, run);
@@ -174,8 +173,13 @@ export async function runLoop(initialConfig: AgentConfig, cliEntryPath: string):
 
   let lastActivityAt = Date.now();
   while (!stopping) {
+    if (!inFlight.size && !checks.due()) {
+      await sleep(IDLE_POLL_MS, controller.signal);
+      continue;
+    }
     try {
       const polled = await pollOnce(config, true);
+      checks.checked(polled.hourly, polled.turns.length > 0 || inFlight.size > 0);
       // Sync remote settings changed from Web / Mac / iOS.
       let changed = false;
       if (!config.zoOwner && polled.agent.model && polled.agent.model !== config.model) {

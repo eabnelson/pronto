@@ -1,7 +1,7 @@
-//! Inactive Clouds use the same authenticated change hints as the foreground,
+//! Inactive Clouds check Activity on the hour without holding a stream open,
 //! but never mutate the selected feed, navigation, snapshots or outbox.
 use super::{NOTIFIER, State, link};
-use feed_client::live::{self, Event, Updates};
+use feed_client::live::{self, Updates};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,8 +34,7 @@ pub(super) fn watch(s: &mut State) {
                 updates: Updates::default(),
             },
         );
-        listen(s, &key);
-        // Also establish a baseline when the stream takes a long time to open.
+        // Seed the inbox silently before its first hourly check.
         schedule(s, &key, live::BURST_MS);
     }
 }
@@ -43,41 +42,6 @@ pub(super) fn watch(s: &mut State) {
 fn current<'a>(s: &'a mut State, key: &Arc<str>) -> Option<&'a mut Updates> {
     let watch = s.desktop_notify.watches.get_mut(key.as_ref())?;
     Arc::ptr_eq(&watch.key, key).then_some(&mut watch.updates)
-}
-
-fn listen(s: &mut State, key: &Arc<str>) {
-    let Some(net) = &s.net else { return };
-    let handle = net.handle.clone();
-    let name = key.clone();
-    let stream = live::subscribe(&net.server, key, move |event| {
-        if matches!(event, Event::Typing) {
-            return;
-        }
-        let key = name.clone();
-        handle.update_if(move |s, _| {
-            let Some(updates) = current(s, &key) else {
-                return false;
-            };
-            match event {
-                Event::Opened(_) => {
-                    updates.connected = true;
-                    schedule(s, &key, live::BURST_MS);
-                }
-                Event::Changed => schedule(s, &key, live::BURST_MS),
-                Event::Closed => {
-                    let connected = updates.connected;
-                    updates.connected = false;
-                    updates.stream = None;
-                    schedule(s, &key, if connected { 1000 } else { live::FALLBACK_MS });
-                }
-                Event::Typing => {}
-            }
-            false
-        });
-    });
-    if let Some(updates) = current(s, key) {
-        updates.stream = stream;
-    }
 }
 
 fn schedule(s: &mut State, key: &Arc<str>, delay: i64) {
@@ -90,11 +54,18 @@ fn schedule(s: &mut State, key: &Arc<str>, delay: i64) {
     let name = key.clone();
     let wait = rune::task::spawn_after(
         "notification-refresh",
-        Duration::from_millis((due - now) as u64),
+        // Native timers hold a worker until they fire. Release abandoned watches
+        // within a minute even if their next check is an hour away.
+        Duration::from_millis((due - now).min(60_000) as u64),
         move || {
             handle.update_if(move |s, _| {
                 if current(s, &name).is_some_and(|u| u.take_wake(delay, due)) {
-                    read(s, name);
+                    let remaining = due - link::now_ms();
+                    if remaining > 0 {
+                        schedule(s, &name, remaining);
+                    } else {
+                        read(s, name);
+                    }
                 }
                 false
             });
@@ -123,9 +94,6 @@ fn read(s: &mut State, key: Arc<str>) {
         return;
     };
     updates.begin();
-    if updates.stream.is_none() {
-        listen(s, &key);
-    }
     let Some(net) = &s.net else { return };
     let handle = net.handle.clone();
     let request = feed_client::notification_page_request(&key);
@@ -142,7 +110,7 @@ fn read(s: &mut State, key: Arc<str>) {
                 return false;
             };
             updates.finish();
-            let delay = updates.delay(page.is_some(), false);
+            let delay = link::until_next_hour(link::now_ms());
             let before = s.desktop_notify.unread(&key);
             if let Some(notifier) = NOTIFIER.get() {
                 if denied {

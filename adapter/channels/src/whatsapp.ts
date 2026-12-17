@@ -5,6 +5,7 @@
  * - Enriches contact names from WhatsApp pushName & group participant metadata
  * - Delivers outbox replies and edited image/file attachments back to WhatsApp
  */
+import { IdleChecks } from "../../idle";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -54,6 +55,7 @@ export async function runWhatsAppRelay(cfg: ChannelConfig): Promise<void> {
   const authDir = join(configDir(), `wa-auth-${cfg.id}`);
   mkdirSync(authDir, { recursive: true, mode: 0o700 });
 
+  const checks = new IdleChecks(cfg.endpoint);
   let latestQr: string | null = null;
   let ownerSynced = false;
   let stopping = false;
@@ -235,6 +237,7 @@ export async function runWhatsAppRelay(cfg: ChannelConfig): Promise<void> {
             attachments,
           });
           if (res.triggered) {
+            checks.wake();
             console.log(`[whatsapp] Triggered turn ${res.turnId} in "${chatTitle}"`);
           }
         })().catch((err) => console.error("[whatsapp] Ingest failed:", err));
@@ -255,9 +258,14 @@ export async function runWhatsAppRelay(cfg: ChannelConfig): Promise<void> {
 
   while (!stopping) {
     try {
+      if (!latestQr && !checks.due()) {
+        await new Promise((r) => setTimeout(r, 2_500));
+        continue;
+      }
       const ownerContact = !ownerSynced ? getOwnerContact() : null;
       const polled = await pollChannel(cfg.endpoint, cfg.token, {
         hostName: cfg.hostName,
+        hourly: true,
         whatsappQr: latestQr,
         ownerHandles: ownerContact ? [ownerContact] : undefined,
       });
@@ -289,6 +297,7 @@ export async function runWhatsAppRelay(cfg: ChannelConfig): Promise<void> {
         }
         await ackOutbox(cfg, results);
       }
+      checks.checked(polled.hourly, polled.outbox.length > 0);
     } catch (err) {
       console.error("[whatsapp] Poll error:", err instanceof Error ? err.message : err);
     }

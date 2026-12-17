@@ -533,6 +533,13 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       `create index chat_presence_expiry on chat_presence (expires_at)`,
     ],
   },
+  {
+    name: "0020-hourly-checks",
+    statements: [
+      "alter table external_agent add column hourly boolean not null default false",
+      "alter table channel add column hourly boolean not null default false",
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

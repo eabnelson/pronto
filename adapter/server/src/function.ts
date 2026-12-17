@@ -237,6 +237,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
         model?: string;
         cwd?: string;
         claim?: boolean;
+        hourly?: boolean;
       };
       const polled = await server.pollExternalAgent(agent.id, body);
       if (!polled) return reply(404, { ok: false, message: "Agent no longer exists." });
@@ -244,6 +245,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
         ok: true,
         workspaceId: CONFIG.workspaceId,
         workspaceName: CONFIG.workspaceName,
+        hourly: body.hourly === true,
         agent: {
           id: polled.agent.id,
           name: polled.agent.display_name,
@@ -287,6 +289,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
       const channel = bearer ? await server.authenticateChannel(bearer) : null;
       if (!channel) return reply(401, { ok: false, message: "Invalid or revoked channel token." });
       const body = (await request.json().catch(() => ({}))) as {
+        hourly?: boolean;
         hostName?: string | null;
         whatsappQr?: string | null;
         teamName?: string | null;
@@ -306,6 +309,7 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
         ok: true,
         workspaceId: CONFIG.workspaceId,
         workspaceName: CONFIG.workspaceName,
+        hourly: body.hourly === true,
         channel: {
           id: polled.channel.id,
           kind: polled.channel.kind,

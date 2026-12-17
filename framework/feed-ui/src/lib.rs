@@ -3520,6 +3520,8 @@ pub fn run_named(config: Config, layout: Layout, title: &'static str) {
 fn launch(config: Config, spec: AppSpec<State>, layout: Layout) {
     let mut app = App::new(spec)
         .standard_menus()
+        .on_focus(link::focus)
+        .on_visibility(link::visibility)
         .on_key_capture(shell::handle_key);
     for (id, title, menu, chord, action) in [
         (

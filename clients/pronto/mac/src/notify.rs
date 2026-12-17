@@ -189,6 +189,18 @@ pub fn install_mac_notifications() {
     }
 
     impl DesktopNotifier for MacNotifier {
+        fn is_active(&self) -> Option<bool> {
+            // A background launch need not generate a focus transition.
+            let _main = objc2::MainThreadMarker::new()?;
+            // SAFETY: query NSApplication on the AppKit main thread.
+            unsafe {
+                let cls = AnyClass::get(c"NSApplication")?;
+                let app: *mut AnyObject = msg_send![cls, sharedApplication];
+                let active: Bool = msg_send![app, isActive];
+                Some(active.as_bool())
+            }
+        }
+
         fn deliver(&self, note: DesktopNotification) {
             Self::ensure_setup();
             run_on_main(move || {

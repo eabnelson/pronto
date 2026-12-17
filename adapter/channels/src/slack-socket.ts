@@ -2,6 +2,7 @@
  * Optional Slack Socket Mode relay for environments that prefer an outbound WebSocket
  * over configuring the cloud Slack Events API webhook on Zo Feed server.
  */
+import { IdleChecks } from "../../idle";
 import { ackOutbox, ingestMessage, pollChannel, type ChannelConfig, type ContactPayload } from "./client";
 
 async function slackApi<T>(token: string, method: string, body?: Record<string, unknown>): Promise<T> {
@@ -30,6 +31,7 @@ export async function runSlackSocketRelay(cfg: ChannelConfig): Promise<void> {
   if (!open.ok || !open.url) throw new Error(`Slack Socket Mode failed: ${open.error || "no url"}`);
 
   console.log(`[slack] Connected Socket Mode for team "${authInfo.team ?? "Slack"}" -> ${cfg.endpoint}`);
+  const checks = new IdleChecks(cfg.endpoint);
   const ws = new WebSocket(open.url);
 
   ws.addEventListener("message", (event) => {
@@ -81,7 +83,7 @@ export async function runSlackSocketRelay(cfg: ChannelConfig): Promise<void> {
         phone: p.phone ?? null,
         avatarUrl: p.image_192 ?? null,
       };
-      await ingestMessage(cfg, {
+      const result = await ingestMessage(cfg, {
         externalChatId: ev.channel,
         chatTitle: ev.channel_type === "im" ? sender.displayName || ev.user : `Slack #${ev.channel}`,
         isGroup: ev.channel_type !== "im",
@@ -91,6 +93,7 @@ export async function runSlackSocketRelay(cfg: ChannelConfig): Promise<void> {
         sender,
         slackBotUserId: authInfo.user_id ?? null,
       });
+      if (result.triggered) checks.wake();
     })().catch((err) => console.error("[slack] Event error:", err));
   });
 
@@ -104,7 +107,12 @@ export async function runSlackSocketRelay(cfg: ChannelConfig): Promise<void> {
 
   while (!stopping) {
     try {
+      if (!checks.due()) {
+        await new Promise((r) => setTimeout(r, 2_500));
+        continue;
+      }
       const polled = await pollChannel(cfg.endpoint, cfg.token, {
+        hourly: true,
         hostName: cfg.hostName,
         teamName: authInfo.team ?? null,
       });
@@ -120,6 +128,7 @@ export async function runSlackSocketRelay(cfg: ChannelConfig): Promise<void> {
         }
         await ackOutbox(cfg, results);
       }
+      checks.checked(polled.hourly, polled.outbox.length > 0);
     } catch (err) {
       console.error("[slack] Poll error:", err instanceof Error ? err.message : err);
     }

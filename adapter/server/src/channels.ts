@@ -24,6 +24,7 @@ export type ChannelRow = {
   created_at: string;
   updated_at: string;
   last_seen_at: string | null;
+  hourly?: boolean;
 };
 
 export type ChannelContactRow = {
@@ -186,8 +187,10 @@ export const VALID_CHANNEL_KINDS = new Set<ChannelKind>(["imessage", "whatsapp",
 
 export const CHANNEL_ONLINE_MS = 45_000;
 
-export function recentHeartbeat(at: string | null): boolean {
-  return !!at && Date.now() - Date.parse(at) < CHANNEL_ONLINE_MS;
+// An opted-in runner checks at the top of the hour. Allow a small cold-start grace period.
+export const HOURLY_HEARTBEAT_MS = 62 * 60_000;
+export function recentHeartbeat(at: string | null, hourly = false): boolean {
+  return !!at && Date.now() - Date.parse(at) < (hourly ? HOURLY_HEARTBEAT_MS : CHANNEL_ONLINE_MS);
 }
 
 export function isChannelOnline(row: ChannelRow): boolean {
@@ -196,7 +199,7 @@ export function isChannelOnline(row: ChannelRow): boolean {
     const token = typeof row.config?.botToken === "string" ? row.config.botToken.trim() : "";
     return token.length > 0;
   }
-  return recentHeartbeat(row.last_seen_at);
+  return recentHeartbeat(row.last_seen_at, row.hourly);
 }
 
 export function channelStatus(row: ChannelRow): ChannelSummary["status"] {

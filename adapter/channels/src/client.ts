@@ -45,6 +45,7 @@ export type OutboxItem = {
 };
 
 export type PollResult = {
+  hourly?: boolean;
   ok: boolean;
   workspaceId: string;
   workspaceName: string;
@@ -98,6 +99,7 @@ export async function pollChannel(
   endpoint: string,
   token: string,
   report: {
+    hourly?: boolean;
     hostName?: string;
     whatsappQr?: string | null;
     teamName?: string | null;

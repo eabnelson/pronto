@@ -37,6 +37,7 @@ import {
   extractChannelRecap,
   fetchSlackUserContact,
   isChannelOnline,
+  HOURLY_HEARTBEAT_MS,
   isSyntheticOwnerHandle,
   matchChannelTrigger,
   normalizeContactHandle,
@@ -151,6 +152,7 @@ export type ExternalAgentRow = {
   created_at: string;
   updated_at: string;
   last_seen_at: string | null;
+  hourly?: boolean;
 };
 export type ExternalAgentSummary = {
   id: string;
@@ -233,7 +235,10 @@ function generateChannelToken(): string {
 function isOnlineExternal(agent: ExternalAgentRow): boolean {
   if (agent.paused || !agent.last_seen_at) return false;
   const age = Date.now() - Date.parse(agent.last_seen_at);
-  return age >= -60_000 && age <= (agent.runtime === "muse" ? 24 * 60 * 60_000 : EXTERNAL_AGENT_ONLINE_MS);
+  return (
+    age >= -60_000 &&
+    age <= (agent.runtime === "muse" ? 24 * 60 * 60_000 : agent.hourly ? HOURLY_HEARTBEAT_MS : EXTERNAL_AGENT_ONLINE_MS)
+  );
 }
 
 type Role = "editor" | "viewer";
@@ -451,7 +456,7 @@ const EXTERNAL_AGENTS_SQL = `select coalesce(json_agg(json_build_object(
     'id', id, 'display_name', display_name, 'description', description, 'runtime', runtime,
     'model', model, 'avatar', avatar, 'machine_name', machine_name, 'cwd', cwd,
     'access_mode', access_mode, 'paused', paused, 'created_by', created_by,
-    'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
+    'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at, 'hourly', hourly
   ) order by lower(display_name), id), '[]') from external_agent`;
 
 // Only omit bytes when this exact Space's image is already on this Function
@@ -467,13 +472,13 @@ const SPACES_SQL = `select coalesce(json_agg(json_build_object(
 // A relay can change its status without posting. Only the unscoped feed shows
 // channels. Read their heartbeats without fetching their contacts or messages.
 type RelayState = {
-  heartbeats: [id: string, seen: string | null, host: string | null, settings: string][];
+  heartbeats: [id: string, seen: string | null, host: string | null, settings: string, hourly: boolean][];
   hasContacts: boolean;
 };
 const RELAY_STATE_SQL = `'relays', json_build_object(
   'heartbeats', coalesce((select json_agg(json_build_array(
     id, case when not paused and kind <> 'slack' then last_seen_at end, host_name,
-    md5(json_build_array(config->'teamName', config->'whatsappQr')::text)
+    md5(json_build_array(config->'teamName', config->'whatsappQr')::text), hourly
   ) order by id) from channel), '[]'),
   'hasContacts', exists(select 1 from channel_contact)
 ),`;
@@ -2545,7 +2550,7 @@ export function createServer(deps: {
       },
       {
         sql: `select coalesce(json_agg(json_build_object('id', t.id, 'agent_id', t.agent_id,
-                'runtime', e.runtime, 'age', extract(epoch from now() - t.created_at)
+                'runtime', e.runtime, 'hourly', e.hourly, 'age', extract(epoch from now() - t.created_at)
               ) order by t.created_at, t.id), '[]')::text as data
               from agent_turn t left join external_agent e on e.id = t.agent_id
               where t.status = 'running' and t.delivery = 'pull'`,
@@ -2563,14 +2568,16 @@ export function createServer(deps: {
         channel_chat_id: string | null;
         reply_to_external_id: string | null;
       }[],
-      { id: string; agent_id: string; runtime: ExternalAgentRuntime | null; age: number }[],
+      { id: string; agent_id: string; runtime: ExternalAgentRuntime | null; hourly: boolean; age: number }[],
     ];
     for (const turn of pullRunning) {
       if (!turn.runtime) {
         await failTurn(turn.id, null, "agent_removed");
         continue;
       }
-      const deadline = turn.runtime === "muse" ? MUSE_TURN_DEADLINE_SECONDS : LOCAL_TURN_DEADLINE_SECONDS;
+      // Keep the normal execution budget after waiting up to one full check interval.
+      const deadline =
+        turn.runtime === "muse" ? MUSE_TURN_DEADLINE_SECONDS : LOCAL_TURN_DEADLINE_SECONDS + (turn.hourly ? 3600 : 0);
       if (turn.age > deadline) await failTurn(turn.id, null, "timed_out");
     }
     if (!runner || !running.length) return;
@@ -4035,9 +4042,9 @@ export function createServer(deps: {
       [...ctx.unseen.values()],
       ctx.tags.tags,
       ctx.isOwner &&
-        ctx.relays?.heartbeats.map(([id, at, host, settings]) => [
+        ctx.relays?.heartbeats.map(([id, at, host, settings, hourly]) => [
           id,
-          recentHeartbeat(at) ? "online" : at,
+          recentHeartbeat(at, hourly) ? "online" : at,
           host,
           settings,
         ]),
@@ -4417,7 +4424,13 @@ export function createServer(deps: {
    */
   async function pollExternalAgent(
     agentId: string,
-    report: { machineName?: string | null; model?: string | null; cwd?: string | null; claim?: boolean } = {},
+    report: {
+      machineName?: string | null;
+      model?: string | null;
+      cwd?: string | null;
+      claim?: boolean;
+      hourly?: boolean;
+    } = {},
   ): Promise<{ agent: ExternalAgentRow; turns: PullTurn[] } | null> {
     const machine =
       typeof report.machineName === "string" && report.machineName.trim()
@@ -4431,7 +4444,7 @@ export function createServer(deps: {
     const [agent, turns] = (await deps.db.run([
       {
         sql: `update external_agent
-              set last_seen_at = now(),
+              set last_seen_at = now(), hourly = $5,
                   machine_name = coalesce(machine_name, $2),
                   model = coalesce(model, $3),
                   cwd = coalesce(cwd, $4)
@@ -4442,7 +4455,7 @@ export function createServer(deps: {
                 'access_mode', access_mode, 'paused', paused, 'created_by', created_by,
                 'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at
               )::text as data`,
-        params: [agentId, machine, model, cwd],
+        params: [agentId, machine, model, cwd, report.hourly === true],
       },
       {
         sql: `with oldest as (
@@ -4579,7 +4592,7 @@ export function createServer(deps: {
                   'agent_id', agent_id, 'fallback_agent_id', fallback_agent_id,
                   'dm_without_tag', dm_without_tag, 'paused', paused, 'host_name', host_name,
                   'config', config, 'created_by', created_by, 'created_at', created_at,
-                  'updated_at', updated_at, 'last_seen_at', last_seen_at
+                  'updated_at', updated_at, 'last_seen_at', last_seen_at, 'hourly', hourly
                 ) order by created_at, id), '[]') from channel),
                 'chats', (select coalesce(json_agg(json_build_object(
                   'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
@@ -5231,6 +5244,7 @@ export function createServer(deps: {
       whatsappQr?: string | null;
       teamName?: string | null;
       ownerHandles?: ChannelContactInput[] | undefined;
+      hourly?: boolean;
     } = {},
   ): Promise<{ channel: ChannelRow; outbox: ChannelOutboxItem[] } | null> {
     const hostName =
@@ -5253,7 +5267,7 @@ export function createServer(deps: {
     const [channel, items, matches] = (await deps.db.run([
       {
         sql: `update channel
-              set last_seen_at = now(),
+              set last_seen_at = now(), hourly = $4,
                   host_name = coalesce($2, host_name),
                   config = config || $3::jsonb
               where id = $1
@@ -5264,7 +5278,7 @@ export function createServer(deps: {
                 'config', config, 'created_by', created_by, 'created_at', created_at,
                 'updated_at', updated_at, 'last_seen_at', last_seen_at
               )::text as data`,
-        params: [channelId, hostName, JSON.stringify(configPatch)],
+        params: [channelId, hostName, JSON.stringify(configPatch), report.hourly === true],
       },
       {
         sql: `select coalesce(json_agg(json_build_object(

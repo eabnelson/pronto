@@ -59,6 +59,8 @@ pub struct Net {
     pub(crate) generation: u64,
     /// Bumped by each server search.
     search_seq: u64,
+    idle: Idle,
+    stream_epoch: u64,
     /// Optimistic actions in flight; local overrides stay until a read after them completes.
     pending_actions: usize,
     typing_sent: i64,
@@ -83,6 +85,8 @@ impl Net {
             session: None,
             generation: 0,
             search_seq: 0,
+            idle: Idle::default(),
+            stream_epoch: 0,
             pending_actions: 0,
             typing_sent: 0,
             typing_epoch: 0,
@@ -294,6 +298,10 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
 fn open_workspace(s: &mut State) {
     let Some(net) = &mut s.net else { return };
     crate::outbox::open(net, s.layout.name());
+    if let Some(active) = crate::desktop_notify::is_active() {
+        net.idle.blurred = !active;
+        net.idle.transition(now_ms());
+    }
     listen(net);
     if s.feed.is_none()
         && s.layout.page == crate::HomePage::Latest
@@ -587,12 +595,80 @@ fn waiting_for_agent(s: &State) -> bool {
                 && (running(&thread.root) || thread.replies.iter().any(running)))
 }
 
+pub(crate) fn until_next_hour(now: i64) -> i64 {
+    3_600_000 - now.rem_euclid(3_600_000)
+}
+
+#[derive(Default)]
+struct Idle {
+    blurred: bool,
+    hidden: bool,
+    next_check: Option<i64>,
+}
+
+impl Idle {
+    // Focus and visibility can arrive in either order.
+    fn transition(&mut self, now: i64) -> bool {
+        let idle = self.blurred || self.hidden;
+        if idle == self.next_check.is_some() {
+            return false;
+        }
+        self.next_check = idle.then(|| now + until_next_hour(now));
+        true
+    }
+
+    fn defer(&mut self, now: i64) -> Option<i64> {
+        let due = self.next_check?;
+        if now >= due {
+            self.next_check = Some(now + until_next_hour(now));
+            return None;
+        }
+        // Reuse the ordinary timer and bound the lifetime of stale native tasks.
+        Some((due - now).min(live::RECONCILE_MS))
+    }
+}
+
+pub(crate) fn focus(s: &mut State, focused: bool, _: &mut Tx) {
+    if let Some(net) = &mut s.net {
+        net.idle.blurred = !focused;
+        sync_activity(s);
+    }
+}
+
+pub(crate) fn visibility(s: &mut State, visible: bool, _: &mut Tx) {
+    if let Some(net) = &mut s.net {
+        net.idle.hidden = !visible;
+        sync_activity(s);
+    }
+}
+
+fn sync_activity(s: &mut State) {
+    let Some(net) = &mut s.net else { return };
+    if !net.idle.transition(now_ms()) || net.client.id().is_none() {
+        return;
+    }
+    if net.idle.next_check.is_some() {
+        net.stream_epoch += 1;
+        net.client.updates.stream = None;
+        net.client.updates.connected = false;
+        schedule_refresh(s, live::RECONCILE_MS);
+    } else {
+        listen(net);
+        schedule_refresh(s, BURST_MS);
+    }
+}
+
 fn listen(net: &mut Net) {
+    if net.idle.next_check.is_some() {
+        return;
+    }
+    net.stream_epoch += 1;
+    let epoch = net.stream_epoch;
     let generation = net.generation;
     let handle = net.handle.clone();
     net.client.subscribe(&net.server, move |event| {
         handle.update_if(move |s, _| {
-            let Some(net) = s.net.as_mut().filter(|n| n.generation == generation) else {
+            let Some(net) = s.net.as_mut().filter(|n| n.generation == generation && n.stream_epoch == epoch) else {
                 return false;
             };
             match event {
@@ -624,7 +700,7 @@ fn listen(net: &mut Net) {
                         move || {
                             handle.update_if(move |s, _| {
                                 if let Some(net) =
-                                    s.net.as_mut().filter(|n| n.generation == generation)
+                                    s.net.as_mut().filter(|n| n.generation == generation && n.stream_epoch == epoch)
                                 {
                                     listen(net);
                                 }
@@ -663,6 +739,11 @@ fn schedule_refresh(s: &mut State, delay: i64) {
                 if net.client.updates.take_wake(delay, due)
                     && matches!(s.link, Link::Live | Link::Offline(_))
                 {
+                    if net.pending_actions == 0 && !net.client.submissions().iter().any(|item| item.queued)
+                        && let Some(later) = net.idle.defer(now_ms()) {
+                        schedule_refresh(s, later);
+                        return false;
+                    }
                     read_feed(s);
                     if let Route::Thread(id) = s.route.clone() {
                         read_thread(s, &id);
@@ -2248,6 +2329,21 @@ pub fn connect_channel_on_this_mac(s: &mut State, channel_id: &str, kind: &str) 
             }
         });
     });
+}
+
+#[test]
+fn idle_checks_align_and_resume_only_when_visible_and_focused() {
+    let mut idle = Idle { blurred: true, ..Idle::default() };
+    assert!(idle.transition(3_599_000));
+    assert_eq!(idle.defer(3_599_500), Some(500));
+    assert_eq!(idle.defer(3_600_000), None);
+    assert_eq!(idle.next_check, Some(7_200_000));
+    idle.hidden = true;
+    idle.blurred = false;
+    assert!(!idle.transition(3_600_100));
+    idle.hidden = false;
+    assert!(idle.transition(3_600_200));
+    assert_eq!(idle.defer(3_600_200), None);
 }
 
 pub fn now_ms() -> i64 {

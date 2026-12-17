@@ -67,7 +67,7 @@ if [ -d "$ROOT/adapter/channels/src" ] && command -v bun >/dev/null 2>&1; then
   REBUILD_HELPER=0
   if [ ! -x "$HELPER_CACHE" ]; then
     REBUILD_HELPER=1
-  elif find "$ROOT/adapter/channels/src" "$ROOT/adapter/channels/package.json" -newer "$HELPER_CACHE" 2>/dev/null | grep -q .; then
+  elif find "$ROOT/adapter/idle.ts" "$ROOT/adapter/channels/src" "$ROOT/adapter/channels/package.json" -newer "$HELPER_CACHE" 2>/dev/null | grep -q .; then
     REBUILD_HELPER=1
   fi
   if [ "$REBUILD_HELPER" -eq 1 ]; then

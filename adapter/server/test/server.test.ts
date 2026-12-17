@@ -2445,6 +2445,36 @@ describe("local and external MCP agents", () => {
   const readOn = (s: Server, caller: Caller) =>
     s.handle(caller, "cloud.state.read", { mode: "latest" }) as Promise<FeedState>;
 
+  test("hourly clients stay eligible between checks and can claim an older mention", async () => {
+    const { server: s, db } = await createLocalServer({ everywhere: EVERYONE });
+    const { agent } = (await s.handle(alex, "cloud.local_agent.create", {
+      name: "Helper", runtime: "claude",
+    })) as { agent: { id: string; handle: string } };
+    const { channel } = (await s.handle(alex, "cloud.channel.create", {
+      name: "Messages", kind: "imessage", agentId: agent.id,
+    })) as { channel: { id: string; kind: "imessage" } };
+    await s.pollExternalAgent(agent.id, { hourly: true });
+    await s.pollChannel(channel, { hourly: true });
+    const post = await sayOn(s, alex, `@${agent.handle} summarize this`);
+    await db.run([
+      { sql: "update external_agent set last_seen_at = now() - interval '55 minutes'" },
+      { sql: "update channel set last_seen_at = now() - interval '55 minutes'" },
+      { sql: "update agent_turn set created_at = now() - interval '50 minutes'" },
+    ]);
+    const feed = await readOn(s, alex);
+    expect(feed.agents).toContainEqual(expect.objectContaining({ id: agent.id, connectedNow: true }));
+    expect(feed.channels).toContainEqual(expect.objectContaining({ id: channel.id, connectedNow: true }));
+    const poll = await s.pollExternalAgent(agent.id, { hourly: true });
+    expect(poll?.turns.map(t => t.postId)).toEqual([post.id]);
+    await db.run([
+      { sql: "update external_agent set last_seen_at = now() - interval '63 minutes'" },
+      { sql: "update channel set last_seen_at = now() - interval '63 minutes'" },
+    ]);
+    const offline = await readOn(s, alex);
+    expect(offline.agents).toContainEqual(expect.objectContaining({ id: agent.id, connectedNow: false }));
+    expect(offline.channels).toContainEqual(expect.objectContaining({ id: channel.id, connectedNow: false }));
+  });
+
   test("an owner creates a local agent, tags it, and the runner polls and replies with notifications", async () => {
     const { server: s } = await createLocalServer({ everywhere: EVERYONE });
     const created = (await s.handle(alex, "cloud.local_agent.create", {

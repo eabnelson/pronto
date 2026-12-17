@@ -5,6 +5,7 @@
  * - Enriches senders & group participants from macOS Contacts
  * - Polls Zo Feed server outbox and sends text + image/file attachments via Messages.app AppleScript
  */
+import { IdleChecks } from "../../idle";
 import { Database } from "bun:sqlite";
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -353,6 +354,8 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
   process.on("SIGTERM", stop);
 
   let ownerHandles = detectOwnerHandles(db, contacts);
+  const checks = new IdleChecks(cfg.endpoint);
+  let channel: Awaited<ReturnType<typeof pollChannel>>["channel"] | undefined;
   let lastOwnerSyncAt = 0;
 
   console.log(
@@ -379,38 +382,51 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
     );
   }
 
+  async function syncOutbox() {
+    // 1. Poll server heartbeat & outbound delivery queue (sync detected owner handles on start + every 5m).
+    const now = Date.now();
+    let ownerHandlesToSend: ContactPayload[] | undefined;
+    if (now - lastOwnerSyncAt > 5 * 60_000) {
+      ownerHandles = detectOwnerHandles(db, contacts);
+      if (ownerHandles.length > 0) ownerHandlesToSend = ownerHandles;
+      lastOwnerSyncAt = now;
+    }
+    const polled = await pollChannel(cfg.endpoint, cfg.token, {
+      hostName: cfg.hostName,
+      hourly: true,
+      ownerHandles: ownerHandlesToSend,
+    });
+    if (polled.outbox.length > 0) {
+      const results: Array<{ id: string; status: "sent" | "failed"; error?: string }> = [];
+      for (const item of polled.outbox) {
+        try {
+          if (item.text.trim()) {
+            recentKeys.set(`${item.externalChatId}\0${item.text.trim()}`, Date.now());
+          }
+          await sendViaMessagesApp(item);
+          results.push({ id: item.id, status: "sent" });
+          console.log(`[imessage] Delivered outbox ${item.id} -> ${item.externalChatId}`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          results.push({ id: item.id, status: "failed", error: msg });
+          console.error(`[imessage] Delivery failed for ${item.id}: ${msg}`);
+        }
+      }
+      await ackOutbox(cfg, results);
+    }
+
+    channel = polled.channel;
+    checks.checked(polled.hourly, polled.outbox.length > 0);
+  }
+
   while (!stopping) {
     try {
-      // 1. Poll server heartbeat & outbound delivery queue (sync detected owner handles on start + every 5m).
-      const now = Date.now();
-      let ownerHandlesToSend: ContactPayload[] | undefined;
-      if (now - lastOwnerSyncAt > 5 * 60_000) {
-        ownerHandles = detectOwnerHandles(db, contacts);
-        if (ownerHandles.length > 0) ownerHandlesToSend = ownerHandles;
-        lastOwnerSyncAt = now;
+      let fresh = false;
+      if (!channel || checks.due()) {
+        await syncOutbox();
+        fresh = true;
       }
-      const polled = await pollChannel(cfg.endpoint, cfg.token, {
-        hostName: cfg.hostName,
-        ownerHandles: ownerHandlesToSend,
-      });
-      if (polled.outbox.length > 0) {
-        const results: Array<{ id: string; status: "sent" | "failed"; error?: string }> = [];
-        for (const item of polled.outbox) {
-          try {
-            if (item.text.trim()) {
-              recentKeys.set(`${item.externalChatId}\0${item.text.trim()}`, Date.now());
-            }
-            await sendViaMessagesApp(item);
-            results.push({ id: item.id, status: "sent" });
-            console.log(`[imessage] Delivered outbox ${item.id} -> ${item.externalChatId}`);
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            results.push({ id: item.id, status: "failed", error: msg });
-            console.error(`[imessage] Delivery failed for ${item.id}: ${msg}`);
-          }
-        }
-        await ackOutbox(cfg, results);
-      }
+      if (!channel) throw new Error("Missing channel settings");
 
       // 2. Scan new incoming messages since lastRowId.
       const rows = db
@@ -540,6 +556,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
       };
 
       for (const row of rows) {
+        const previousRow = lastRowId;
         lastRowId = Math.max(lastRowId, row.rowid);
         const text = cleanMessageText(row.text) || decodeAttributedBody(row.attributedBody);
         if (!text) continue;
@@ -556,8 +573,20 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           .map((r) => r.id);
 
         const isGroup = participantHandles.length > 1 || row.chatGuid.includes(";+;");
-        if (polled.channel.paused) continue;
-        if (!matchesTagLocally(text, polled.channel.triggerTag, isGroup, polled.channel.dmWithoutTag)) {
+        if (channel.paused || !matchesTagLocally(text, channel.triggerTag, isGroup, channel.dmWithoutTag)) continue;
+        // Confirm cached triggers and pause state before sending any private content.
+        if (!fresh) {
+          try {
+            await syncOutbox();
+            fresh = true;
+          } catch (err) {
+            // The queue may be waking up. Retry this row without swallowing it as an echo.
+            lastRowId = previousRow;
+            recentKeys.delete(`${row.chatGuid}\0${text}`);
+            throw err;
+          }
+        }
+        if (channel.paused || !matchesTagLocally(text, channel.triggerTag, isGroup, channel.dmWithoutTag)) {
           continue;
         }
 
@@ -630,6 +659,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           attachments,
         });
         if (res.triggered) {
+          checks.wake();
           console.log(
             `[imessage] Triggered turn ${res.turnId} in "${chatTitle}" (${res.guestMode ? "guest-contained" : "workspace"}, ${attachments.length} attachment(s))`,
           );
