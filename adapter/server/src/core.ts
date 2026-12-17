@@ -1003,6 +1003,8 @@ export function createServer(deps: {
       return `${name} isn't in this Space, so it wasn't asked. Add it to the Space as an Editor, then tag it again.`;
     if (reason === "viewer_only")
       return `${name} is a Viewer of this Space, and only Editors can reply. Make it an Editor, then tag it again.`;
+    if (reason === "payload_too_large")
+      return `The message to ${name} was too large for Zo. Tag the agent in a new Post with a shorter summary.`;
     if (reason === "not_sent")
       return `Zo Feed couldn't reach ${name}. It may have been removed, or the server may not be allowed to message it.`;
     if (reason === "timed_out") return `${name} didn't answer within ${TURN_DEADLINE_SECONDS / 60} minutes.`;
@@ -2303,10 +2305,13 @@ export function createServer(deps: {
         }
         if (!agents) return;
         let sent: { sessionId: string; messageId: string } | null = null;
+        let failure = "not_sent";
         try {
           sent = await agents.send(agentId, message, last?.session_id ?? null);
         } catch (error) {
-          console.error("agent send failed", agentId, error instanceof Error ? error.message : error);
+          if (error instanceof Error && "code" in error && error.code === "payload_too_large")
+            failure = "payload_too_large";
+          else console.error("agent send failed", agentId, error instanceof Error ? error.message : error);
         }
         await db.run([
           {
@@ -2322,7 +2327,7 @@ export function createServer(deps: {
               sent?.sessionId ?? null,
               sent?.messageId ?? null,
               sent ? "running" : "failed",
-              sent ? null : "not_sent",
+              sent ? null : failure,
             ],
           },
         ]);

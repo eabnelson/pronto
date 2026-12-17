@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { AgentConfig } from "../src/config";
 import { createStdioMcpSession } from "../src/mcp-stdio";
 
@@ -14,6 +14,40 @@ const TEST_CONFIG: AgentConfig = {
   cwd: "/Users/alex/project",
   accessMode: "full",
 };
+
+test("zo_agent_send queues a follow-up and reports an oversized message without retrying", async () => {
+  const out: unknown[] = [];
+  const session = createStdioMcpSession(
+    { ...TEST_CONFIG, zoToken: "example", zoApiOrigin: "https://api.example.test" },
+    { allowZoTools: true, write: (msg) => out.push(msg) },
+  );
+  const error = { code: "payload_too_large", message: "Send less text.", details: { pointer: "/content" } };
+  const request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ error }, { status: 413 }));
+  try {
+    await session.handleMessage({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "zo_agent_send", arguments: { agent_id: "agt_scout", session_id: "session", text: "Hello" } },
+    });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(request.mock.calls[0]?.[1]?.body))).toEqual({
+      action: "zo.agent.send",
+      input: {
+        agent_id: "agt_scout",
+        session_id: "session",
+        priority: "queue",
+        content: [{ type: "text", text: "Hello" }],
+      },
+      options: { version: 1 },
+    });
+    expect(out).toEqual([
+      { jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: error.message }] } },
+    ]);
+  } finally {
+    request.mockRestore();
+  }
+});
 
 describe("stdio MCP SEP-3415 push bridge", () => {
   test("events/list augments remote delivery modes with push", async () => {

@@ -1096,6 +1096,68 @@ describe("agents", () => {
     ]);
   });
 
+  test("a failed Zo follow-up stays in the original session without repeating its reply", async () => {
+    const sends: unknown[] = [];
+    const first = [
+      { seq: 2, kind: "turn_ended", turn_id: "t1", outcome: "completed" },
+      {
+        seq: 2,
+        kind: "response",
+        turn_id: "t1",
+        updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Try the park." } }],
+      },
+      { seq: 1, kind: "input", turn_id: "t1", updates: [{ _meta: { zo: { messageId: "m1" } } }] },
+    ];
+    const followUp = [
+      { seq: 3, kind: "turn_ended", turn_id: "t2", outcome: "failed", reason: "connection_not_ready" },
+      { seq: 3, kind: "input", turn_id: "t2", updates: [{ _meta: { zo: { messageId: "m2" } } }] },
+    ];
+    const agents = zoAgents({
+      async request(_method, _path, body) {
+        const { action } = body as { action: string };
+        if (action === "zo.agent.send") {
+          sends.push(body);
+          return { result: { session_id: "session", message_id: `m${sends.length}` } };
+        }
+        if (action !== "zo.agent_session.history") throw Error("Unexpected request");
+        return { result: { items: sends.length === 1 ? first : [...followUp, ...first], next_cursor: null } };
+      },
+    });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const ask = await say(s, alex, "@scout where should we meet?");
+    const reply = (await read(s)).posts.find((p) => p.parentId === ask.id)!;
+    expect(reply.text).toBe("Try the park.");
+    const next = await say(s, alex, "What time?", { parentId: reply.id });
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toMatchObject({
+      input: { agent_id: "agt_scout", session_id: "session", priority: "queue" },
+      options: { version: 1 },
+    });
+    const posts = (await read(s)).posts;
+    expect(posts.find((p) => p.id === next.id)?.agentReplies?.[0]).toMatchObject({
+      state: "failed",
+      reason: expect.stringContaining("connection not ready"),
+    });
+    expect((await read(s)).posts.filter((p) => p.author.id === scout.id).map((p) => p.id)).toEqual([reply.id]);
+  });
+
+  test("Zo refusing an oversized agent message leaves the Post with an actionable notice", async () => {
+    const agents = zoAgents({
+      async request() {
+        throw Object.assign(new Error("Request refused"), { code: "payload_too_large" });
+      },
+    });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const asked = await say(s, alex, "@scout summarize this thread");
+    const state = await read(s);
+    expect(state.posts).toHaveLength(1);
+    expect(state.posts[0]).toMatchObject({
+      id: asked.id,
+      workState: null,
+      agentReplies: [{ agentId: scout.id, state: "failed", reason: expect.stringContaining("too large") }],
+    });
+  });
+
   test("the next refresh collects an answer started on another Function instance", async () => {
     const agents = localAgents(() => "The answer.");
     const { db, server: writer } = await createLocalServer({ agents, everywhere: EVERYONE });
