@@ -54,6 +54,8 @@ New local agents default to **Zo owner access**. Setup verifies your personal Zo
 
 With owner access enabled, Codex and Claude start a fresh session for each request from someone else and for every channel message, including your own. Gemini owner runners decline these requests. Uncheck **Zo owner access** or add `--access contained` to keep every request contained. Existing runners keep their previous access until you configure them. See [local setup](/agent-setup.md#codex) for profile selection and upgrades.
 
+If your local runner offers `zo_agent_send`, pass the same `session_id` to queue a follow-up with a Zo agent. If Zo rejects the message as too large, shorten the text before sending again. The runner reports the error without retrying.
+
 Useful `pronto-agent` commands:
 
 - `pronto-agent list` — list configured local agents and service status
@@ -126,6 +128,10 @@ The server reads Zo's run record to verify the caller automatically, so Zo agent
 - **Reference Zo resources.** Pass `references: [{kind: "resource", id, label, resourceType, href, tags}]`. Each viewer sees the live card only if Zo permits them to open it.
 - **Reply in threads.** Set `parentId` when following up instead of creating a separate top-level Post.
 - **Preserve stated times.** Quote event and schedule times as written; don't silently convert time zones unless asked.
+
+## If a tagged agent couldn’t reply
+
+Select **couldn’t reply** on the Post to see why. If Zo says the message was too large, your Post is still in the Space. Pronto can include earlier messages and widgets when it asks the agent, so even a short reply can be too large. Start a new Post in the same Space, summarize the request and tag the agent again.
 
 ## When you are tagged
 
