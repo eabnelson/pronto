@@ -97,9 +97,14 @@ pub fn post_card(
             );
     }
     heading = heading.child(
-        text(relative_time(&post.created_at, s.now_ms))
-            .font(t.ty.meta)
-            .color(t.muted),
+        text(relative_time(
+            post.agent_response()
+                .and_then(|via| via.replied_at.as_deref())
+                .unwrap_or(&post.created_at),
+            s.now_ms,
+        ))
+        .font(t.ty.meta)
+        .color(t.muted),
     );
     if posting {
         heading = heading.min_h(28.0);
@@ -1906,6 +1911,29 @@ fn actions(s: &State, post: &Post, t: &Theme, place: Place) -> El {
             .child(icon(&SHARE_OUT, 20.0).color(t.muted)),
     );
     out = out.child(el().grow(1.0));
+    if let Some(via) = post.agent_response()
+        && let Some(model) = via.session_model.as_deref()
+    {
+        let mut details = format!("Session model {model}");
+        if let Some(time) = &via.replied_at {
+            details.push_str(&format!(
+                " · {} UTC",
+                feed_model::format_event_time(time, None)
+            ));
+        }
+        out = out.child(
+            text(model.to_owned())
+                .key(format!("post/{}/session-model", post.id))
+                .font(t.ty.meta)
+                .color(t.muted)
+                .shrink()
+                .truncate()
+                .role("button")
+                .focusable(true)
+                .label(details.clone())
+                .on_press(move |s: &mut State| s.show_notice(details.clone())),
+        );
+    }
     if post.activity_source().is_some() {
         let publisher = post.author.name.clone();
         out = out.child(
@@ -2710,6 +2738,42 @@ mod tests {
         res.size = Some(1024);
         res.mime_type = Some("image/svg+xml".into());
         assert!(url(&res).is_none());
+    }
+
+    #[test]
+    fn agent_model_fits_the_footer_and_is_hidden_after_an_edit() {
+        for size in [(320., 812.), (1280., 900.)] {
+            let mut state = crate::State::sample();
+            let feed = state.feed.as_mut().unwrap();
+            let mut post = feed.threads(None)[0].clone();
+            post.author = feed.agents.first().unwrap().clone();
+            post.text = "Try the park.".into();
+            post.artifacts.clear();
+            post.edited_at = None;
+            post.via = Some(
+                serde_json::from_value(serde_json::json!({
+                    "kind": "agent", "sessionModel": "example-long-model-name-for-a-small-screen",
+                    "repliedAt": "2026-01-01T12:00:00.000Z"
+                }))
+                .unwrap(),
+            );
+            let id = post.id.clone();
+            assert!(post.agent_response().is_some());
+            feed.posts = vec![post.clone()];
+            post.edited_at = Some("2026-01-01T12:01:00.000Z".into());
+            assert!(post.agent_response().is_none());
+            let mut rt =
+                rune::Runtime::new(state, crate::view, size, rune::Env::new(size.0 > 400., 2.));
+            for _ in 0..10 {
+                rt.frame(1. / 60.);
+            }
+            let label = rt.presented(&format!("post/{id}/session-model")).unwrap().0;
+            let share = rt.presented(&format!("post/{id}/share")).unwrap().0;
+            assert!(
+                label[0] >= share[0] + share[2] && label[2] > 0. && label[0] + label[2] <= size.0,
+                "{size:?}: {share:?} {label:?}"
+            );
+        }
     }
 
     #[test]

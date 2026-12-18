@@ -1684,6 +1684,9 @@ export interface CloudPostWorkspaceTag {
 export interface CloudPostVia {
   kind: string;
   label: string | null;
+  /** Zo session metadata captured when the agent's reply was collected. */
+  sessionModel?: string;
+  repliedAt?: string;
   /** For imported Zo activity, the source person, agent or Function and the
    * exact revision it describes. The signed-in publisher remains author. */
   activity?: { sourceId: string; revision: number };

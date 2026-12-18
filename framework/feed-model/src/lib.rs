@@ -285,6 +285,8 @@ pub struct PostVia {
     pub label: Option<String>,
     #[serde(default)]
     pub channel_kind: Option<String>,
+    pub session_model: Option<String>,
+    pub replied_at: Option<String>,
     pub activity: Option<ActivitySource>,
 }
 
@@ -374,6 +376,12 @@ impl Post {
     pub fn byline<'a>(&'a self, feed: Option<&'a FeedState>) -> &'a str {
         self.activity_function()
             .map_or_else(|| self.contributor(feed).name.as_str(), |r| r.label.as_str())
+    }
+
+    pub fn agent_response(&self) -> Option<&PostVia> {
+        self.via
+            .as_ref()
+            .filter(|via| via.kind == "agent" && self.author.is_agent() && self.edited_at.is_none())
     }
 
     pub fn is_reply(&self) -> bool {

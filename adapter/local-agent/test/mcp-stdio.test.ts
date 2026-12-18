@@ -49,6 +49,32 @@ test("zo_agent_send queues a follow-up and reports an oversized message without 
   }
 });
 
+test("zo_agent_send preserves Unicode across blocks and rejects excessive text before sending", async () => {
+  const out: unknown[] = [];
+  const session = createStdioMcpSession(
+    { ...TEST_CONFIG, zoToken: "example", zoApiOrigin: "https://api.example.test" },
+    { allowZoTools: true, write: (msg) => out.push(msg) },
+  );
+  const request = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ result: {} }));
+  const send = (text: string) => session.handleMessage({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "zo_agent_send", arguments: { agent_id: "agt_scout", text } },
+  });
+  try {
+    const text = "x".repeat(99_999) + "🌲end";
+    await send(text);
+    const blocks = JSON.parse(String(request.mock.calls[0]?.[1]?.body)).input.content;
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0].text).toBe("x".repeat(99_999));
+    expect(blocks[1].text).toBe("🌲end");
+    await send("🌲".repeat(300_000));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(out.at(-1)).toMatchObject({ result: { isError: true } });
+  } finally {
+    request.mockRestore();
+  }
+});
+
 describe("stdio MCP SEP-3415 push bridge", () => {
   test("events/list augments remote delivery modes with push", async () => {
     const out: unknown[] = [];

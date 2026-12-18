@@ -1096,6 +1096,22 @@ describe("agents", () => {
     ]);
   });
 
+  test("long threads keep the triggering request and widget state within the Zo text budget", async () => {
+    const agents = localAgents();
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const root = await say(s, alex, "Plan", {
+      widgets: [{ type: "checklist", mode: "shared", title: "Packing", items: [{ id: "a", label: "Boots" }] }],
+    });
+    for (let i = 0; i < 26; i++) await say(s, alex, "x".repeat(4000), { parentId: root.id });
+    const request = "@scout " + "y".repeat(5000) + " summarize the plan";
+    await say(s, alex, request, { parentId: root.id });
+    const prompt = agents.sent[0]!.text;
+    expect(prompt.length).toBeLessThanOrEqual(100_000);
+    expect(prompt).toContain(request);
+    expect(prompt).toContain("Boots");
+    expect(prompt).toContain("FEED:");
+  });
+
   test("a failed Zo follow-up stays in the original session without repeating its reply", async () => {
     const sends: unknown[] = [];
     const first = [
@@ -1136,7 +1152,7 @@ describe("agents", () => {
     const posts = (await read(s)).posts;
     expect(posts.find((p) => p.id === next.id)?.agentReplies?.[0]).toMatchObject({
       state: "failed",
-      reason: expect.stringContaining("connection not ready"),
+      reason: expect.stringContaining("reconnect the account in Zo Connections"),
     });
     expect((await read(s)).posts.filter((p) => p.author.id === scout.id).map((p) => p.id)).toEqual([reply.id]);
   });
@@ -1443,6 +1459,63 @@ describe("agents", () => {
     expect(outcomeFrom(history, ["t1"])).toEqual({ state: "failed", turnId: "t2", reason: "model_error" });
     expect(outcomeFrom(history, ["t1", "t2"])).toEqual({ state: "running" });
     expect(outcomeFrom([], [])).toEqual({ state: "running" });
+  });
+
+  test("a transcript publishes only the final reply, with session model and reply time", async () => {
+    const agents = zoAgents({
+      async request(_method, _path, body) {
+        const { action } = body as { action: string };
+        if (action === "zo.agent.send") return { result: { session_id: "session", message_id: "mine" } };
+        return { result: {
+          session: { model: "example-small", agent: { name: "Backend" } },
+          items: [
+            { kind: "turn_ended", turn_id: "one", outcome: "completed" },
+            { kind: "response", turn_id: "one", updates: [{ sessionUpdate: "agent_message_chunk", content: { text: "fragment" } }] },
+            { kind: "input", turn_id: "one", updates: [{ _meta: { zo: { messageId: "mine" } } }] },
+          ],
+          view: [
+            { kind: "prompt", turn_id: "one", message_id: "mine", text: "private request" },
+            { kind: "reply", turn_id: "one", message_id: "progress", text: "Looking" },
+            { kind: "tool_call", turn_id: "one", output: "private result" },
+            { kind: "reply", turn_id: "one", message_id: "answer", text: "Try the park.", time: "2026-01-01T12:00:00Z" },
+            { kind: "thought", turn_id: "one", text: "private thought" },
+            { kind: "turn_ended", turn_id: "one", outcome: "completed" },
+            { kind: "reply", turn_id: "other", text: "Another request" },
+          ],
+          next_cursor: null,
+        } };
+      },
+    });
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const ask = await say(s, alex, "@scout choose a place");
+    const reply = (await read(s)).posts.find((p) => p.parentId === ask.id)!;
+    expect(reply.text).toBe("Try the park.");
+    expect(reply.author.id).toBe(scout.id);
+    expect(reply.via).toEqual({ kind: "agent", label: null, sessionModel: "example-small", repliedAt: "2026-01-01T12:00:00.000Z" });
+    expect(JSON.stringify(reply)).not.toContain("private ");
+  });
+
+  test("transcript pages join the same reply and never publish a failed or pending turn", async () => {
+    let outcome = "completed";
+    const agents = zoAgents({
+      async request(_method, _path, body) {
+        const { cursor } = (body as { options: { query: { cursor?: string } } }).options.query;
+        const turn_id = "one";
+        const reply = { kind: "reply", turn_id, message_id: "answer" };
+        if (cursor) return { result: { items: [], next_cursor: null, view: [
+          { kind: "prompt", turn_id, message_id: "mine" }, { ...reply, text: "Try " },
+        ] } };
+        return { result: { items: [], next_cursor: "older", view: [
+          { ...reply, text: "the park." },
+          ...(outcome ? [{ kind: "turn_ended", turn_id, outcome, reason: "machine_stopped" }] : []),
+        ] } };
+      },
+    });
+    expect(await agents.outcome("session", [], "mine")).toEqual({ state: "completed", turnId: "one", text: "Try the park." });
+    outcome = "failed";
+    expect(await agents.outcome("session", [], "mine")).toEqual({ state: "failed", turnId: "one", reason: "machine_stopped" });
+    outcome = "";
+    expect(await agents.outcome("session", [], "mine")).toEqual({ state: "running" });
   });
 
   test("a Zo reply belongs to the input message, even across history pages", async () => {
@@ -2711,6 +2784,107 @@ describe("local and external MCP agents", () => {
     await expect(s.handle(alex, "cloud.local_agent.create", selected)).rejects.toThrow();
     await expect(s.handle(alex, "cloud.local_agent.create", { payload: { name: "Helper" }, spaceIds: [home] })).rejects.toThrow();
     expect((await s.handle(alex, "cloud.local_agent.list") as { agents: unknown[] }).agents).toHaveLength(3);
+  });
+
+  test("channel redelivery records one post and sends the saved turn to a fallback once", async () => {
+    const attempts: string[] = [];
+    const agents = localAgents(() => "Done", 0);
+    const send = agents.send;
+    agents.send = async (id, text, session) => {
+      const [pending] = await db.run([{
+        sql: "select to_json(count(*))::text as data from agent_turn where status = 'running' and agent_id = $1",
+        params: [id],
+      }]);
+      attempts.push(id + ":" + pending);
+      if (id === scout.id) throw Object.assign(new Error("Refused"), { code: "payload_too_large" });
+      return send(id, text, session);
+    };
+    const { server: s, db } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const { channel } = await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage", name: "Messages", triggerTag: "@helper", agentId: scout.id, fallbackAgentId: "agt_ledger",
+    }) as { channel: { id: string } };
+    const ask = (externalChatId = "direct", externalMessageId = "one") => s.ingestChannelMessage(channel.id, {
+      externalChatId, externalMessageId, replyToExternalId: "same-parent",
+      text: "@helper recap", isGroup: false, sender: { handle: "alex@example.test", isOwner: true },
+    });
+    await Promise.all([ask(), ask()]);
+    await ask();
+    expect(attempts).toEqual(["agt_scout:1", "agt_ledger:1"]);
+    const state = await readOn(s, alex);
+    expect(state.posts).toHaveLength(2);
+    expect(state.posts.filter(p => p.text === "Done")).toHaveLength(1);
+    expect((await s.pollChannel({ id: channel.id, kind: "imessage" }))?.outbox).toHaveLength(1);
+    await ask("direct", "two");
+    await ask("different-chat");
+    expect(agents.sent).toHaveLength(3);
+  });
+
+  test("a relay retry during file upload cannot publish an unfinished prompt or duplicate the file", async () => {
+    const { server: s, files } = await createLocalServer();
+    const { agent } = await s.handle(alex, "cloud.local_agent.create", {
+      name: "Assistant", runtime: "codex", everywhereRole: "editor",
+    }) as { agent: { id: string } };
+    const { channel } = await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage", name: "Messages", triggerTag: "@helper", agentId: agent.id,
+    }) as { channel: { id: string } };
+    const ask = () => s.ingestChannelMessage(channel.id, {
+      externalChatId: "direct", externalMessageId: "photo", text: "@helper describe this", isGroup: false,
+      sender: { handle: "alex@example.test", isOwner: true },
+      attachments: [{ name: "photo.jpg", mimeType: "image/jpeg", dataBase64: "dGVzdA==" }],
+    });
+    const write = files.write;
+    let uploads = 0;
+    let visibleDuringUpload: number | undefined;
+    files.write = async (file, bytes) => {
+      if (++uploads === 1) {
+        visibleDuringUpload = (await s.pollExternalAgent(agent.id))?.turns.length;
+        await ask();
+      }
+      return write(file, bytes);
+    };
+    await ask();
+    expect(visibleDuringUpload).toBe(0);
+    expect(uploads).toBe(1);
+    const result = await s.pollExternalAgent(agent.id);
+    expect(result?.turns).toHaveLength(1);
+    expect(result?.turns[0]?.prompt).toContain("artifactId:");
+  });
+
+  test("a rejected channel send leaves a readable failure and no stuck work", async () => {
+    const agents = localAgents();
+    agents.send = async () => { throw Object.assign(new Error("Refused"), { code: "payload_too_large" }); };
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const { channel } = await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage", name: "Messages", triggerTag: "@helper", agentId: scout.id,
+    }) as { channel: { id: string } };
+    const ask = () => s.ingestChannelMessage(channel.id, {
+      externalChatId: "direct", externalMessageId: "one", text: "@helper recap", isGroup: false,
+      sender: { handle: "alex@example.test", isOwner: true },
+    });
+    await ask();
+    await ask();
+    expect((await readOn(s, alex)).posts).toMatchObject([
+      { workState: null, agentReplies: [{ state: "failed", reason: expect.stringContaining("too large") }] },
+    ]);
+  });
+
+  test("a lost acknowledgement never sends a second agent the same request", async () => {
+    const agents = localAgents();
+    const sends: string[] = [];
+    agents.send = async (id) => {
+      sends.push(id);
+      throw new Error("Lost connection");
+    };
+    const { server: s } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const { channel } = await s.handle(alex, "cloud.channel.create", {
+      kind: "whatsapp", name: "Chat", triggerTag: "@helper", agentId: scout.id, fallbackAgentId: "agt_ledger",
+    }) as { channel: { id: string } };
+    await s.ingestChannelMessage(channel.id, {
+      externalChatId: "direct", externalMessageId: "one", text: "@helper recap", isGroup: false,
+      sender: { handle: "alex@example.test", isOwner: true },
+    });
+    expect(sends).toEqual([scout.id]);
+    expect((await readOn(s, alex)).posts[0]?.agentReplies?.[0]?.reason).toContain("confirm delivery");
   });
 
   test("channel requests respect scoped agents, including fallbacks and revoked access", async () => {

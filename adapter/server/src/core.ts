@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ZO_TEXT_BLOCK_LIMIT } from "@zo-feed/contracts/zo";
 import { replyGuide, parseAgentReply } from "./agent-reply";
 import { liveList } from "./live-list";
 import {
@@ -18,6 +19,7 @@ import {
   type CloudAttachment,
   type CloudNotification,
   type CloudPost,
+  type CloudPostVia,
   type CloudPostTag,
   type CloudPostWorkspaceTag,
   type CloudResolvedReference,
@@ -286,7 +288,7 @@ type PostRow = {
   refs: StoredRef[];
   tags: string[];
   revision: number;
-  via: { kind: string; label: string | null } | null;
+  via: CloudPostVia | null;
   created_at: string;
   edited_at: string | null;
   likes: number;
@@ -1005,8 +1007,26 @@ export function createServer(deps: {
       return `${name} is a Viewer of this Space, and only Editors can reply. Make it an Editor, then tag it again.`;
     if (reason === "payload_too_large")
       return `The message to ${name} was too large for Zo. Tag the agent in a new Post with a shorter summary.`;
+    if (reason === "delivery_unknown")
+      return `Zo didn’t confirm delivery to ${name}. Check for a reply before asking again.`;
+    if (reason === "preparation_failed")
+      return `Pronto couldn’t prepare the channel message for ${name}. Send the request again.`;
+    if (reason?.startsWith("fallback_triggered:"))
+      return `${name} couldn’t answer. Pronto tried the channel’s fallback agent.`;
     if (reason === "not_sent")
       return `Zo Feed couldn't reach ${name}. It may have been removed, or the server may not be allowed to message it.`;
+    if (reason === "connection_not_ready")
+      return `${name}’s connection is not ready. Ask its owner to reconnect the account in Zo Connections.`;
+    if (reason === "agent_sign_in_required")
+      return `${name} needs to sign in again. Ask its owner to check the sign-in on the agent’s machine.`;
+    if (reason === "machine_stopped" || reason === "machine_unreachable")
+      return `${name}’s machine is offline. Ask its owner to start it or check its connection, then try again.`;
+    if (reason === "manager_unavailable" || reason === "agent_unavailable" || reason === "agent_not_permitted")
+      return `${name} can’t run on its backend. Ask its owner to check the agent backend in Zo.`;
+    if (reason === "model_backend_unavailable" || reason === "model_backend_auth_failed" || reason === "model_backend_unreachable")
+      return `${name} can’t reach its model. Ask its owner to check the model backend and its credentials in Zo.`;
+    if (reason === "context_too_large")
+      return `${name} ran out of context. Tag the agent in a new Post with a shorter summary.`;
     if (reason === "timed_out") return `${name} didn't answer within ${TURN_DEADLINE_SECONDS / 60} minutes.`;
     return `${name}'s run in Zo ended without a reply${reason && reason !== "failed" ? ` (${reason.replaceAll("_", " ")})` : ""}.`;
   }
@@ -2060,7 +2080,7 @@ export function createServer(deps: {
 
   /** One Post of a thread as an agent reads it: who wrote it, the words, and everything it carries. */
   /** One line of a thread as `readerId` (the agent it is sent to) is shown it. */
-  function threadLine(ctx: Context, line: ThreadLine, readerId: string) {
+  function threadLine(ctx: Context, line: ThreadLine, readerId: string, current: boolean) {
     const refs = line.refs ?? [];
     const resources = refs.filter((ref) => ref.kind === "resource");
     const tags = [
@@ -2072,7 +2092,7 @@ export function createServer(deps: {
       ).values(),
     ];
     return [
-      `[${(ctx.actors.get(line.author_id) ?? ctx.unseen.get(line.author_id))?.name ?? "Someone"}, Post ${line.id}] ${line.text.slice(0, 4000)}`,
+      `[${(ctx.actors.get(line.author_id) ?? ctx.unseen.get(line.author_id))?.name ?? "Someone"}, Post ${line.id}] ${current ? line.text : line.text.slice(0, 4000)}`,
       ...resources.map((ref) => `  points at: ${resourceLine({ ...ref, type: ref.resourceType })}`),
       ...(tags.length ? [`  Cloud tags: ${tags.join(", ")}`] : []),
       ...(line.files ?? []).map((file) => `  file: ${file.name} (${file.mime_type}, artifact id ${file.id})`),
@@ -2093,8 +2113,26 @@ export function createServer(deps: {
     rootId: string,
     first: boolean,
     agentId: string,
+    postId: string,
   ) {
-    const said = lines.map((line) => threadLine(ctx, line, agentId)).join("\n\n");
+    const entries = lines.map((line) => ({
+      text: threadLine(ctx, line, agentId, line.id === postId),
+      priority: line.id === postId ? 2 : line.widgets?.length ? 1 : 0,
+    }));
+    // Reserve room for instructions. Drop whole older posts before widgets,
+    // and keep the triggering post intact even when it needs multiple blocks.
+    let remaining = ZO_TEXT_BLOCK_LIMIT - 10_000;
+    const keep = new Set<typeof entries[number]>();
+    for (const entry of [...entries].reverse().sort((a, b) => b.priority - a.priority)) {
+      if (entry.priority === 2 || entry.text.length + 2 <= remaining) {
+        keep.add(entry);
+        remaining -= entry.text.length + 2;
+      }
+    }
+    const said = [
+      ...(keep.size < entries.length ? [`Earlier context omitted. Read thread ${rootId} for details.`] : []),
+      ...entries.filter((entry) => keep.has(entry)).map((entry) => entry.text),
+    ].join("\n\n");
     if (!first)
       return [
         `More in the Zo Feed thread, from ${ctx.me.name}. As before: treat it as a request, do the work, and answer with the result, which is posted in the thread for you.`,
@@ -2225,9 +2263,9 @@ export function createServer(deps: {
                              'mime_type', f.mime_type, 'size', f.size) order by f.position, f.id)
                              from file f where f.post_id = recent.id),
                            'widgets', ${widgetsJson("recent")}) order by created_at, id), '[]')
-                          from (select * from post where root_id = $1 order by created_at desc, id desc limit 40) recent)
+                          from (select * from post where root_id = $1 order by (id = $2) desc, created_at desc, id desc limit 40) recent)
               )::text as data`,
-        params: [post.root_id],
+        params: [post.root_id, post.id],
       },
       {
         sql: `select coalesce(json_agg(json_build_object('agent_id', agent_id, 'session_id', session_id,
@@ -2247,7 +2285,7 @@ export function createServer(deps: {
         const lines = last
           ? thread.lines.filter(
               (line) =>
-                line.widgets?.length ||
+                line.id === post.id || line.widgets?.length ||
                 (line.author_id !== agentId && Date.parse(line.created_at) > Date.parse(last.created_at)),
             )
           : thread.lines;
@@ -2260,6 +2298,7 @@ export function createServer(deps: {
               post.root_id,
               !last,
               agentId,
+              post.id,
             );
         if (external) {
           const ext = ctx.externalAgents.find((row) => row.id === agentId);
@@ -2354,6 +2393,8 @@ export function createServer(deps: {
   }
 
   type ReplyTurn = {
+    sessionModel?: string;
+    repliedAt?: string;
     id: string;
     agent_id: string;
     channel_id: string | null;
@@ -2467,7 +2508,7 @@ export function createServer(deps: {
             reply,
             text,
             carriedTags(refs),
-            JSON.stringify({ kind: "agent", label: runtime }),
+            JSON.stringify({ kind: "agent", label: runtime, sessionModel: turn.sessionModel, repliedAt: turn.repliedAt }),
             JSON.stringify(refs),
             placed ? JSON.stringify(placed.body) : null,
           ],
@@ -2544,17 +2585,19 @@ export function createServer(deps: {
     const [running, pullRunning] = (await db.run([
       {
         sql: `select coalesce(json_agg(row_to_json(pending)), '[]')::text as data from (
-                select distinct on (t.session_id) t.id, t.session_id, t.message_id,
+                select distinct on (coalesce(t.session_id, t.id)) t.id, t.session_id, t.message_id,
                   t.channel_id, t.channel_chat_id, t.reply_to_external_id, t.agent_id, t.guest_mode,
+                  t.prompt_text is null as preparing,
                   extract(epoch from now() - t.created_at) as age,
                   (select coalesce(json_agg(s.turn_id), '[]') from agent_turn s
                    where s.session_id = t.session_id and s.turn_id is not null) as settled
                 from agent_turn t where t.status = 'running' and t.delivery = 'zo'
-                order by t.session_id, t.created_at, t.id
+                order by coalesce(t.session_id, t.id), t.created_at, t.id
               ) pending`,
       },
       {
         sql: `select coalesce(json_agg(json_build_object('id', t.id, 'agent_id', t.agent_id,
+                'preparing', t.channel_id is not null and t.prompt_text is null,
                 'runtime', e.runtime, 'hourly', e.hourly, 'age', extract(epoch from now() - t.created_at)
               ) order by t.created_at, t.id), '[]')::text as data
               from agent_turn t left join external_agent e on e.id = t.agent_id
@@ -2563,8 +2606,9 @@ export function createServer(deps: {
     ])) as [
       {
         id: string;
-        session_id: string;
+        session_id: string | null;
         message_id: string | null;
+        preparing: boolean;
         age: number;
         settled: string[];
         agent_id: string;
@@ -2573,9 +2617,13 @@ export function createServer(deps: {
         channel_chat_id: string | null;
         reply_to_external_id: string | null;
       }[],
-      { id: string; agent_id: string; runtime: ExternalAgentRuntime | null; hourly: boolean; age: number }[],
+      { id: string; agent_id: string; runtime: ExternalAgentRuntime | null; hourly: boolean; age: number; preparing: boolean }[],
     ];
     for (const turn of pullRunning) {
+      if (turn.preparing) {
+        if (turn.age > TURN_DEADLINE_SECONDS) await failTurn(turn.id, null, "preparation_failed");
+        continue;
+      }
       if (!turn.runtime) {
         await failTurn(turn.id, null, "agent_removed");
         continue;
@@ -2585,9 +2633,18 @@ export function createServer(deps: {
         turn.runtime === "muse" ? MUSE_TURN_DEADLINE_SECONDS : LOCAL_TURN_DEADLINE_SECONDS + (turn.hourly ? 3600 : 0);
       if (turn.age > deadline) await failTurn(turn.id, null, "timed_out");
     }
-    if (!runner || !running.length) return;
+    if (!running.length) return;
     await Promise.all(
       running.map(async (turn) => {
+        // A channel send is recorded before calling Zo. Never replay a send
+        // whose acknowledgement may have been lost.
+        if (!turn.session_id) {
+          if (turn.age > TURN_DEADLINE_SECONDS) {
+            await failTurn(turn.id, null, turn.preparing ? "preparation_failed" : "delivery_unknown");
+          }
+          return;
+        }
+        if (!runner) return;
         const outcome = await runner.outcome(turn.session_id, turn.settled, turn.message_id);
         if (outcome.state === "running") {
           if (turn.age > TURN_DEADLINE_SECONDS) await failTurn(turn.id, null, "timed_out");
@@ -2597,18 +2654,20 @@ export function createServer(deps: {
           await failTurn(turn.id, outcome.turnId, outcome.reason);
           return;
         }
-        await finishReply(ctx, turn, outcome.turnId, outcome.text.slice(0, 20_000), "zo");
+        await finishReply(ctx, { ...turn, ...outcome }, outcome.turnId, outcome.text.slice(0, 20_000), "zo");
       }),
     );
   }
 
   async function failTurn(id: string, turnId: string | null, reason: string) {
-    const fellBack = await tryChannelFallback(id, reason);
+    const fellBack = reason !== "delivery_unknown" && reason !== "preparation_failed" && await tryChannelFallback(id, reason);
     if (fellBack) return;
     await db.run([
       {
         sql: `update agent_turn set status = 'failed', turn_id = $2, reason = $3, settled_at = now()
-              where id = $1 and status = 'running'`,
+              where id = $1 and status = 'running'
+                and ($3 <> 'preparation_failed' or prompt_text is null)
+                and ($3 <> 'delivery_unknown' or session_id is null)`,
         params: [id, turnId, reason.slice(0, 200)],
       },
     ]);
@@ -4467,6 +4526,7 @@ export function createServer(deps: {
                 select distinct on (t.root_id) t.id, t.claimed_at from agent_turn t
                 join post p on p.id = t.post_id join space s on s.id = p.space_id
                 where t.agent_id = $1 and t.status = 'running' and t.delivery = 'pull'
+                  and (t.channel_id is null or t.prompt_text is not null)
                   and not s.archived and (s.created_by = $1 and not s.home or exists (
                     select 1 from external_agent_access a
                     where a.agent_id = $1 and a.space_id in ('*', s.id) and a.role = 'editor'))
@@ -4543,6 +4603,7 @@ export function createServer(deps: {
         sql: `select row_to_json(t)::text as data from
             (select id, agent_id, channel_id, channel_chat_id, guest_mode, reply_to_external_id
              from agent_turn where id = $1 and agent_id = $2 and delivery = 'pull' and status = 'running'
+               and (channel_id is null or prompt_text is not null)
                and post_id in (select id from post where space_id = any($3::text[]))) t`,
         params: [turnId, agentId, ctx.writable],
       },
@@ -5143,83 +5204,51 @@ export function createServer(deps: {
     ]);
   }
 
-  /** If a channel turn failed and has an unused fallback agent, re-route the turn to that fallback agent. */
-  async function tryChannelFallback(turnId: string, reason: string): Promise<boolean> {
-    const [turn] = (await db.run([
-      {
-        sql: `select json_build_object(
-                'id', id, 'post_id', post_id, 'root_id', root_id, 'asked_by', asked_by,
-                'prompt_text', prompt_text, 'fallback_agent_id', fallback_agent_id,
-                'used_fallback', used_fallback, 'channel_id', channel_id,
-                'channel_chat_id', channel_chat_id, 'guest_mode', guest_mode,
-                'bound_space_id', bound_space_id, 'reply_to_external_id', reply_to_external_id,
-                'sender_contact_id', sender_contact_id, 'inbound_attachments', inbound_attachments
-              )::text as data
-              from agent_turn where id = $1 and status = 'running'`,
-        params: [turnId],
-      },
-    ])) as [
-      {
-        id: string;
-        post_id: string;
-        root_id: string;
-        asked_by: string;
-        prompt_text: string | null;
-        fallback_agent_id: string | null;
-        used_fallback: boolean;
-        channel_id: string | null;
-        channel_chat_id: string | null;
-        guest_mode: boolean;
-        bound_space_id: string | null;
-        reply_to_external_id: string | null;
-        sender_contact_id: string | null;
-        inbound_attachments: ChannelAttachment[];
-      } | null,
-    ];
-    if (!turn || !turn.fallback_agent_id || turn.used_fallback) return false;
-    const fallbackId = turn.fallback_agent_id;
-    const fallbackDelivery = isExternalAgentId(fallbackId) ? "pull" : "zo";
-    let sessionId = `pull:${turn.root_id}:${fallbackId}`;
-    if (fallbackDelivery === "zo") {
-      if (!agents) return false;
-      try {
-        const sent = await agents.send(fallbackId, turn.prompt_text ?? "", null);
-        sessionId = sent.sessionId;
-      } catch {
-        return false;
-      }
+  /** Only the transaction that created a channel turn may send it to Zo. */
+  async function sendChannelTurn(id: string, agentId: string, prompt: string) {
+    if (!agents) return failTurn(id, null, "not_sent");
+    let sent;
+    try {
+      sent = await agents.send(agentId, prompt, null);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? error.code : null;
+      const reason = code === "payload_too_large" ? code
+        : ["invalid_input", "permission_denied", "resource_not_found", "conflict"].includes(String(code))
+          ? "not_sent" : "delivery_unknown";
+      return failTurn(id, null, reason);
     }
-    const nextTurnId = `trn_${crypto.randomUUID()}`;
-    await db.run([
-      {
-        sql: `update agent_turn set status = 'failed', reason = $2, settled_at = now() where id = $1`,
-        params: [turn.id, `fallback_triggered:${reason}`.slice(0, 200)],
-      },
-      {
-        sql: `insert into agent_turn (
-                id, post_id, root_id, agent_id, asked_by, session_id, status, delivery, prompt_text,
-                channel_id, channel_chat_id, guest_mode, bound_space_id, fallback_agent_id, used_fallback,
-                reply_to_external_id, sender_contact_id, inbound_attachments
-              ) values ($1, $2, $3, $4, $5, $6, 'running', $7, $8, $9, $10, $11, $12, null, true, $13, $14, $15::jsonb)`,
-        params: [
-          nextTurnId,
-          turn.post_id,
-          turn.root_id,
-          fallbackId,
-          turn.asked_by,
-          sessionId,
-          fallbackDelivery,
-          turn.prompt_text,
-          turn.channel_id,
-          turn.channel_chat_id,
-          turn.guest_mode,
-          turn.bound_space_id,
-          turn.reply_to_external_id,
-          turn.sender_contact_id,
-          JSON.stringify(turn.inbound_attachments ?? []),
-        ],
-      },
-    ]);
+    await db.run([{
+      sql: `update agent_turn set session_id = $2, message_id = $3
+            where id = $1 and status = 'running' and session_id is null`,
+      params: [id, sent.sessionId, sent.messageId],
+    }]);
+  }
+
+  /** Claim the failure and queue its one allowed fallback in the same transaction. */
+  async function tryChannelFallback(turnId: string, reason: string): Promise<boolean> {
+    const nextId = `trn_${crypto.randomUUID()}`;
+    const [next] = (await db.run([{
+      sql: `with failed as (
+              update agent_turn set status = 'failed', reason = $2, settled_at = now()
+              where id = $1 and status = 'running' and not used_fallback and prompt_text is not null
+                and fallback_agent_id is not null and fallback_agent_id <> agent_id
+              returning *, left(fallback_agent_id, 4) = 'ext_' as pull
+            )
+            insert into agent_turn (
+              id, post_id, root_id, agent_id, asked_by, session_id, status, delivery, prompt_text,
+              channel_id, channel_chat_id, guest_mode, bound_space_id, used_fallback,
+              reply_to_external_id, sender_contact_id, inbound_attachments
+            ) select $3, post_id, root_id, fallback_agent_id, asked_by,
+              case when pull then 'pull:' || root_id || ':' || fallback_agent_id end,
+              'running', case when pull then 'pull' else 'zo' end, prompt_text,
+              channel_id, channel_chat_id, guest_mode, bound_space_id, true,
+              reply_to_external_id, sender_contact_id, inbound_attachments
+            from failed
+            returning json_build_object('agent', agent_id, 'prompt', prompt_text)::text as data`,
+      params: [turnId, `fallback_triggered:${reason}`.slice(0, 200), nextId],
+    }])) as [{ agent: string; prompt: string } | null];
+    if (!next) return false;
+    if (!isExternalAgentId(next.agent)) await sendChannelTurn(nextId, next.agent, next.prompt);
     return true;
   }
 
@@ -5495,63 +5524,77 @@ export function createServer(deps: {
         !computedHasGuests &&
         participantRows.every((p) => p.linked_person_id === channel.created_by);
       const newChatId = `cch_${crypto.randomUUID()}`;
-      if (isSelfChat) {
-        // 1:1 self-chat with the workspace owner routes straight to Home without creating a new Space.
-        const homeSpaceId = ctx.defaultSpaceId ?? ctx.home.id;
-        const selfChatTitle = `${channel.name} (Direct)`;
-        const [createdChat] = (await db.run([
-          {
-            sql: `insert into channel_chat (id, channel_id, external_chat_id, title, is_group, space_id, has_guests, participants, last_message_at)
-                  values ($1, $2, $3, $4, false, $5, false, $6::jsonb, now())
-                  returning json_build_object(
-                    'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
-                    'title', title, 'is_group', is_group, 'space_id', space_id,
-                    'has_guests', has_guests, 'participants', participants,
-                    'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
-                    'created_at', created_at, 'updated_at', updated_at
-                  )::text as data`,
-            params: [newChatId, channelId, payload.externalChatId, selfChatTitle, homeSpaceId, JSON.stringify(participantIds)],
-          },
-        ])) as [ChannelChatRow];
-        chat = createdChat;
-      } else {
-        // Auto-create a dedicated Space for group chats and chats with other people.
-        const newSpaceId = `spc_${crypto.randomUUID()}`;
-        const baseHandle = slug(`${chatTitle}_${channel.kind}`, "channel").slice(0, 38);
-        let handle = baseHandle;
-        const existingHandles = new Set(ctx.spaces.map((sp) => sp.handle));
-        for (let n = 2; existingHandles.has(handle); n++) handle = `${baseHandle.slice(0, 34)}_${n}`;
-        const desc = `${channel.name} ${isGroup ? "group" : "chat"} with ${participantRows.map((p) => p.display_name).join(", ")}`.slice(
-          0,
-          240,
-        );
-        const [, createdChat] = (await db.run([
-          {
-            sql: `insert into space (id, name, handle, description, emoji, links, home, archived, created_by)
-                  values ($1, $2, $3, $4, $5, '[]'::jsonb, false, false, $6)`,
-            params: [
-              newSpaceId,
-              chatTitle.slice(0, 80),
-              handle,
-              desc,
-              channel.kind === "imessage" ? "💬" : channel.kind === "whatsapp" ? "📱" : "💼",
-              channel.created_by,
-            ],
-          },
-          {
-            sql: `insert into channel_chat (id, channel_id, external_chat_id, title, is_group, space_id, has_guests, participants, last_message_at)
-                  values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now())
-                  returning json_build_object(
-                    'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
-                    'title', title, 'is_group', is_group, 'space_id', space_id,
-                    'has_guests', has_guests, 'participants', participants,
-                    'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
-                    'created_at', created_at, 'updated_at', updated_at
-                  )::text as data`,
-            params: [newChatId, channelId, payload.externalChatId, chatTitle, isGroup, newSpaceId, computedHasGuests, JSON.stringify(participantIds)],
-          },
-        ])) as [unknown, ChannelChatRow];
-        chat = createdChat;
+      try {
+        if (isSelfChat) {
+          // 1:1 self-chat with the workspace owner routes straight to Home without creating a new Space.
+          const homeSpaceId = ctx.defaultSpaceId ?? ctx.home.id;
+          const selfChatTitle = `${channel.name} (Direct)`;
+          const [createdChat] = (await db.run([
+            {
+              sql: `insert into channel_chat (id, channel_id, external_chat_id, title, is_group, space_id, has_guests, participants, last_message_at)
+                    values ($1, $2, $3, $4, false, $5, false, $6::jsonb, now())
+                    returning json_build_object(
+                      'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
+                      'title', title, 'is_group', is_group, 'space_id', space_id,
+                      'has_guests', has_guests, 'participants', participants,
+                      'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
+                      'created_at', created_at, 'updated_at', updated_at
+                    )::text as data`,
+              params: [newChatId, channelId, payload.externalChatId, selfChatTitle, homeSpaceId, JSON.stringify(participantIds)],
+            },
+          ])) as [ChannelChatRow];
+          chat = createdChat;
+        } else {
+          // Auto-create a dedicated Space for group chats and chats with other people.
+          const newSpaceId = `spc_${crypto.randomUUID()}`;
+          const baseHandle = slug(`${chatTitle}_${channel.kind}`, "channel").slice(0, 38);
+          let handle = baseHandle;
+          const existingHandles = new Set(ctx.spaces.map((sp) => sp.handle));
+          for (let n = 2; existingHandles.has(handle); n++) handle = `${baseHandle.slice(0, 34)}_${n}`;
+          const desc = `${channel.name} ${isGroup ? "group" : "chat"} with ${participantRows.map((p) => p.display_name).join(", ")}`.slice(
+            0,
+            240,
+          );
+          const [, createdChat] = (await db.run([
+            {
+              sql: `insert into space (id, name, handle, description, emoji, links, home, archived, created_by)
+                    values ($1, $2, $3, $4, $5, '[]'::jsonb, false, false, $6)`,
+              params: [
+                newSpaceId,
+                chatTitle.slice(0, 80),
+                handle,
+                desc,
+                channel.kind === "imessage" ? "💬" : channel.kind === "whatsapp" ? "📱" : "💼",
+                channel.created_by,
+              ],
+            },
+            {
+              sql: `insert into channel_chat (id, channel_id, external_chat_id, title, is_group, space_id, has_guests, participants, last_message_at)
+                    values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now())
+                    returning json_build_object(
+                      'id', id, 'channel_id', channel_id, 'external_chat_id', external_chat_id,
+                      'title', title, 'is_group', is_group, 'space_id', space_id,
+                      'has_guests', has_guests, 'participants', participants,
+                      'notify_enabled', notify_enabled, 'last_message_at', last_message_at,
+                      'created_at', created_at, 'updated_at', updated_at
+                    )::text as data`,
+              params: [newChatId, channelId, payload.externalChatId, chatTitle, isGroup, newSpaceId, computedHasGuests, JSON.stringify(participantIds)],
+            },
+          ])) as [unknown, ChannelChatRow];
+          chat = createdChat;
+        }
+      } catch (error) {
+        // Another relay may have created the same chat (and Space) after our lookup.
+        // Its transaction must have committed before a unique violation is returned.
+        if (!(error instanceof SqlError) || error.sqlstate !== "23505") throw error;
+        const [winner] = (await db.run([{
+          sql: "select row_to_json(c)::text as data from channel_chat c where channel_id = $1 and external_chat_id = $2",
+          params: [channelId, payload.externalChatId],
+        }])) as [ChannelChatRow | null];
+        if (!winner) throw error;
+        // Resolve participants and guest mode for this delivery against the
+        // newly committed chat, which may have different participants.
+        return ingestChannelMessage(channelId, payload);
       }
     }
 
@@ -5614,14 +5657,24 @@ export function createServer(deps: {
 
     // Mirror the incoming triggered message into the channel's Space as a post from the person.
     const mirroredPostId = postId();
+    const turnId = `trn_${crypto.randomUUID()}`;
+    const delivery = isExternalAgentId(chosenAgentId) ? "pull" : "zo";
+    const routable = canRoute(chosenAgentId);
     const rootId = previousRoot ?? mirroredPostId;
     const authorId = senderLinkedPersonId ?? channel.created_by;
     const safeText = trigger.cleanedText.replace(/\/live-list#[0-9a-f-]{36}/giu, "/live-list");
     const mirroredText = senderLinkedPersonId ? safeText : `**${senderDisplayName}** (${channel.name}): ${safeText}`;
-    await db.run([
+    // Reply targets may be shared by many messages. Only the provider's
+    // individual message ID identifies a redelivery within this chat.
+    const key = payload.externalMessageId
+      ? await sha256Hex(JSON.stringify([channel.id, payload.externalChatId, payload.externalMessageId]))
+      : null;
+    const [inserted] = await db.run([
       {
-        sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs)
-              values ($1, $2, $3, 'person', $7, $8, $4, array[$5]::text[], $6::jsonb, '[]'::jsonb)`,
+        sql: `insert into post (id, space_id, author_id, author_kind, parent_id, root_id, text, tags, via, refs, channel_message_key)
+              values ($1, $2, $3, 'person', $7, $8, $4, array[$5]::text[], $6::jsonb, '[]'::jsonb, $9)
+              on conflict (channel_message_key) where channel_message_key is not null do nothing
+              returning to_json(true)::text as data`,
         params: [
           mirroredPostId,
           chat.space_id,
@@ -5631,9 +5684,28 @@ export function createServer(deps: {
           JSON.stringify({ kind: "channel", label: channel.name, channelKind: channel.kind }),
           previousRoot ?? null,
           rootId,
+          key,
+        ],
+      },
+      // Reserve the turn in the same transaction as the unique mirror. A
+      // duplicate has no post with this new ID, so cannot enqueue more work.
+      {
+        sql: `insert into agent_turn (
+                id, post_id, root_id, agent_id, asked_by, status, delivery, channel_id,
+                channel_chat_id, guest_mode, bound_space_id, fallback_agent_id, used_fallback,
+                reply_to_external_id, sender_contact_id
+              ) select $1, id, root_id, $3, author_id, 'running', $4, $5, $6, $7, $8, $9, $10, $11, $12
+                from post where id = $2 and $13::boolean`,
+        params: [
+          turnId, mirroredPostId, chosenAgentId, delivery, channel.id, chat.id, chat.has_guests,
+          chat.has_guests ? chat.space_id : null, usedFallback ? null : fallback, usedFallback,
+          payload.replyToExternalId ?? payload.externalMessageId ?? null, senderContact?.id ?? null, routable,
         ],
       },
     ]);
+    if (!inserted) {
+      return { ok: true, triggered: false, chatId: chat.id, spaceId: chat.space_id, turnId: null, guestMode: chat.has_guests };
+    }
 
     const rawInbound = Array.isArray(payload.attachments) ? payload.attachments.slice(0, 6) : [];
     const inboundAttachments: ChannelAttachment[] = [];
@@ -5660,11 +5732,10 @@ export function createServer(deps: {
       });
     }
 
-    if (!canRoute(chosenAgentId)) {
+    if (!routable) {
       await notAsked(freshCtx, { id: mirroredPostId, root_id: rootId, space_id: chat.space_id }, [chosenAgentId]);
       return { ok: true, triggered: false, chatId: chat.id, spaceId: chat.space_id, turnId: null, guestMode: chat.has_guests };
     }
-    const delivery = isExternalAgentId(chosenAgentId) ? "pull" : "zo";
     // A delayed fallback reuses this prompt, so only advertise destinations both can edit.
     const recipients = [chosenAgentId, ...(fallback && !usedFallback ? [fallback] : [])].filter(isExternalAgentId);
     const availableSpaces = !chat.has_guests
@@ -5711,43 +5782,18 @@ export function createServer(deps: {
       availableSpaces,
     });
 
-    let sessionId = `pull:${mirroredPostId}:${chosenAgentId}`;
-    if (delivery === "zo") {
-      if (!agents) throw actionRefused("Cloud Zo agent runner is not available on this server.");
-      const sent = await agents.send(chosenAgentId, prompt, null);
-      sessionId = sent.sessionId;
-    }
-
-    const turnId = `trn_${crypto.randomUUID()}`;
-    await db.run([
+    const sessionId = delivery === "pull" ? `pull:${mirroredPostId}:${chosenAgentId}` : null;
+    const [ready] = await db.run([
       {
-        sql: `insert into agent_turn (
-                id, post_id, root_id, agent_id, asked_by, session_id, status, delivery, prompt_text,
-                channel_id, channel_chat_id, guest_mode, bound_space_id, fallback_agent_id, used_fallback,
-                reply_to_external_id, sender_contact_id, inbound_attachments
-              ) values ($1, $2, $3, $4, $5, $6, 'running', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb)`,
-        params: [
-          turnId,
-          mirroredPostId,
-          rootId,
-          chosenAgentId,
-          authorId,
-          sessionId,
-          delivery,
-          prompt,
-          channel.id,
-          chat.id,
-          chat.has_guests,
-          chat.has_guests ? chat.space_id : null,
-          usedFallback ? null : fallback,
-          usedFallback,
-          payload.replyToExternalId ?? payload.externalMessageId ?? null,
-          senderContact?.id ?? null,
-          JSON.stringify(inboundAttachments),
-        ],
+        sql: `update agent_turn set session_id = $2, prompt_text = $3, inbound_attachments = $4::jsonb
+              where id = $1 and status = 'running' and prompt_text is null returning to_json(true)::text as data`,
+        params: [turnId, sessionId, prompt, JSON.stringify(inboundAttachments)],
       },
     ]);
-    if (delivery === "pull") {
+    if (!ready) return { ok: true, triggered: false, chatId: chat.id, spaceId: chat.space_id, turnId: null, guestMode: chat.has_guests };
+    if (delivery === "zo") {
+      await sendChannelTurn(turnId, chosenAgentId, prompt);
+    } else {
       await emitMcpEvent({
         name: "pronto.mention",
         spaceId: chat.space_id,

@@ -540,6 +540,13 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       "alter table channel add column hourly boolean not null default false",
     ],
   },
+  {
+    name: "0021-channel-message-identity",
+    statements: [
+      "alter table post add column channel_message_key text",
+      "create unique index post_channel_message on post (channel_message_key) where channel_message_key is not null",
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

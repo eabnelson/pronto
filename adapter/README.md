@@ -18,6 +18,14 @@ The adapter gives clients one Cloud API. A Space, a root post and its replies ha
 | [local-agent](local-agent/) | Optional local agent connector |
 | [media-metadata](media-metadata/) | Media parsing used by the gateway |
 
+## Agent replies and channel retries
+
+The [Zo runner](server/src/agents.ts) matches a queued message to its input across history pages. Each transcript page runs oldest first, while raw history runs newest first. Publish only the final reply of the matching completed turn. Keep thoughts, tool output and prompts out of posts. Older installations can still read raw responses.
+
+Relays should supply a stable `externalMessageId` for each incoming message. The adapter uses it together with the channel and external chat IDs to prevent duplicate posts. A thread’s reply target can be shared by several messages. Without a message ID each delivery creates a separate post.
+
+The adapter saves the channel turn before sending it to Zo. A definite rejection can trigger the configured fallback once. If a send loses its acknowledgement, the adapter records the uncertainty and skips automatic resending to avoid doing the work twice.
+
 ## Local agent requests
 
 Cloud owners register local and external agents with `cloud.local_agent.create`. The default is Editor in all current and future Spaces. For a narrower grant, send `cloud.local_agent.create_scoped` with `name`, `runtime`, `role` (`editor` or `viewer`) and a nonempty `spaceIds` array. The adapter validates every Space and writes the agent and grants in one transaction. Use the installed guide to check support. If the scoped operation is unavailable, update the adapter before retrying. Falling back to ordinary creation could grant access to every Space.

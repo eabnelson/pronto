@@ -5,7 +5,7 @@
  *    whenever `zoToken` + `workspaceId` are configured, giving local agents full Zo Cloud context.
  */
 import { createInterface } from "node:readline";
-import { ZO_INVOKE_PATH, zoInvocation } from "@zo-feed/contracts/zo";
+import { ZO_INVOKE_PATH, zoAgentContent, zoInvocation } from "@zo-feed/contracts/zo";
 import type { AgentConfig } from "./config";
 
 type JsonRpc = {
@@ -225,7 +225,7 @@ async function callZoTool(config: AgentConfig, name: string, args: Record<string
     case "zo_agent_send":
       return zoInvoke(config, "zo.agent.send", {
         agent_id: String(args.agent_id ?? ""),
-        content: [{ type: "text", text: String(args.text ?? "") }],
+        content: zoAgentContent(String(args.text ?? "")),
         priority: "queue",
         ...(typeof args.session_id === "string" && args.session_id ? { session_id: args.session_id } : {}),
       });
