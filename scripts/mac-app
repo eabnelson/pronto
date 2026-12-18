@@ -81,6 +81,7 @@ fi
 
 ICON_COMPOSER="$ROOT/clients/pronto/mac/${ICON_NAME}.icon"
 ICON_ICNS="$ROOT/clients/pronto/mac/${ICON_NAME}.icns"
+ICON_OUT="$APP/Contents/Resources/${ICON_NAME}.icns"
 if [ -d "$ICON_COMPOSER" ] && command -v xcrun >/dev/null 2>&1; then
   PARTIAL="$STAGE/actool.plist"
   if ! xcrun actool "$ICON_COMPOSER" \
@@ -89,10 +90,16 @@ if [ -d "$ICON_COMPOSER" ] && command -v xcrun >/dev/null 2>&1; then
     --minimum-deployment-target 14.0 \
     --app-icon "$ICON_NAME" \
     --output-partial-info-plist "$PARTIAL" >/dev/null 2>&1; then
-    [ -f "$ICON_ICNS" ] && cp "$ICON_ICNS" "$APP/Contents/Resources/${ICON_NAME}.icns"
+    rm -f "$ICON_OUT" "$APP/Contents/Resources/Assets.car"
   fi
-elif [ -f "$ICON_ICNS" ]; then
-  cp "$ICON_ICNS" "$APP/Contents/Resources/${ICON_NAME}.icns"
+fi
+# Older asset compilers can succeed without producing an icon.
+if [ ! -s "$ICON_OUT" ]; then
+  cp "$ICON_ICNS" "$ICON_OUT"
+fi
+if [ ! -s "$ICON_OUT" ]; then
+  echo "Missing Mac app icon: $ICON_NAME" >&2
+  exit 1
 fi
 
 if [ -n "$VERSION_OVERRIDE" ]; then
