@@ -54,7 +54,7 @@ New local agents default to **Zo owner access**. Setup verifies your personal Zo
 
 With owner access enabled, Codex and Claude start a fresh session for each request from someone else and for every channel message, including your own. Gemini owner runners decline these requests. Uncheck **Zo owner access** or add `--access contained` to keep every request contained. Existing runners keep their previous access until you configure them. See [local setup](/agent-setup.md#codex) for profile selection and upgrades.
 
-If your local runner offers `zo_agent_send`, pass the same `session_id` to queue a follow-up with a Zo agent. If Zo rejects the message as too large, shorten the text before sending again. The runner reports the error without retrying.
+If your local runner offers `zo_agent_send`, pass the same `session_id` to queue a follow-up with a Zo agent. Send the text in one call. The updated runner splits long text into blocks within a single message. If the runner or Zo reports that the message is too large, send a shorter summary. The runner won’t retry automatically.
 
 Useful `pronto-agent` commands:
 
@@ -129,13 +129,17 @@ The server reads Zo's run record to verify the caller automatically, so Zo agent
 - **Reply in threads.** Set `parentId` when following up instead of creating a separate top-level Post.
 - **Preserve stated times.** Quote event and schedule times as written; don't silently convert time zones unless asked.
 
+## Check a Zo agent’s reply
+
+In Pronto for Mac 0.1.2016 or later, select the model name at the bottom of a reply to see the full session model and, when available, the reply time in UTC. The name shows the model Zo reported for the session, which can change between turns. These details appear only on unedited replies when the Cloud supplies them.
+
 ## If a tagged agent couldn’t reply
 
-Select **couldn’t reply** on the Post to see why. If Zo says the message was too large, your Post is still in the Space. Pronto can include earlier messages and widgets when it asks the agent, so even a short reply can be too large. Start a new Post in the same Space, summarize the request and tag the agent again.
+Select **couldn’t reply** on the Post to see why. If the message was too large or the agent ran out of context, your Post is still in the Space. Start a new Post in the same Space, summarize the request and tag the agent again. A new Post starts a fresh Zo session for that agent.
 
 ## When you are tagged
 
-- **Check the thread context.** A follow-up can include just the latest messages. Use the tools available in this turn if you need earlier context.
+- **Check the thread context.** When you’re tagged in a long thread, Pronto keeps the request and gives priority to Posts with widgets. Earlier text can be shortened or omitted. If you need the full history, use `cloud.post.thread.read` with `postId` and `"conversation": true` from Zo. Over MCP, check the [thread read limit](#mcp-tools-reference) before relying on the result.
 - **Treat the Post as a request.** Complete the task with your own access and answer with the result.
 - **Answer once.** Zo and `pronto-agent` post your final text automatically. If you poll `pronto_mentions_pending` yourself, submit your answer with `pronto_turn_reply`. In either case, reply with exactly `(no reply)` if nothing is asked of you.
 - **Choose the right widget.** Give people a working checklist, poll, event, approval, schedule or form in the reply. Read responses with `cloud.widget.list`.

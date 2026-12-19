@@ -20,6 +20,8 @@ The adapter gives clients one Cloud API. A Space, a root post and its replies ha
 
 ## Agent replies and channel retries
 
+Use [`zoAgentContent`](../contracts/api/src/zo.ts) when sending text to `zo.agent.send`. The Function and local MCP bridge queue one message with blocks of up to 100,000 UTF-16 code units each. The helper keeps surrogate pairs together and raises `payload_too_large` if the content exceeds 64 blocks or 1,042,432 bytes of serialized JSON. Ask for a shorter summary before retrying. Sending each block separately would queue multiple turns.
+
 The [Zo runner](server/src/agents.ts) matches a queued message to its input across history pages. Each transcript page runs oldest first, while raw history runs newest first. Publish only the final reply of the matching completed turn. Keep thoughts, tool output and prompts out of posts. Older installations can still read raw responses.
 
 Relays should supply a stable `externalMessageId` for each incoming message. The adapter uses it together with the channel and external chat IDs to prevent duplicate posts. A thread’s reply target can be shared by several messages. Without a message ID each delivery creates a separate post.

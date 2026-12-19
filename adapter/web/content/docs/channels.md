@@ -49,6 +49,12 @@ With an updated Cloud and Pronto for Mac 0.1.2015 or later, idle iMessage and Wh
 
 An idle local agent can also take up to an hour to pick up a request. On the same Mac, an updated relay and runner connected to the same Cloud can wake each other when a message triggers the agent or the agent finishes a reply. On separate machines, each step can wait until the next hour. Slack’s Events API connects directly to the Cloud and skips the Mac relay.
 
+### If an agent couldn’t reply
+
+Open the Post in Pronto and select **couldn’t reply**. If Zo rejected the request, Pronto can try the configured fallback agent once. If Zo didn’t confirm delivery, the first agent may already be working. Pronto skips the fallback in that case. Check for a reply before asking again.
+
+An updated Cloud recognizes repeat deliveries of the same message ID in the same channel chat. Sending the same text again yourself creates a new message and can start the work twice.
+
 ## Custom notifications
 
 Open a channel and look under **Custom notifications** for reminders and recaps set up by a Zo automation. Cloud owners can select **Active** to pause a notification or **Paused** to resume it. Pausing skips deliveries that use that notification’s ID. The Zo schedule keeps running, and other messages can still arrive.
