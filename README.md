@@ -163,7 +163,7 @@ One Zo Cloud can power several clients. An owner sets up the shared adapter once
 
 ## Checks
 
-Run `bun run zo:check` to compare Pronto with Zo's public API and changelog. The [Zo compatibility guide](docs/zo-compatibility.md) covers the daily check, previewing hostagent changes and reviewing a new snapshot.
+Run `bun run zo:check` to compare Pronto with Zo's public API and changelog. The [Zo compatibility guide](docs/zo-compatibility.md) explains how to run the check manually on GitHub, preview hostagent changes and review a new snapshot.
 
 ```sh
 bun run check:client       # Rune pin and Rust workspace tests

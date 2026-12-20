@@ -1,6 +1,6 @@
 # Keeping Pronto compatible with Zo
 
-The [Zo compatibility workflow](../.github/workflows/zo-compatibility.yml) runs daily at 13:23 UTC on the default branch. You can also run it from GitHub Actions. A difference fails this separate job and puts the affected files, new capabilities and other changes in its run summary. GitHub notification settings determine who receives a failure alert.
+Check for Zo updates on demand with `bun run zo:check` or open [Zo compatibility in GitHub Actions](https://github.com/eabnelson/pronto/actions/workflows/zo-compatibility.yml) and select **Run workflow** on `main`. The [workflow](../.github/workflows/zo-compatibility.yml) runs only when you start it. If it finds differences, the job fails and its summary lists affected files, new capabilities and other changes.
 
 The check uses Zo's [public OpenAPI document](https://api.zo.computer/zo-system-api/v1/openapi.json) and [changelog](https://www.zo.computer/docs/guide/changelog.md). It needs no Cloud credentials or private repository access. It never installs anything into Zo or updates running clients.
 
@@ -28,7 +28,7 @@ A failed fetch or malformed document means the check was inconclusive. Retry it 
 
 ## Read the upgrade proposal
 
-On a difference, the scheduled workflow puts a proposed checklist in the job summary and saves `zo-upgrade.md` as a workflow artifact. Locally, set `ZO_UPGRADE_REPORT=/tmp/zo-upgrade.md` when running the check to save the same report on drift. The report maps changed actions to callers, compares version candidates to active pins and highlights possible replacements for custom code, including Projects, presence, events, tags, threads and widgets. These matches are based on names. Verify behavior and grants before making a change.
+When the check finds differences, GitHub Actions puts a proposed checklist in the job summary and saves `zo-upgrade.md` as a workflow artifact. Locally, set `ZO_UPGRADE_REPORT=/tmp/zo-upgrade.md` when running the check to save the same report on drift. The report maps changed actions to callers, compares version candidates to active pins and highlights possible replacements for custom code, including Projects, presence, events, tags, threads and widgets. These matches are based on names. Verify behavior and grants before making a change.
 
 The separate [client protocol](workspace-protocol.md) describes what an installed adapter supports. `bun run check:adapter` checks the generated Rust protocol against its TypeScript source. A Zo release does not itself require a client protocol bump.
 

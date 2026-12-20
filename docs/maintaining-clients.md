@@ -26,7 +26,7 @@ Run `bun install --frozen-lockfile` first. Use the pinned Rust toolchain on a Ma
 | Layout, interactions, rendering or a new Rune view | [Client guide](rust-clients.md) and [registry](../clients/views/src/lib.rs) | `bun run check:client` |
 | Zo API, resource lookup, grants, Cloud logic or schema | [Zo requests](../contracts/api/src/zo.ts), [web host](../adapter/web/src/server/workspace.ts) and [Function](../adapter/server/src/function.ts) | `bun run check:adapter` |
 | A new action, response field, sync change or updated Cloud behavior | [Contracts](../contracts/api/src/studio.ts), [Rust requests](../framework/feed-client/src/lib.rs) and [client state](../framework/feed-core/src/lib.rs) | Both checks above, then `bun run check:integration` |
-| A Zo release or daily compatibility alert | [Zo release checklist](zo-compatibility.md) | `bun run zo:check` |
+| A Zo release or a review of new Zo capabilities | [Zo release checklist](zo-compatibility.md) | `bun run zo:check` |
 
 `bun run check:integration` runs two local checks. The [TypeScript demo](../adapter/web/scripts/demo-client.ts) uses three simulated people to check that a chat reply appears on the original feed post and a Viewer can read the thread but cannot reply. The [Rust integration test](../framework/feed-core/tests/local.rs) starts a temporary loopback server and connects three clients as the same sample person. It exercises live delivery, retry deduplication, shared checklists and replies. Both use in-memory Clouds. Deployed OAuth and Zo policy grants need separate verification.
 

@@ -1,8 +1,6 @@
 name: Zo compatibility
 
 on:
-  schedule:
-    - cron: "23 13 * * *"
   workflow_dispatch:
 
 permissions:
