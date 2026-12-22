@@ -2819,6 +2819,29 @@ describe("local and external MCP agents", () => {
     expect(agents.sent).toHaveLength(3);
   });
 
+  test("a relay check collects a Zo agent's answer without anyone opening the feed", async () => {
+    const agents = localAgents(() => "Done", 0);
+    const outcome = agents.outcome;
+    let working = true;
+    agents.outcome = async (...args) => (working ? { state: "running" } : outcome(...args));
+    const { server: s, db } = await createLocalServer({ agents, everywhere: EVERYONE });
+    const { channel } = await s.handle(alex, "cloud.channel.create", {
+      kind: "imessage", name: "Messages", triggerTag: "@helper", agentId: scout.id,
+    }) as { channel: { id: string; kind: "imessage" } };
+    expect(await s.pollChannel(channel)).toMatchObject({ waiting: false, outbox: [] });
+    await s.ingestChannelMessage(channel.id, {
+      externalChatId: "direct", externalMessageId: "one", text: "@helper recap", isGroup: false,
+      sender: { handle: "alex@example.test", isOwner: true },
+    });
+    expect(await s.pollChannel(channel)).toMatchObject({ waiting: true, outbox: [] });
+    working = false;
+    const done = await s.pollChannel(channel);
+    expect(done).toMatchObject({ waiting: true, outbox: [{ text: "Done" }] });
+    await s.ackChannelOutbox(channel.id, [{ id: done!.outbox[0]!.id, status: "sent" }]);
+    await db.run([{ sql: "update agent_turn set settled_at = now() - interval '2 minutes'" }]);
+    expect(await s.pollChannel(channel)).toMatchObject({ waiting: false, outbox: [] });
+  });
+
   test("a relay retry during file upload cannot publish an unfinished prompt or duplicate the file", async () => {
     const { server: s, files } = await createLocalServer();
     const { agent } = await s.handle(alex, "cloud.local_agent.create", {

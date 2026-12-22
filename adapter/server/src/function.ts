@@ -309,7 +309,8 @@ async function handleRequest(request: Request, ctx: Context): Promise<Response> 
         ok: true,
         workspaceId: CONFIG.workspaceId,
         workspaceName: CONFIG.workspaceName,
-        hourly: body.hourly === true,
+        // Keep the relay checking until a Zo agent's answer is ready to send.
+        hourly: body.hourly === true && !polled.waiting,
         channel: {
           id: polled.channel.id,
           kind: polled.channel.kind,

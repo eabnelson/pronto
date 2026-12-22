@@ -56,7 +56,9 @@ Live gateway connections share one change watch per Cloud and gateway instance. 
 
 Local runners and channel relays negotiate hourly idle checks with the adapter by sending `hourly: true` on their normal authenticated polls. Only a matching response enables the delay. Older installations retain fast checks. Busy runners continue to poll, and activity keeps checks fast for a minute. A local trigger or completed channel turn touches an empty file under `~/.config/pronto-wake` keyed by a hash of the endpoint so peers on the same Mac can check their own queues. Messages, credentials and routing decisions stay out of the file. The iMessage relay keeps scanning locally and rechecks settings before forwarding a cached match.
 
-Remote mentions, outbox deliveries and background notifications can wait until the next hour. If a turn and its relay are on different machines, each stage can incur that delay. The adapter allows 90 minutes from turn creation for hourly local agents, compared with 30 minutes for other local agents. It considers an hourly runner or relay heartbeat current for 62 minutes. Muse keeps its separate 24-hour windows for both turn expiry and online status.
+While a Zo agent is answering a channel message, and for a minute after, the adapter keeps that relay on fast checks. Each check collects a finished answer and returns it in the same response, so delivery does not depend on someone opening the feed.
+
+Other remote mentions, outbox deliveries and background notifications can wait until the next hour. If a turn and its relay are on different machines, each stage can incur that delay. The adapter allows 90 minutes from turn creation for hourly local agents, compared with 30 minutes for other local agents. It considers an hourly runner or relay heartbeat current for 62 minutes. Muse keeps its separate 24-hour windows for both turn expiry and online status.
 
 Deploy the adapter before updating the clients. Rebuild installed CLI bundles and the Mac app, including its bundled channel helper. Older running clients can still keep the database and Function awake.
 

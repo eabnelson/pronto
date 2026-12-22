@@ -5280,7 +5280,7 @@ export function createServer(deps: {
       ownerHandles?: ChannelContactInput[] | undefined;
       hourly?: boolean;
     } = {},
-  ): Promise<{ channel: ChannelRow; outbox: ChannelOutboxItem[] } | null> {
+  ): Promise<{ channel: ChannelRow; outbox: ChannelOutboxItem[]; waiting: boolean } | null> {
     const hostName =
       typeof report.hostName === "string" && report.hostName.trim() ? report.hostName.trim().slice(0, 120) : null;
     const configPatch: Record<string, unknown> = {};
@@ -5298,7 +5298,31 @@ export function createServer(deps: {
         return null;
       }
     });
-    const [channel, items, matches] = (await deps.db.run([
+    const queue: Statement = {
+      sql: `select coalesce(json_agg(json_build_object(
+              'id', o.id,
+              'channelId', o.channel_id,
+              'chatId', o.chat_id,
+              'externalChatId', cc.external_chat_id,
+              'replyToExternalId', o.reply_to_external_id,
+              'text', o.text,
+              'attachments', o.attachments,
+              'createdAt', o.created_at
+            ) order by o.created_at, o.id), '[]')::text as data
+            from channel_outbox o
+            join channel_chat cc on cc.id = o.chat_id
+            where o.channel_id = $1 and o.status = 'pending'`,
+      params: [channelId],
+    };
+    // Nothing pushes a Zo agent's answer back, so the relay's own checks collect it. A feed
+    // reader can also collect it, and queues the reply just after settling the turn.
+    const cloudTurns: Statement = {
+      sql: `select to_json(exists(select 1 from agent_turn
+              where channel_id = $1 and delivery = 'zo'
+                and (status = 'running' or settled_at > now() - interval '1 minute')))::text as data`,
+      params: [channelId],
+    };
+    let [channel, items, waiting, matches] = (await deps.db.run([
       {
         sql: `update channel
               set last_seen_at = now(), hourly = $4,
@@ -5314,22 +5338,8 @@ export function createServer(deps: {
               )::text as data`,
         params: [channelId, hostName, JSON.stringify(configPatch), report.hourly === true],
       },
-      {
-        sql: `select coalesce(json_agg(json_build_object(
-                'id', o.id,
-                'channelId', o.channel_id,
-                'chatId', o.chat_id,
-                'externalChatId', cc.external_chat_id,
-                'replyToExternalId', o.reply_to_external_id,
-                'text', o.text,
-                'attachments', o.attachments,
-                'createdAt', o.created_at
-              ) order by o.created_at, o.id), '[]')::text as data
-              from channel_outbox o
-              join channel_chat cc on cc.id = o.chat_id
-              where o.channel_id = $1 and o.status = 'pending'`,
-        params: [channelId],
-      },
+      queue,
+      cloudTurns,
       ...(owners.length
         ? [
             {
@@ -5342,7 +5352,7 @@ export function createServer(deps: {
             },
           ]
         : []),
-    ])) as [ChannelRow | null, ChannelOutboxItem[], number[]?];
+    ])) as [ChannelRow | null, ChannelOutboxItem[], boolean, number[]?];
     if (!channel) return null;
     const syncedIds: string[] = [];
     for (const [i, rawOwner] of owners.entries()) {
@@ -5371,7 +5381,16 @@ export function createServer(deps: {
         })),
       );
     }
-    return { channel, outbox: channel.paused ? [] : (items ?? []) };
+    if (waiting) {
+      try {
+        await settleTurns(await context({ kind: "person", id: channel.created_by }));
+        [items, waiting] = (await db.run([queue, cloudTurns])) as [ChannelOutboxItem[], boolean];
+      } catch (error) {
+        // Still waiting, so the relay tries again on its next check.
+        console.error("channel turns not settled", error instanceof Error ? error.message : error);
+      }
+    }
+    return { channel, outbox: channel.paused ? [] : (items ?? []), waiting };
   }
 
   async function ackChannelOutbox(
