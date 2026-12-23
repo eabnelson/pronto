@@ -1029,7 +1029,9 @@ impl State {
                     .map(|s| s.id.clone())
             })
             .unwrap_or_else(|| writable[0].id.clone());
-        self.composer = Some(ComposerState::new_post(chosen));
+        let mut comp = ComposerState::new_post(chosen);
+        comp.space_order = writable.iter().map(|s| s.id.clone()).collect();
+        self.composer = Some(comp);
         self.modal = Some(Modal::Composer);
         if self.workspace_tags.is_empty() && self.net.is_some() {
             link::load_tags(self);
@@ -1082,6 +1084,7 @@ impl State {
 
         let initial_text = incoming.initial_post_text();
         let mut comp = ComposerState::from_share(chosen.clone(), initial_text);
+        comp.space_order = writable.iter().map(|s| s.id.clone()).collect();
         for file in incoming.files {
             let local_id = self.next_local_id();
             let preview = if file.mime_type.starts_with("image/") {
@@ -4185,6 +4188,29 @@ mod tests {
         rt.frame(1.0 / 60.0);
         at(&mut rt, 201.0, 30.0);
         assert!(rt.state.composer.is_none());
+    }
+
+    #[test]
+    fn composer_spaces_stay_put_while_the_feed_moves() {
+        fn ids(spaces: Vec<&feed_model::Actor>) -> Vec<String> {
+            spaces.into_iter().map(|sp| sp.id.clone()).collect()
+        }
+        let mut s = State::sample();
+        s.open_new_composer(None);
+        let before = ids(s.feed.as_ref().unwrap().writable_spaces());
+        assert!(before.len() > 2);
+        // Someone posts in the Space at the end of the list.
+        let feed = s.feed.as_mut().unwrap();
+        let last = feed.actor(before.last().unwrap()).unwrap().clone();
+        let mut post = feed.posts[0].clone();
+        post.id = "post-newest".into();
+        post.created_at = "2999-01-01T00:00:00Z".into();
+        post.destination = last;
+        feed.note_activity(&post);
+        feed.posts.insert(0, post);
+        let feed = s.feed.as_ref().unwrap();
+        assert_ne!(ids(feed.writable_spaces()), before, "the feed's own order moves");
+        assert_eq!(ids(s.composer.as_ref().unwrap().spaces(feed)), before);
     }
 
     #[test]

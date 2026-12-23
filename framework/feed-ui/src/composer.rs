@@ -194,6 +194,9 @@ pub struct ComposerState {
     pub text: TextEdit,
     pub space_picker_open: bool,
     pub space_filter: TextEdit,
+    /// Writable Spaces as they were when the composer opened. The feed orders them by activity,
+    /// which would move them under a finger.
+    pub space_order: Vec<String>,
     pub from_share: bool,
     pub widget: Option<WidgetDraft>,
     pub attachments: Vec<PendingAttachment>,
@@ -213,6 +216,7 @@ impl ComposerState {
             text: TextEdit::new(""),
             space_picker_open: false,
             space_filter: TextEdit::new(""),
+            space_order: Vec::new(),
             from_share: false,
             widget: None,
             attachments: Vec::new(),
@@ -232,6 +236,7 @@ impl ComposerState {
             text: TextEdit::new(initial_text),
             space_picker_open: false,
             space_filter: TextEdit::new(""),
+            space_order: Vec::new(),
             from_share: true,
             widget: None,
             attachments: Vec::new(),
@@ -251,6 +256,7 @@ impl ComposerState {
             text: TextEdit::new(text),
             space_picker_open: false,
             space_filter: TextEdit::new(""),
+            space_order: Vec::new(),
             from_share: false,
             widget: None,
             attachments: Vec::new(),
@@ -262,6 +268,18 @@ impl ComposerState {
             suggest_dismissed_start: None,
             suggest_last_query: String::new(),
         }
+    }
+
+    /// The Spaces this post can go to, in a fixed order; ones that appear later go last.
+    pub fn spaces<'a>(&self, feed: &'a FeedState) -> Vec<&'a Actor> {
+        let mut spaces = feed.writable_spaces();
+        spaces.sort_by_key(|sp| {
+            self.space_order
+                .iter()
+                .position(|id| *id == sp.id)
+                .unwrap_or(usize::MAX)
+        });
+        spaces
     }
 
     pub fn is_loading_local(&self) -> bool {
@@ -1097,8 +1115,8 @@ fn phone_destination(s: &State, feed: &FeedState, c: &ComposerState, t: &Theme) 
                 .child(text(name).font(phone_strong(t)).color(t.link))
                 .child(icon(&glyphs::CHEVRON, 15.0).color(t.muted)),
         );
-        for space in feed
-            .writable_spaces()
+        for space in c
+            .spaces(feed)
             .into_iter()
             .filter(|sp| sp.id != *space_id)
             .take(6)
@@ -1230,7 +1248,7 @@ fn phone_space_picker(
     if !c.space_picker_open {
         return None;
     }
-    let spaces = feed.writable_spaces();
+    let spaces = c.spaces(feed);
     let searchable = spaces.len() > SPACES_BEFORE_SEARCH;
     let needle = c.space_filter.text.trim().to_lowercase();
     let mut list = col().w_full();
@@ -1465,7 +1483,7 @@ pub fn parts(
         && let ComposerMode::New { space_id } = &c.mode
     {
         let mut chips = row().w_full().gap(8.0).wrap();
-        for sp in feed.writable_spaces() {
+        for sp in c.spaces(feed) {
             let sid = sp.id.clone();
             let chosen = sid == *space_id;
             chips = chips.child(
@@ -1569,7 +1587,7 @@ pub fn parts(
         && !c.from_share
         && let ComposerMode::New { space_id } = &c.mode
     {
-        let spaces = feed.writable_spaces();
+        let spaces = c.spaces(feed);
         let needle = c.space_filter.text.trim().to_lowercase();
         let filtered: Vec<&Actor> = spaces
             .iter()

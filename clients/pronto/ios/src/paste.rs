@@ -1,4 +1,4 @@
-//! Pastes from the edit menu without iOS's "Allow Paste?" alert.
+//! Pastes from the edit menu without iOS's "Allow Paste?" alert, and from the keyboard.
 //!
 //! Pinned Rune builds its edit menu from `UIAction`s, so choosing Paste reads `UIPasteboard` from
 //! app code. iOS 16+ asks permission for such a read: the alert takes the app out of the active
@@ -9,7 +9,12 @@
 //! hook around it first closes a text menu Rune still holds open, as the replaced action did.
 //! Rune registers its menu delegate class with the first menu, so the hooks go in when that
 //! delegate is first given to a `UIEditMenuInteraction`. Newer Rune does the same itself; remove
-//! this when the pinned revision moves past it.
+//! this part when the pinned revision moves past it.
+//!
+//! The keyboard also offers what was just copied, above the keys. Tapping it asks the first
+//! responder whether it can `paste:`, without trying the views behind it. That responder is Rune's
+//! hidden `RuneTextInput`, which has no `paste:`, so the tap did nothing. Here it gets one that
+//! hands over to its `RuneView`, before it first takes the keyboard.
 
 #![allow(unsafe_code)]
 
@@ -36,12 +41,16 @@ pub fn install_system_paste() {
         *mut AnyObject,
     ) -> *mut AnyObject;
     type PasteFn = unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject);
+    type CanPerformFn = unsafe extern "C" fn(*mut AnyObject, Sel, Sel, *mut AnyObject) -> Bool;
+    type FocusFn = unsafe extern "C" fn(*mut AnyObject, Sel) -> Bool;
 
     static INSTALL: Once = Once::new();
     static INSTALL_RUNE: Once = Once::new();
+    static INSTALL_INPUT: Once = Once::new();
     static ORIG_INIT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     static ORIG_MENU: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     static ORIG_PASTE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static ORIG_FOCUS: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
     /// Replaces `class`'s own `method`, keeping the previous implementation in `original`.
     ///
@@ -212,6 +221,80 @@ pub fn install_system_paste() {
         }
     }
 
+    /// The `RuneView` a `RuneTextInput` types into, until Rune retires the input.
+    unsafe fn rune_view(input: *mut AnyObject) -> Option<*mut AnyObject> {
+        if input.is_null() {
+            return None;
+        }
+        // SAFETY: `input` is a live `UIView` on the main thread.
+        unsafe {
+            let view: *mut AnyObject = msg_send![input, superview];
+            is_kind_of(view, c"RuneView").then_some(view)
+        }
+    }
+
+    unsafe extern "C" fn input_paste(this: *mut AnyObject, _cmd: Sel, sender: *mut AnyObject) {
+        // SAFETY: UIKit sends `paste:` on the main thread, and `RuneView` implements it.
+        unsafe {
+            if let Some(view) = rune_view(this) {
+                let _: () = msg_send![view, paste: sender];
+            }
+        }
+    }
+
+    unsafe extern "C" fn input_can_perform(
+        this: *mut AnyObject,
+        _cmd: Sel,
+        action: Sel,
+        sender: *mut AnyObject,
+    ) -> Bool {
+        // SAFETY: UIKit asks on the main thread about a live `RuneTextInput`, whose superclass is
+        // `UIView`.
+        unsafe {
+            if action == sel!(paste:) {
+                return rune_view(this).map_or(
+                    Bool::NO,
+                    |view| msg_send![view, canPerformAction: action, withSender: sender],
+                );
+            }
+            match AnyClass::get(c"UIView") {
+                Some(superclass) if !this.is_null() => {
+                    msg_send![super(&*this, superclass), canPerformAction: action, withSender: sender]
+                }
+                _ => Bool::NO,
+            }
+        }
+    }
+
+    unsafe extern "C" fn become_first_responder(this: *mut AnyObject, cmd: Sel) -> Bool {
+        // SAFETY: `this` is a live `UIView`. The added methods match the signatures and encodings
+        // of `UIResponder`'s, and adding does nothing if a newer Rune has its own.
+        unsafe {
+            if !INSTALL_INPUT.is_completed() && is_kind_of(this, c"RuneTextInput") {
+                INSTALL_INPUT.call_once(|| {
+                    let Some(class) = AnyClass::get(c"RuneTextInput") else {
+                        return;
+                    };
+                    let class = (class as *const AnyClass).cast_mut();
+                    ffi::class_addMethod(
+                        class,
+                        sel!(paste:),
+                        std::mem::transmute::<PasteFn, Imp>(input_paste),
+                        c"v@:@".as_ptr(),
+                    );
+                    ffi::class_addMethod(
+                        class,
+                        sel!(canPerformAction:withSender:),
+                        std::mem::transmute::<CanPerformFn, Imp>(input_can_perform),
+                        c"B@::@".as_ptr(),
+                    );
+                });
+            }
+            let original: FocusFn = std::mem::transmute(ORIG_FOCUS.load(Ordering::Acquire));
+            original(this, cmd)
+        }
+    }
+
     unsafe extern "C" fn init_with_delegate(
         this: *mut AnyObject,
         cmd: Sel,
@@ -244,15 +327,21 @@ pub fn install_system_paste() {
     }
 
     INSTALL.call_once(|| {
-        // SAFETY: runs once on the main thread before `UIApplicationMain`; the replacement matches
-        // `-[UIEditMenuInteraction initWithDelegate:]`. The class is missing before iOS 16, where
-        // there is no alert to avoid.
+        // SAFETY: runs once on the main thread before `UIApplicationMain`; the replacements match
+        // `-[UIEditMenuInteraction initWithDelegate:]` and `-[UIView becomeFirstResponder]`. The
+        // first class is missing before iOS 16, where there is no alert to avoid.
         unsafe {
             hook(
                 c"UIEditMenuInteraction",
                 sel!(initWithDelegate:),
                 std::mem::transmute::<InitFn, Imp>(init_with_delegate),
                 &ORIG_INIT,
+            );
+            hook(
+                c"UIView",
+                sel!(becomeFirstResponder),
+                std::mem::transmute::<FocusFn, Imp>(become_first_responder),
+                &ORIG_FOCUS,
             );
         }
     });
