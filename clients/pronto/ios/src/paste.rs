@@ -15,6 +15,11 @@
 //! responder whether it can `paste:`, without trying the views behind it. That responder is Rune's
 //! hidden `RuneTextInput`, which has no `paste:`, so the tap did nothing. Here it gets one that
 //! hands over to its `RuneView`, before it first takes the keyboard.
+//!
+//! Rune also tells the keyboard that the selection *will* change only after changing it. The
+//! keyboard then finishes a pending correction, which first collapses what it finds selected. After
+//! a paste, holding a word would select it, collapse it and close the menu it had just opened. Edits
+//! the keyboard makes during that call are for text that has already moved on, so they are dropped.
 
 #![allow(unsafe_code)]
 
@@ -23,7 +28,7 @@ pub fn install_system_paste() {
     use std::ffi::{CStr, c_void};
     use std::ptr;
     use std::sync::Once;
-    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
@@ -43,14 +48,27 @@ pub fn install_system_paste() {
     type PasteFn = unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject);
     type CanPerformFn = unsafe extern "C" fn(*mut AnyObject, Sel, Sel, *mut AnyObject) -> Bool;
     type FocusFn = unsafe extern "C" fn(*mut AnyObject, Sel) -> Bool;
+    type DeleteFn = unsafe extern "C" fn(*mut AnyObject, Sel);
+    type ObjectFn = unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject);
+    type ReplaceFn = unsafe extern "C" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject);
 
     static INSTALL: Once = Once::new();
     static INSTALL_RUNE: Once = Once::new();
     static INSTALL_INPUT: Once = Once::new();
+    static INSTALL_KEYBOARD: Once = Once::new();
     static ORIG_INIT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     static ORIG_MENU: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     static ORIG_PASTE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
     static ORIG_FOCUS: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static ORIG_SET_DELEGATE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static ORIG_WILL_CHANGE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static ORIG_SELECT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static ORIG_INSERT: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static ORIG_DELETE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+    static ORIG_REPLACE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+
+    /// Set while the keyboard hears of a change Rune has already made. Main thread only.
+    static CHANGED: AtomicBool = AtomicBool::new(false);
 
     /// Replaces `class`'s own `method`, keeping the previous implementation in `original`.
     ///
@@ -62,9 +80,19 @@ pub fn install_system_paste() {
         replacement: Imp,
         original: &AtomicPtr<c_void>,
     ) -> bool {
-        let Some(class) = AnyClass::get(class) else {
-            return false;
-        };
+        // SAFETY: the caller vouches for the replacement.
+        AnyClass::get(class)
+            .is_some_and(|class| unsafe { hook_class(class, method, replacement, original) })
+    }
+
+    /// # Safety
+    /// As for [`hook`].
+    unsafe fn hook_class(
+        class: &AnyClass,
+        method: Sel,
+        replacement: Imp,
+        original: &AtomicPtr<c_void>,
+    ) -> bool {
         // SAFETY: `class` is registered, and the caller vouches for `replacement`'s signature.
         unsafe {
             let found = ffi::class_getInstanceMethod(class as *const AnyClass, method);
@@ -266,6 +294,89 @@ pub fn install_system_paste() {
         }
     }
 
+    unsafe extern "C" fn selection_will_change(
+        this: *mut AnyObject,
+        cmd: Sel,
+        input: *mut AnyObject,
+    ) {
+        // SAFETY: UIKit's own signature, on the main thread; other text inputs pass straight through.
+        unsafe {
+            let original: ObjectFn = std::mem::transmute(ORIG_WILL_CHANGE.load(Ordering::Acquire));
+            let rune = is_kind_of(input, c"RuneTextInput");
+            let before = CHANGED.swap(rune, Ordering::Relaxed);
+            original(this, cmd, input);
+            CHANGED.store(before, Ordering::Relaxed);
+        }
+    }
+
+    unsafe extern "C" fn set_input_delegate(
+        this: *mut AnyObject,
+        cmd: Sel,
+        delegate: *mut AnyObject,
+    ) {
+        // SAFETY: UIKit passes a live `UITextInputDelegate` or nil, and `selectionWillChange:` is
+        // required by that protocol.
+        unsafe {
+            if !delegate.is_null() {
+                INSTALL_KEYBOARD.call_once(|| {
+                    hook_class(
+                        (*delegate).class(),
+                        sel!(selectionWillChange:),
+                        std::mem::transmute::<ObjectFn, Imp>(selection_will_change),
+                        &ORIG_WILL_CHANGE,
+                    );
+                });
+            }
+            let original: ObjectFn = std::mem::transmute(ORIG_SET_DELEGATE.load(Ordering::Acquire));
+            original(this, cmd, delegate);
+        }
+    }
+
+    unsafe extern "C" fn select_range(this: *mut AnyObject, cmd: Sel, range: *mut AnyObject) {
+        if !CHANGED.load(Ordering::Relaxed) {
+            // SAFETY: the implementation `hook` replaced, with the same signature.
+            unsafe {
+                let original: ObjectFn = std::mem::transmute(ORIG_SELECT.load(Ordering::Acquire));
+                original(this, cmd, range);
+            }
+        }
+    }
+
+    unsafe extern "C" fn insert_text(this: *mut AnyObject, cmd: Sel, text: *mut AnyObject) {
+        if !CHANGED.load(Ordering::Relaxed) {
+            // SAFETY: the implementation `hook` replaced, with the same signature.
+            unsafe {
+                let original: ObjectFn = std::mem::transmute(ORIG_INSERT.load(Ordering::Acquire));
+                original(this, cmd, text);
+            }
+        }
+    }
+
+    unsafe extern "C" fn delete_backward(this: *mut AnyObject, cmd: Sel) {
+        if !CHANGED.load(Ordering::Relaxed) {
+            // SAFETY: the implementation `hook` replaced, with the same signature.
+            unsafe {
+                let original: DeleteFn = std::mem::transmute(ORIG_DELETE.load(Ordering::Acquire));
+                original(this, cmd);
+            }
+        }
+    }
+
+    unsafe extern "C" fn replace_range(
+        this: *mut AnyObject,
+        cmd: Sel,
+        range: *mut AnyObject,
+        text: *mut AnyObject,
+    ) {
+        if !CHANGED.load(Ordering::Relaxed) {
+            // SAFETY: the implementation `hook` replaced, with the same signature.
+            unsafe {
+                let original: ReplaceFn = std::mem::transmute(ORIG_REPLACE.load(Ordering::Acquire));
+                original(this, cmd, range, text);
+            }
+        }
+    }
+
     unsafe extern "C" fn become_first_responder(this: *mut AnyObject, cmd: Sel) -> Bool {
         // SAFETY: `this` is a live `UIView`. The added methods match the signatures and encodings
         // of `UIResponder`'s, and adding does nothing if a newer Rune has its own.
@@ -288,6 +399,36 @@ pub fn install_system_paste() {
                         std::mem::transmute::<CanPerformFn, Imp>(input_can_perform),
                         c"B@::@".as_ptr(),
                     );
+                    let hooks = [
+                        (
+                            sel!(setSelectedTextRange:),
+                            std::mem::transmute::<ObjectFn, Imp>(select_range),
+                            &ORIG_SELECT,
+                        ),
+                        (
+                            sel!(insertText:),
+                            std::mem::transmute::<ObjectFn, Imp>(insert_text),
+                            &ORIG_INSERT,
+                        ),
+                        (
+                            sel!(deleteBackward),
+                            std::mem::transmute::<DeleteFn, Imp>(delete_backward),
+                            &ORIG_DELETE,
+                        ),
+                        (
+                            sel!(replaceRange:withText:),
+                            std::mem::transmute::<ReplaceFn, Imp>(replace_range),
+                            &ORIG_REPLACE,
+                        ),
+                        (
+                            sel!(setInputDelegate:),
+                            std::mem::transmute::<ObjectFn, Imp>(set_input_delegate),
+                            &ORIG_SET_DELEGATE,
+                        ),
+                    ];
+                    for (method, replacement, original) in hooks {
+                        hook(c"RuneTextInput", method, replacement, original);
+                    }
                 });
             }
             let original: FocusFn = std::mem::transmute(ORIG_FOCUS.load(Ordering::Acquire));
