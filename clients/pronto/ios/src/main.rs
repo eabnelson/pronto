@@ -6,6 +6,7 @@
 
 mod badge;
 mod display_link;
+mod paste;
 mod retina;
 mod scene;
 mod video;
@@ -13,6 +14,7 @@ mod video;
 fn main() {
     badge::install_badge_clear();
     display_link::install_common_modes_fix();
+    paste::install_system_paste();
     retina::install_scale_sync();
     scene::install_scene_delegate();
     video::install_ios_video();

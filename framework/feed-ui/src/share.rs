@@ -243,6 +243,7 @@ pub fn destinations(
                 "id": sp.id,
                 "name": sp.name,
                 "emoji": sp.emoji,
+                "about": sp.bio.trim().lines().next().unwrap_or_default(),
             })
         })
         .collect();
@@ -250,6 +251,7 @@ pub fn destinations(
         "origin": origin,
         "workspaceId": workspace_id,
         "workspaceName": feed.studio_name,
+        "me": feed.me.name,
         "defaultSpaceId": default_space,
         "spaces": spaces,
     })
@@ -517,6 +519,8 @@ mod tests {
         assert_eq!(ctx["origin"], "https://example.test");
         assert!(ctx.get("token").is_none());
         assert_eq!(ctx["workspaceId"], "std_sample");
+        assert_eq!(ctx["me"], feed.me.name.as_str());
+        assert!(ctx["spaces"][0]["about"].is_string());
         assert_eq!(
             ctx["spaces"].as_array().unwrap().len(),
             feed.writable_spaces().len()

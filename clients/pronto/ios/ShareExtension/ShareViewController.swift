@@ -1,23 +1,10 @@
 import Foundation
 import UIKit
-import ImageIO
-import UniformTypeIdentifiers
 
-/// Inline native iOS Share Extension for Zo Feed.
-///
-/// Presents a compact native compose sheet right over whichever app you are currently in
-/// (Safari, Photos, Notes, Files, Messages, etc.) so you can pick a Space, optionally add a note,
-/// and post without ever leaving the current app.
+/// The Share Extension: Pronto's New post page over whichever app you share from, so you can pick
+/// a Space, add a note and post without leaving it. Laid out like the app's own phone composer.
 @objc(ShareViewController)
 final class ShareViewController: UIViewController, UITextViewDelegate {
-
-    private struct ExtractedFile {
-        let id: UUID = UUID()
-        let name: String
-        let mimeType: String
-        let data: Data
-        let thumbnail: UIImage?
-    }
 
     // MARK: - State
 
@@ -27,422 +14,444 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     private var submission = UUID().uuidString
     private var sharedTitle: String?
     private var sharedURL: URL?
-    private var sharedFiles: [ExtractedFile] = []
+    private var sharedFiles: [SharedFile] = []
+    /// Uploads that already succeeded, so a retry doesn't send them again.
+    private var uploaded: [UUID: String] = [:]
     private var isPosting = false
     private var isExtracting = true
 
-    // MARK: - UI Elements
+    // MARK: - Views
 
-    private let headerBar = UIView()
     private let cancelButton = UIButton(type: .system)
-    private let titleLabel = UILabel()
-    private let postButton = UIButton(type: .system)
-    private let postSpinner = UIActivityIndicatorView(style: .medium)
-    private let headerDivider = UIView()
-
     private let scrollView = UIScrollView()
-    private let contentStack = UIStackView()
-
-    private let spaceHeading = UILabel()
-    private let spaceScroll = UIScrollView()
-    private let spaceChipStack = UIStackView()
-
-    private let noteContainer = UIView()
+    private let avatarLabel = UILabel()
+    private let threadLine = UIView()
+    private let chipStack = UIStackView()
     private let noteView = UITextView()
     private let notePlaceholder = UILabel()
-
     private let previewStack = UIStackView()
     private let statusLabel = UILabel()
-
-    private let toastView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    private let toastLabel = UILabel()
+    private let progressStack = UIStackView()
+    private let progressLabel = UILabel()
+    private let progressSpinner = UIActivityIndicatorView(style: .medium)
+    private let postButton = UIButton(type: .system)
+    private let bar = UIView()
+    private var picker: SpacePicker?
 
     private static let lastSpaceDefaultsKey = "zofeed.share.lastSpaceId"
+    private static let gutter: CGFloat = 16
+    private static let avatarSize: CGFloat = 44
 
     // MARK: - Lifecycle
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .systemBackground
-        preferredContentSize = CGSize(width: 0, height: 480)
-
+        view.backgroundColor = Style.surface
         buildUI()
         guard let context, context.token != nil, let first = spaces.first else {
-            showError("Open Pronto and sign in to a Zo Cloud with a Space you can post to, then share again.")
+            isExtracting = false
+            noteView.isEditable = false
+            show("Open Pronto and sign in to a Zo Cloud with a Space you can post to, then share again.")
             return
         }
-        spaceHeading.text = "Post to \(context.workspaceName)"
         let last = UserDefaults.standard.string(forKey: Self.lastSpaceDefaultsKey)
-        selectedSpaceId = spaces.first(where: { $0.id == last })?.id ?? context.defaultSpaceId ?? first.id
-        rebuildSpaceChips()
-        extractSharedItems()
+        selectedSpaceId = [last, context.defaultSpaceId].compactMap { $0 }
+            .first(where: { id in spaces.contains { $0.id == id } }) ?? first.id
+        rebuildChips()
+        loadSharedItems()
     }
 
-    private func showError(_ message: String) {
-        statusLabel.text = message
-        statusLabel.isHidden = false
-        updatePostButtonState()
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if noteView.isEditable { noteView.becomeFirstResponder() }
     }
 
-    // MARK: - UI Construction
+    // MARK: - Layout
 
     private func buildUI() {
-        // Header bar
-        headerBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(headerBar)
-
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
-        cancelButton.setTitle("Cancel", for: .normal)
-        cancelButton.titleLabel?.font = .systemFont(ofSize: 16, weight: .regular)
-        cancelButton.tintColor = .secondaryLabel
-        cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = "Pronto"
-        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
-        titleLabel.textColor = .label
-        titleLabel.textAlignment = .center
-
-        var postConfig = UIButton.Configuration.filled()
-        postConfig.title = "Post"
-        postConfig.baseBackgroundColor = .label
-        postConfig.baseForegroundColor = .systemBackground
-        postConfig.cornerStyle = .capsule
-        postConfig.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
-        postConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = .systemFont(ofSize: 15, weight: .semibold)
-            return out
+        let header = buildHeader()
+        buildBar()
+        let page = buildPage()
+        [header, scrollView, bar].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview($0)
         }
-        postButton.configuration = postConfig
-        postButton.translatesAutoresizingMaskIntoConstraints = false
-        postButton.addTarget(self, action: #selector(postTapped), for: .touchUpInside)
-
-        postSpinner.translatesAutoresizingMaskIntoConstraints = false
-        postSpinner.hidesWhenStopped = true
-
-        headerDivider.translatesAutoresizingMaskIntoConstraints = false
-        headerDivider.backgroundColor = .separator
-
-        headerBar.addSubview(cancelButton)
-        headerBar.addSubview(titleLabel)
-        headerBar.addSubview(postButton)
-        headerBar.addSubview(postSpinner)
-        headerBar.addSubview(headerDivider)
-
-        // Scrollable body
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.alwaysBounceVertical = true
         scrollView.keyboardDismissMode = .interactive
-        view.addSubview(scrollView)
+        page.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(page)
+        // The empty page below the text is part of the field.
+        let tap = UITapGestureRecognizer(target: self, action: #selector(pageTapped))
+        tap.cancelsTouchesInView = false
+        scrollView.addGestureRecognizer(tap)
 
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.axis = .vertical
-        contentStack.spacing = 14
-        contentStack.alignment = .fill
-        scrollView.addSubview(contentStack)
-
-        // Space selector
-        let spaceSection = UIStackView()
-        spaceSection.axis = .vertical
-        spaceSection.spacing = 8
-
-        spaceHeading.text = "Post to Space"
-        spaceHeading.font = .systemFont(ofSize: 12, weight: .semibold)
-        spaceHeading.textColor = .secondaryLabel
-        spaceSection.addArrangedSubview(spaceHeading)
-
-        spaceScroll.showsHorizontalScrollIndicator = false
-        spaceScroll.translatesAutoresizingMaskIntoConstraints = false
-        spaceScroll.heightAnchor.constraint(equalToConstant: 40).isActive = true
-
-        spaceChipStack.translatesAutoresizingMaskIntoConstraints = false
-        spaceChipStack.axis = .horizontal
-        spaceChipStack.spacing = 8
-        spaceChipStack.alignment = .center
-        spaceScroll.addSubview(spaceChipStack)
-
+        let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            spaceChipStack.leadingAnchor.constraint(equalTo: spaceScroll.contentLayoutGuide.leadingAnchor),
-            spaceChipStack.trailingAnchor.constraint(equalTo: spaceScroll.contentLayoutGuide.trailingAnchor),
-            spaceChipStack.topAnchor.constraint(equalTo: spaceScroll.contentLayoutGuide.topAnchor),
-            spaceChipStack.bottomAnchor.constraint(equalTo: spaceScroll.contentLayoutGuide.bottomAnchor),
-            spaceChipStack.heightAnchor.constraint(equalTo: spaceScroll.frameLayoutGuide.heightAnchor),
-        ])
-        spaceSection.addArrangedSubview(spaceScroll)
-        contentStack.addArrangedSubview(spaceSection)
+            header.topAnchor.constraint(equalTo: safe.topAnchor),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            header.heightAnchor.constraint(equalToConstant: 60),
 
-        // Note input
-        noteContainer.backgroundColor = .secondarySystemBackground
-        noteContainer.layer.cornerRadius = 14
-        noteContainer.translatesAutoresizingMaskIntoConstraints = false
-
-        noteView.translatesAutoresizingMaskIntoConstraints = false
-        noteView.backgroundColor = .clear
-        noteView.font = .systemFont(ofSize: 16)
-        noteView.textColor = .label
-        noteView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 12, right: 10)
-        noteView.isScrollEnabled = true
-        noteView.delegate = self
-
-        notePlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        notePlaceholder.text = "Add a note (optional)…"
-        notePlaceholder.font = .systemFont(ofSize: 16)
-        notePlaceholder.textColor = .placeholderText
-
-        noteContainer.addSubview(noteView)
-        noteContainer.addSubview(notePlaceholder)
-
-        NSLayoutConstraint.activate([
-            noteContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 96),
-            noteView.topAnchor.constraint(equalTo: noteContainer.topAnchor),
-            noteView.leadingAnchor.constraint(equalTo: noteContainer.leadingAnchor),
-            noteView.trailingAnchor.constraint(equalTo: noteContainer.trailingAnchor),
-            noteView.bottomAnchor.constraint(equalTo: noteContainer.bottomAnchor),
-            noteView.heightAnchor.constraint(equalToConstant: 104),
-            notePlaceholder.topAnchor.constraint(equalTo: noteContainer.topAnchor, constant: 12),
-            notePlaceholder.leadingAnchor.constraint(equalTo: noteContainer.leadingAnchor, constant: 15),
-            notePlaceholder.trailingAnchor.constraint(lessThanOrEqualTo: noteContainer.trailingAnchor, constant: -15),
-        ])
-        contentStack.addArrangedSubview(noteContainer)
-
-        // Shared item previews (photos, link card, files)
-        previewStack.axis = .vertical
-        previewStack.spacing = 10
-        contentStack.addArrangedSubview(previewStack)
-
-        // Error / status text
-        statusLabel.font = .systemFont(ofSize: 13)
-        statusLabel.textColor = .systemRed
-        statusLabel.numberOfLines = 0
-        statusLabel.isHidden = true
-        contentStack.insertArrangedSubview(statusLabel, at: 1)
-
-        // Confirmation toast
-        toastView.translatesAutoresizingMaskIntoConstraints = false
-        toastView.layer.cornerRadius = 20
-        toastView.clipsToBounds = true
-        toastView.alpha = 0
-        toastView.isUserInteractionEnabled = false
-
-        toastLabel.translatesAutoresizingMaskIntoConstraints = false
-        toastLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        toastLabel.textColor = .label
-        toastView.contentView.addSubview(toastLabel)
-        view.addSubview(toastView)
-
-        NSLayoutConstraint.activate([
-            headerBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            headerBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            headerBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: 56),
-
-            cancelButton.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 16),
-            cancelButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-
-            titleLabel.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
-            titleLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-
-            postButton.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -16),
-            postButton.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            postButton.heightAnchor.constraint(equalToConstant: 34),
-
-            postSpinner.centerXAnchor.constraint(equalTo: postButton.centerXAnchor),
-            postSpinner.centerYAnchor.constraint(equalTo: postButton.centerYAnchor),
-
-            headerDivider.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
-            headerDivider.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
-            headerDivider.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
-            headerDivider.heightAnchor.constraint(equalToConstant: 0.5),
-
-            scrollView.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
+            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bar.topAnchor),
 
-            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 16),
-            contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 16),
-            contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -16),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -20),
-            contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -32),
+            page.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 12),
+            page.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -20),
+            page.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: Self.gutter),
+            page.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+            page.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -Self.gutter),
 
-            toastView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            toastView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            toastLabel.leadingAnchor.constraint(equalTo: toastView.contentView.leadingAnchor, constant: 20),
-            toastLabel.trailingAnchor.constraint(equalTo: toastView.contentView.trailingAnchor, constant: -20),
-            toastLabel.topAnchor.constraint(equalTo: toastView.contentView.topAnchor, constant: 14),
-            toastLabel.bottomAnchor.constraint(equalTo: toastView.contentView.bottomAnchor, constant: -14),
+            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 60),
         ])
-
-        updatePostButtonState()
+        updateState()
     }
 
-    private func rebuildSpaceChips() {
-        for sub in spaceChipStack.arrangedSubviews {
-            spaceChipStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
+    private func buildHeader() -> UIView {
+        let header = UIView()
+        cancelButton.setTitle("Cancel", for: .normal)
+        cancelButton.titleLabel?.font = Style.body
+        cancelButton.tintColor = Style.text
+        cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
+
+        let title = UILabel()
+        title.text = "New post"
+        title.font = Style.strong
+        title.textColor = Style.text
+        title.accessibilityTraits = .header
+
+        let divider = UIView()
+        divider.backgroundColor = Style.line
+        [cancelButton, title, divider].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            header.addSubview($0)
         }
-        for (idx, space) in spaces.enumerated() {
-            let selected = space.id == selectedSpaceId
-            let prefix = space.emoji.flatMap { $0.isEmpty ? nil : "\($0) " } ?? ""
-            let suffix = selected ? " ✓" : ""
-            var cfg = UIButton.Configuration.filled()
-            cfg.title = "\(prefix)\(space.name)\(suffix)"
-            cfg.cornerStyle = .capsule
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 13, bottom: 8, trailing: 13)
-            cfg.baseBackgroundColor = selected ? UIColor.systemBlue.withAlphaComponent(0.14) : .secondarySystemBackground
-            cfg.baseForegroundColor = selected ? .systemBlue : .label
-            cfg.background.strokeColor = selected ? .systemBlue : .clear
-            cfg.background.strokeWidth = selected ? 1.5 : 0
-            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-                var out = incoming
-                out.font = .systemFont(ofSize: 14, weight: .semibold)
-                return out
-            }
-            let button = UIButton(configuration: cfg)
-            button.tag = idx
-            button.addTarget(self, action: #selector(spaceChipTapped(_:)), for: .touchUpInside)
-            spaceChipStack.addArrangedSubview(button)
+        NSLayoutConstraint.activate([
+            cancelButton.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 18),
+            cancelButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            cancelButton.heightAnchor.constraint(equalToConstant: 44),
+            title.centerXAnchor.constraint(equalTo: header.centerXAnchor),
+            title.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+            divider.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            divider.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            divider.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+        ])
+        return header
+    }
+
+    /// Avatar and thread line on the left; destination, text and attachments beside them.
+    private func buildPage() -> UIView {
+        let page = UIView()
+
+        avatarLabel.text = String((context?.me ?? context?.workspaceName ?? "").first ?? "P").uppercased()
+        avatarLabel.font = .systemFont(ofSize: 20, weight: .bold)
+        avatarLabel.textColor = Style.text
+        avatarLabel.textAlignment = .center
+        avatarLabel.backgroundColor = Style.raised
+        avatarLabel.layer.cornerRadius = Self.avatarSize / 2
+        avatarLabel.clipsToBounds = true
+        avatarLabel.isAccessibilityElement = false
+        threadLine.backgroundColor = Style.line
+        threadLine.layer.cornerRadius = 1
+
+        let strip = FadingScrollView()
+        strip.showsHorizontalScrollIndicator = false
+        chipStack.axis = .horizontal
+        chipStack.spacing = 8
+        chipStack.alignment = .center
+        chipStack.translatesAutoresizingMaskIntoConstraints = false
+        strip.addSubview(chipStack)
+
+        noteView.backgroundColor = .clear
+        noteView.font = Style.body
+        noteView.textColor = Style.text
+        noteView.tintColor = Style.link
+        noteView.isScrollEnabled = false
+        noteView.textContainerInset = UIEdgeInsets(top: 3, left: 0, bottom: 6, right: 0)
+        noteView.textContainer.lineFragmentPadding = 0
+        noteView.accessibilityLabel = "Post"
+        noteView.delegate = self
+        notePlaceholder.text = "What’s new?"
+        notePlaceholder.font = Style.body
+        notePlaceholder.textColor = Style.muted
+        notePlaceholder.isAccessibilityElement = false
+
+        statusLabel.font = Style.small
+        statusLabel.textColor = Style.danger
+        statusLabel.numberOfLines = 0
+        statusLabel.isHidden = true
+        previewStack.axis = .vertical
+        previewStack.spacing = 10
+
+        let written = UIStackView(arrangedSubviews: [noteView, statusLabel, previewStack])
+        written.axis = .vertical
+        written.spacing = 10
+
+        [avatarLabel, threadLine, strip, written].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            page.addSubview($0)
+        }
+        notePlaceholder.translatesAutoresizingMaskIntoConstraints = false
+        noteView.addSubview(notePlaceholder)
+
+        NSLayoutConstraint.activate([
+            avatarLabel.topAnchor.constraint(equalTo: page.topAnchor),
+            avatarLabel.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            avatarLabel.widthAnchor.constraint(equalToConstant: Self.avatarSize),
+            avatarLabel.heightAnchor.constraint(equalToConstant: Self.avatarSize),
+            threadLine.topAnchor.constraint(equalTo: avatarLabel.bottomAnchor, constant: 8),
+            threadLine.centerXAnchor.constraint(equalTo: avatarLabel.centerXAnchor),
+            threadLine.widthAnchor.constraint(equalToConstant: 2),
+            threadLine.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+            threadLine.bottomAnchor.constraint(equalTo: page.bottomAnchor),
+
+            strip.topAnchor.constraint(equalTo: page.topAnchor),
+            strip.leadingAnchor.constraint(equalTo: avatarLabel.trailingAnchor, constant: 12),
+            strip.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            strip.heightAnchor.constraint(equalToConstant: 34),
+            chipStack.leadingAnchor.constraint(equalTo: strip.contentLayoutGuide.leadingAnchor),
+            chipStack.trailingAnchor.constraint(equalTo: strip.contentLayoutGuide.trailingAnchor, constant: -Self.gutter),
+            chipStack.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
+            chipStack.bottomAnchor.constraint(equalTo: strip.contentLayoutGuide.bottomAnchor),
+            chipStack.heightAnchor.constraint(equalTo: strip.frameLayoutGuide.heightAnchor),
+
+            written.topAnchor.constraint(equalTo: strip.bottomAnchor, constant: 2),
+            written.leadingAnchor.constraint(equalTo: strip.leadingAnchor),
+            written.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -Self.gutter),
+            written.bottomAnchor.constraint(lessThanOrEqualTo: page.bottomAnchor),
+            notePlaceholder.topAnchor.constraint(equalTo: noteView.topAnchor, constant: 3),
+            notePlaceholder.leadingAnchor.constraint(equalTo: noteView.leadingAnchor),
+        ])
+        return page
+    }
+
+    private func buildBar() {
+        progressLabel.font = Style.small
+        progressLabel.textColor = Style.muted
+        progressStack.axis = .horizontal
+        progressStack.spacing = 8
+        progressStack.alignment = .center
+        progressStack.addArrangedSubview(progressSpinner)
+        progressStack.addArrangedSubview(progressLabel)
+
+        var config = UIButton.Configuration.filled()
+        config.title = "Post"
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 22, bottom: 0, trailing: 22)
+        config.titleTextAttributesTransformer = Style.font(Style.strong)
+        postButton.configuration = config
+        postButton.configurationUpdateHandler = { button in
+            button.configuration?.baseBackgroundColor = button.isEnabled ? Style.text : Style.raised
+            button.configuration?.baseForegroundColor = button.isEnabled ? Style.surface : Style.muted
+        }
+        postButton.addTarget(self, action: #selector(postTapped), for: .touchUpInside)
+
+        [progressStack, postButton].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            bar.addSubview($0)
+        }
+        NSLayoutConstraint.activate([
+            progressStack.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: Self.gutter),
+            progressStack.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            progressStack.trailingAnchor.constraint(lessThanOrEqualTo: postButton.leadingAnchor, constant: -12),
+            postButton.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -Self.gutter),
+            postButton.centerYAnchor.constraint(equalTo: bar.centerYAnchor),
+            postButton.heightAnchor.constraint(equalToConstant: 44),
+        ])
+    }
+
+    // MARK: - Destination
+
+    /// "Name › Space", then the other Spaces one tap away.
+    private func rebuildChips() {
+        chipStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let name = UILabel()
+        name.text = context?.me ?? context?.workspaceName
+        name.font = Style.strong
+        name.textColor = Style.text
+        let arrow = UIImageView(image: Style.symbol("chevron.right", 11, .semibold))
+        arrow.tintColor = Style.muted
+        chipStack.addArrangedSubview(name)
+        chipStack.addArrangedSubview(arrow)
+
+        if let current = spaces.first(where: { $0.id == selectedSpaceId }) {
+            let chip = chip(for: current, color: Style.link) { [weak self] in self?.togglePicker() }
+            chip.configuration?.image = Style.symbol("chevron.down", 11, .semibold)?
+                .withTintColor(Style.muted, renderingMode: .alwaysOriginal)
+            chip.configuration?.imagePlacement = .trailing
+            chip.configuration?.imagePadding = 6
+            chip.accessibilityLabel = "Space: \(current.name)"
+            chip.accessibilityHint = "Shows your Spaces"
+            chipStack.addArrangedSubview(chip)
+        }
+        for space in spaces.filter({ $0.id != selectedSpaceId }).prefix(6) {
+            let chip = chip(for: space, color: Style.muted) { [weak self] in self?.select(space.id) }
+            chip.accessibilityLabel = "Post to \(space.name)"
+            chipStack.addArrangedSubview(chip)
         }
     }
+
+    private func chip(for space: ShareContext.Space, color: UIColor, action: @escaping () -> Void) -> UIButton {
+        var config = UIButton.Configuration.filled()
+        config.title = space.label
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+        config.baseBackgroundColor = Style.raised
+        config.baseForegroundColor = color
+        config.titleLineBreakMode = .byTruncatingTail
+        config.titleTextAttributesTransformer = Style.font(Style.strong)
+        let button = UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        button.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
+        return button
+    }
+
+    private func select(_ id: String) {
+        guard !isPosting else { return }
+        if id != selectedSpaceId {
+            selectedSpaceId = id
+            submission = UUID().uuidString
+            uploaded = [:]
+            rebuildChips()
+        }
+        closePicker()
+        updateState()
+    }
+
+    private func togglePicker() {
+        guard !isPosting else { return }
+        guard picker == nil else { return closePicker() }
+        let picker = SpacePicker(spaces: spaces, selected: selectedSpaceId)
+        picker.onSelect = { [weak self] in self?.select($0) }
+        picker.onClose = { [weak self] in self?.closePicker() }
+        picker.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(picker)
+        NSLayoutConstraint.activate([
+            picker.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 34),
+            picker.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            picker.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            picker.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -10),
+        ])
+        self.picker = picker
+        picker.show()
+        UIView.animate(withDuration: 0.12) { self.bar.alpha = 0 }
+        UIAccessibility.post(notification: .screenChanged, argument: picker)
+    }
+
+    private func closePicker() {
+        guard let picker else { return }
+        self.picker = nil
+        // First, so the keyboard stays up when the search field goes away.
+        if noteView.isEditable { noteView.becomeFirstResponder() }
+        picker.hide()
+        UIView.animate(withDuration: 0.18) { self.bar.alpha = 1 }
+    }
+
+    // MARK: - Attachments
 
     private func rebuildPreviews() {
-        for sub in previewStack.arrangedSubviews {
-            previewStack.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
+        previewStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let photos = sharedFiles.filter { $0.thumbnail != nil }
+        if !photos.isEmpty {
+            previewStack.addArrangedSubview(PreviewViews.photos(photos) { [weak self] in self?.remove($0) })
         }
-
-        // 1. Photo thumbnail strip
-        let imageFiles = sharedFiles.filter { $0.thumbnail != nil }
-        if !imageFiles.isEmpty {
-            let strip = UIScrollView()
-            strip.showsHorizontalScrollIndicator = false
-            strip.translatesAutoresizingMaskIntoConstraints = false
-            strip.heightAnchor.constraint(equalToConstant: 88).isActive = true
-
-            let row = UIStackView()
-            row.translatesAutoresizingMaskIntoConstraints = false
-            row.axis = .horizontal
-            row.spacing = 10
-            strip.addSubview(row)
-
-            NSLayoutConstraint.activate([
-                row.leadingAnchor.constraint(equalTo: strip.contentLayoutGuide.leadingAnchor),
-                row.trailingAnchor.constraint(equalTo: strip.contentLayoutGuide.trailingAnchor),
-                row.topAnchor.constraint(equalTo: strip.contentLayoutGuide.topAnchor),
-                row.bottomAnchor.constraint(equalTo: strip.contentLayoutGuide.bottomAnchor),
-                row.heightAnchor.constraint(equalTo: strip.frameLayoutGuide.heightAnchor),
-            ])
-
-            for file in imageFiles {
-                let thumb = UIImageView(image: file.thumbnail)
-                thumb.contentMode = .scaleAspectFill
-                thumb.clipsToBounds = true
-                thumb.layer.cornerRadius = 12
-                thumb.translatesAutoresizingMaskIntoConstraints = false
-                thumb.widthAnchor.constraint(equalToConstant: 88).isActive = true
-                thumb.heightAnchor.constraint(equalToConstant: 88).isActive = true
-                row.addArrangedSubview(thumb)
-            }
-            previewStack.addArrangedSubview(strip)
+        if let url = sharedURL, !noteView.text.contains(url.absoluteString) {
+            previewStack.addArrangedSubview(PreviewViews.link(url, title: sharedTitle) { [weak self] in
+                self?.sharedURL = nil
+                self?.sharedTitle = nil
+                self?.contentChanged()
+                self?.rebuildPreviews()
+            })
         }
-
-        // 2. Link preview card
-        if let url = sharedURL {
-            let card = UIView()
-            card.backgroundColor = .secondarySystemBackground
-            card.layer.cornerRadius = 14
-            card.layer.borderWidth = 0.5
-            card.layer.borderColor = UIColor.separator.cgColor
-
-            let stack = UIStackView()
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            stack.axis = .vertical
-            stack.spacing = 3
-
-            if let title = sharedTitle, !title.isEmpty, title != url.absoluteString {
-                let heading = UILabel()
-                heading.text = title
-                heading.font = .systemFont(ofSize: 14, weight: .semibold)
-                heading.textColor = .label
-                heading.numberOfLines = 2
-                stack.addArrangedSubview(heading)
-            }
-            let urlLabel = UILabel()
-            urlLabel.text = url.absoluteString
-            urlLabel.font = .systemFont(ofSize: 13)
-            urlLabel.textColor = .systemBlue
-            urlLabel.numberOfLines = 2
-            urlLabel.lineBreakMode = .byTruncatingTail
-            stack.addArrangedSubview(urlLabel)
-
-            card.addSubview(stack)
-            NSLayoutConstraint.activate([
-                stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
-                stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-                stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-                stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
-            ])
-            previewStack.addArrangedSubview(card)
+        for file in sharedFiles where file.thumbnail == nil {
+            previewStack.addArrangedSubview(PreviewViews.file(file) { [weak self] in self?.remove(file.id) })
         }
-
-        // 3. Non-image files / videos
-        let otherFiles = sharedFiles.filter { $0.thumbnail == nil }
-        for file in otherFiles {
-            let chip = UIView()
-            chip.backgroundColor = .secondarySystemBackground
-            chip.layer.cornerRadius = 12
-
-            let label = UILabel()
-            label.translatesAutoresizingMaskIntoConstraints = false
-            label.text = "\(file.name) · \(Self.formatBytes(file.data.count))"
-            label.font = .systemFont(ofSize: 13, weight: .medium)
-            label.textColor = .label
-            label.lineBreakMode = .byTruncatingMiddle
-
-            chip.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.topAnchor.constraint(equalTo: chip.topAnchor, constant: 10),
-                label.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 12),
-                label.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -12),
-                label.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -10),
-            ])
-            previewStack.addArrangedSubview(chip)
-        }
-
-        updatePostButtonState()
+        updateState()
     }
 
-    private func updatePostButtonState() {
+    private func remove(_ id: UUID) {
+        guard !isPosting else { return }
+        sharedFiles.removeAll { $0.id == id }
+        contentChanged()
+        rebuildPreviews()
+    }
+
+    private func loadSharedItems() {
+        let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
+        let loader = SharedItemLoader(items: items)
+        Task { @MainActor [weak self] in
+            // Text and links are quick, so they show while photos still load.
+            let words = await loader.words()
+            guard let self else { return }
+            self.sharedTitle = words.title
+            self.sharedURL = words.url
+            if !words.text.isEmpty {
+                // Keeps anything typed while loading.
+                let typed = self.noteView.text ?? ""
+                self.noteView.text = typed.isEmpty ? words.text : words.text + "\n" + typed
+            }
+            self.rebuildPreviews()
+
+            let (files, unread) = await loader.files()
+            self.sharedFiles = files
+            self.isExtracting = false
+            if unread > 0 {
+                let which = unread == 1 ? "1 attachment" : "\(unread) attachments"
+                self.show("\(which) couldn’t be read and won’t be posted. Files can be up to 50 MB each.")
+            }
+            self.rebuildPreviews()
+        }
+    }
+
+    // MARK: - State
+
+    private func contentChanged() {
+        submission = UUID().uuidString
+        updateState()
+    }
+
+    private func show(_ message: String) {
+        statusLabel.text = message
+        statusLabel.isHidden = false
+        UIAccessibility.post(notification: .announcement, argument: message)
+        updateState()
+    }
+
+    private func updateState() {
         let hasText = !noteView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasContent = hasText || sharedURL != nil || !sharedFiles.isEmpty
-        let enabled = !isPosting && !isExtracting && hasContent && !selectedSpaceId.isEmpty
-        spaceChipStack.isUserInteractionEnabled = !isPosting
-        noteView.isEditable = !isPosting
+        postButton.isEnabled = !isPosting && !isExtracting && hasContent && !selectedSpaceId.isEmpty
         cancelButton.isEnabled = !isPosting
-        isModalInPresentation = isPosting
-        postButton.isEnabled = enabled
-        postButton.alpha = isPosting ? 0.0 : (enabled ? 1.0 : 0.45)
-        if isPosting {
-            postSpinner.startAnimating()
-        } else {
-            postSpinner.stopAnimating()
-        }
-        notePlaceholder.isHidden = !noteView.text.isEmpty
+        chipStack.isUserInteractionEnabled = !isPosting
+        previewStack.isUserInteractionEnabled = !isPosting
+        // Closing with a swipe would drop what's written; Cancel still does it on purpose.
+        isModalInPresentation = isPosting || hasText
+        notePlaceholder.isHidden = !noteView.text.isEmpty || !noteView.isEditable
+        let progress = isPosting ? "Posting…" : (isExtracting ? "Loading…" : nil)
+        progressLabel.text = progress
+        progressStack.isHidden = progress == nil
+        if progress == nil { progressSpinner.stopAnimating() } else { progressSpinner.startAnimating() }
     }
 
     func textViewDidChange(_ textView: UITextView) {
-        submission = UUID().uuidString
-        updatePostButtonState()
+        contentChanged()
+    }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        // Not `isEditable`, which would close the keyboard while posting.
+        !isPosting
     }
 
     // MARK: - Actions
 
-    @objc private func spaceChipTapped(_ sender: UIButton) {
-        guard sender.tag >= 0, sender.tag < spaces.count else { return }
-        selectedSpaceId = spaces[sender.tag].id
-        submission = UUID().uuidString
-        rebuildSpaceChips()
+    @objc private func pageTapped(_ tap: UITapGestureRecognizer) {
+        guard noteView.isEditable, !noteView.isFirstResponder else { return }
+        noteView.becomeFirstResponder()
     }
 
     @objc private func cancelTapped() {
@@ -450,259 +459,69 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     }
 
     @objc private func postTapped() {
-        guard postButton.isEnabled, let context, let token = context.token,
-              ShareContext.current() == context else {
-            showError("Your Zo Cloud changed. Close this sheet and share again.")
+        guard postButton.isEnabled else { return }
+        guard let context, let token = context.token,
+              let now = ShareContext.current(), now.isSameCloud(as: context),
+              now.spaces.contains(where: { $0.id == selectedSpaceId }) else {
+            show("Your Zo Cloud changed. Close this and share again.")
             return
         }
+        closePicker()
         let gateway = ShareGateway(context: context, token: token)
-        let text = composeFinalText()
+        let text = finalText()
         let space = selectedSpaceId
-        let spaceName = spaces.first(where: { $0.id == space })?.name ?? context.workspaceName
+        let name = spaces.first(where: { $0.id == space })?.name ?? context.workspaceName
         isPosting = true
         statusLabel.isHidden = true
-        updatePostButtonState()
-        noteView.resignFirstResponder()
+        updateState()
 
-        Task {
+        Task { @MainActor in
             do {
                 var ids: [String] = []
                 for file in sharedFiles {
-                    ids.append(try await gateway.upload(space: space, name: file.name, mime: file.mimeType, data: file.data))
+                    if let id = uploaded[file.id] {
+                        ids.append(id)
+                        continue
+                    }
+                    let id = try await gateway.upload(space: space, name: file.name, mime: file.mimeType, data: file.data)
+                    uploaded[file.id] = id
+                    ids.append(id)
                 }
-                guard ShareContext.current() == context else { throw URLError(.userAuthenticationRequired) }
+                guard let now = ShareContext.current(), now.isSameCloud(as: context) else {
+                    throw URLError(.userAuthenticationRequired)
+                }
                 try await gateway.post(space: space, text: text, artifacts: ids, clientId: submission)
                 UserDefaults.standard.set(space, forKey: Self.lastSpaceDefaultsKey)
-                finishWithConfirmation("Posted to \(spaceName) ✓")
+                finish("Posted to \(name)")
             } catch {
                 isPosting = false
-                showError((error as? URLError)?.code == .userAuthenticationRequired
+                show((error as? URLError)?.code == .userAuthenticationRequired
                     ? "Reopen Pronto to check your sign-in and Cloud, then share again."
-                    : "Couldn't confirm the post. Check your connection and tap Post to retry.")
+                    : "Couldn’t confirm the post. Check your connection and tap Post to try again.")
             }
         }
     }
 
-    private func composeFinalText() -> String {
+    private func finalText() -> String {
         let note = noteView.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let urlStr = sharedURL?.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = sharedTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        switch (note.isEmpty ? nil : note, title?.isEmpty == true ? nil : title, urlStr?.isEmpty == true ? nil : urlStr) {
-        case let (n?, _, u?) where n.contains(u):
-            return n
-        case let (n?, _, u?):
-            return "\(n)\n\n\(u)"
-        case let (n?, _, nil):
-            return n
-        case let (nil, t?, u?) where t != u:
-            return "\(t)\n\(u)"
-        case let (nil, _, u?):
-            return u
-        case let (nil, t?, nil):
-            return t
-        case (nil, nil, nil):
-            return ""
+        let url = sharedURL?.absoluteString ?? ""
+        let title = sharedTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !note.isEmpty {
+            return url.isEmpty || note.contains(url) ? note : "\(note)\n\n\(url)"
         }
+        if url.isEmpty { return sharedFiles.isEmpty ? title : "" }
+        return title.isEmpty || title == url ? url : "\(title)\n\(url)"
     }
 
-    private func finishWithConfirmation(_ message: String) {
-        toastLabel.text = message
-        UIView.animate(withDuration: 0.18) {
-            self.toastView.alpha = 1
-        } completion: { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
-                self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
-            }
+    private func finish(_ message: String) {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        UIAccessibility.post(notification: .announcement, argument: message)
+        progressSpinner.stopAnimating()
+        progressLabel.textColor = Style.text
+        progressLabel.font = Style.strong
+        progressLabel.text = "\(message) ✓"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
         }
-    }
-
-    // MARK: - Shared Item Extraction
-
-    private func extractSharedItems() {
-        let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
-        let group = DispatchGroup()
-        let lock = NSLock()
-
-        var foundTitle: String?
-        var textParts: [String] = []
-        var foundURL: URL?
-        var foundFiles: [ExtractedFile] = []
-        var expectedFiles = 0
-
-        for item in items {
-            if foundTitle == nil,
-               let t = item.attributedTitle?.string.trimmingCharacters(in: .whitespacesAndNewlines),
-               !t.isEmpty {
-                foundTitle = t
-            }
-            if let body = item.attributedContentText?.string.trimmingCharacters(in: .whitespacesAndNewlines),
-               !body.isEmpty {
-                textParts.append(body)
-            }
-            for (idx, provider) in (item.attachments ?? []).enumerated() {
-                if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    expectedFiles += 1
-                    group.enter()
-                    loadImage(from: provider, index: idx) { extracted in
-                        if let extracted {
-                            lock.lock()
-                            foundFiles.append(extracted)
-                            lock.unlock()
-                        }
-                        group.leave()
-                    }
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-                    group.enter()
-                    expectedFiles += 1
-                    loadFile(from: provider, type: .movie, defaultName: "video-\(idx + 1).mp4", defaultMime: "video/mp4") { extracted in
-                        if let extracted {
-                            lock.lock()
-                            foundFiles.append(extracted)
-                            lock.unlock()
-                        }
-                        group.leave()
-                    }
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-                    group.enter()
-                    provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { raw, _ in
-                        let parsed = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
-                        if let parsed {
-                            if parsed.isFileURL {
-                                if let data = try? Data(contentsOf: parsed, options: .mappedIfSafe), !data.isEmpty, data.count <= 50 * 1024 * 1024 {
-                                    let name = parsed.lastPathComponent.isEmpty ? "file-\(idx + 1)" : parsed.lastPathComponent
-                                    let mime = Self.mimeType(forExtension: parsed.pathExtension)
-                                    let thumb = mime.hasPrefix("image/") ? UIImage(data: data) : nil
-                                    lock.lock()
-                                    foundFiles.append(ExtractedFile(name: name, mimeType: mime, data: data, thumbnail: thumb))
-                                    lock.unlock()
-                                }
-                            } else {
-                                lock.lock()
-                                if foundURL == nil { foundURL = parsed }
-                                lock.unlock()
-                            }
-                        }
-                        group.leave()
-                    }
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
-                    group.enter()
-                    provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { raw, _ in
-                        if let str = raw as? String {
-                            let clean = str.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !clean.isEmpty {
-                                lock.lock()
-                                textParts.append(clean)
-                                lock.unlock()
-                            }
-                        }
-                        group.leave()
-                    }
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                    group.enter()
-                    expectedFiles += 1
-                    loadFile(from: provider, type: .fileURL, defaultName: "attachment-\(idx + 1)", defaultMime: "application/octet-stream") { extracted in
-                        if let extracted {
-                            lock.lock()
-                            foundFiles.append(extracted)
-                            lock.unlock()
-                        }
-                        group.leave()
-                    }
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.data.identifier) {
-                    group.enter()
-                    expectedFiles += 1
-                    loadFile(from: provider, type: .data, defaultName: "attachment-\(idx + 1)", defaultMime: "application/octet-stream") { extracted in
-                        if let extracted {
-                            lock.lock()
-                            foundFiles.append(extracted)
-                            lock.unlock()
-                        }
-                        group.leave()
-                    }
-                }
-            }
-        }
-
-        group.notify(queue: .main) { [weak self] in
-            guard let self else { return }
-            guard foundFiles.count >= expectedFiles else {
-                self.showError("An attachment couldn’t be read. Choose files up to 50 MB each and share again.")
-                return
-            }
-            self.isExtracting = false
-            self.sharedTitle = foundTitle
-            self.sharedURL = foundURL
-            self.sharedFiles = foundFiles
-
-            var uniqueText: [String] = []
-            for part in textParts where !uniqueText.contains(part) {
-                if let urlStr = foundURL?.absoluteString, part == urlStr {
-                    continue
-                }
-                uniqueText.append(part)
-            }
-            if !uniqueText.isEmpty {
-                self.noteView.text = uniqueText.joined(separator: "\n")
-            }
-            self.rebuildPreviews()
-        }
-    }
-
-    private func loadImage(from provider: NSItemProvider, index: Int, completion: @escaping @Sendable (ExtractedFile?) -> Void) {
-        provider.loadItem(forTypeIdentifier: UTType.image.identifier, options: nil) { raw, _ in
-            let input: Data?
-            if let url = raw as? URL {
-                input = try? Data(contentsOf: url, options: .mappedIfSafe)
-            } else {
-                input = raw as? Data ?? (raw as? UIImage)?.jpegData(compressionQuality: 0.92)
-            }
-            guard let input, let source = CGImageSourceCreateWithData(input as CFData, nil),
-                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 2560
-                  ] as CFDictionary) else { completion(nil); return }
-            // Re-encode pixels without EXIF/GPS. Keep only a small decoded preview in memory.
-            let photo = UIImage(cgImage: image)
-            guard let data = photo.jpegData(compressionQuality: 0.9) else { completion(nil); return }
-            let thumbnail = photo.preparingThumbnail(of: CGSize(width: 200, height: 200))
-            completion(ExtractedFile(name: "photo-\(index + 1).jpg", mimeType: "image/jpeg",
-                                     data: data, thumbnail: thumbnail))
-        }
-    }
-
-    private func loadFile(
-        from provider: NSItemProvider,
-        type: UTType,
-        defaultName: String,
-        defaultMime: String,
-        completion: @escaping @Sendable (ExtractedFile?) -> Void
-    ) {
-        provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { tempURL, _ in
-            guard let tempURL,
-                  let data = try? Data(contentsOf: tempURL, options: .mappedIfSafe),
-                  !data.isEmpty,
-                  data.count <= 50 * 1024 * 1024 else {
-                completion(nil)
-                return
-            }
-            let name = tempURL.lastPathComponent.isEmpty ? defaultName : tempURL.lastPathComponent
-            let mime = Self.mimeType(forExtension: tempURL.pathExtension, fallback: defaultMime)
-            let thumb = mime.hasPrefix("image/") ? UIImage(data: data) : nil
-            completion(ExtractedFile(name: name, mimeType: mime, data: data, thumbnail: thumb))
-        }
-    }
-
-    private static func mimeType(forExtension ext: String, fallback: String = "application/octet-stream") -> String {
-        let lower = ext.lowercased()
-        if !lower.isEmpty, let ut = UTType(filenameExtension: lower), let mime = ut.preferredMIMEType {
-            return mime
-        }
-        return fallback
-    }
-
-    private static func formatBytes(_ count: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
     }
 }
