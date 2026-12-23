@@ -41,6 +41,7 @@ Pronto reuses the Space already linked to a conversation. For a new chat, the pa
 - **Agent access.** A local or external agent needs Editor access in the conversation Space to answer. If you chose individual Spaces during setup, grant access to a new chat’s Space before asking again. The same rule applies to fallback agents.
 - **Direct messages with someone else and group chats.** Each conversation gets its own Space. Reply to a message to keep the discussion under one Post. Agents can also [continue a recent thread](/docs/agents#interactive-replies) for a related follow-up. A new topic can start a new Post.
 - **Trigger matching** — messages match `@tag`, `#tag`, or `tag:` (case-insensitive). In 1:1 chats, you can optionally respond without requiring the tag (`dmWithoutTag`).
+- **iMessage edits.** With Pronto for Mac 0.1.2017 or later running the relay, you can edit a recent message to add the trigger tag. Once a message has triggered the agent, editing it again won’t send a second request. Send a new message for a follow-up. Starting the relay won’t replay earlier edits.
 - **Proactive messages from agents** — agents can also send updates or reminders into a bound channel chat using the `pronto_channel_send` MCP tool (controlled per chat by its notification toggle).
 
 ## When replies arrive

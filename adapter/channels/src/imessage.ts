@@ -1,6 +1,6 @@
 /**
  * macOS iMessage relay for Zo Feed Channels:
- * - Watches ~/Library/Messages/chat.db (read-only) for new messages & attachments
+ * - Watches ~/Library/Messages/chat.db (read-only) for new messages, edits & attachments
  * - Decodes macOS attributedBody typedstream payloads when message.text is null
  * - Enriches senders & group participants from macOS Contacts
  * - Polls Zo Feed server outbox and sends text + image/file attachments via Messages.app AppleScript
@@ -29,6 +29,7 @@ const CHAT_DB_PATH = join(homedir(), "Library", "Messages", "chat.db");
 const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
 const COMPANION_LOOKBACK_MS = 30_000;
 const COMPANION_WAIT_MS = 1_200;
+const APPLE_EPOCH_MS = 978_307_200_000;
 
 /** Strips macOS Messages attachment placeholder characters (`\uFFFC`) and trims. */
 export function cleanMessageText(raw: string | null | undefined): string {
@@ -112,7 +113,6 @@ export function inferAttachmentMime(
 /** Converts macOS Apple CoreData message.date (ns or s since 2001-01-01) to Unix epoch milliseconds. */
 export function appleDateToUnixMs(raw: number | null | undefined): number | null {
   if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
-  const APPLE_EPOCH_MS = 978_307_200_000;
   // Modern macOS stores nanoseconds (~7e17); older macOS stored seconds (~7e8).
   const ms = raw > 1e14 ? Math.round(raw / 1_000_000) : raw > 1e11 ? Math.round(raw / 1_000) : Math.round(raw * 1_000);
   return APPLE_EPOCH_MS + ms;
@@ -318,17 +318,102 @@ function detectOwnerHandles(db: Database, contacts: MacContactsIndex): ContactPa
   return out;
 }
 
+type MessageRow = {
+  rowid: number;
+  guid: string;
+  threadGuid: string | null;
+  text: string | null;
+  attributedBody: Uint8Array | null;
+  msgDate: number | null;
+  edited: string | null;
+  isFromMe: number;
+  senderHandle: string | null;
+  chatId: number;
+  chatGuid: string;
+  chatName: string | null;
+  chatIdentifier: string;
+  lastAddressedHandle: string | null;
+  accountLogin: string | null;
+};
+
+// Messages updates edits in place. Watch recent rows for twice the 15-minute
+// editing window, using the indexed send date rather than scanning chat history.
+const EDIT_LOOKBACK_MS = 30 * 60_000;
+
+export function watchMessages(db: Database) {
+  const info = db.query<{ name: string }, []>("select name from pragma_table_info('message')").all();
+  const columns = new Set(info.map((column) => column.name));
+  const hasEdits = columns.has("date_edited");
+  const select = `select m.ROWID as rowid, m.guid,
+      ${columns.has("thread_originator_guid") ? "m.thread_originator_guid" : "null"} as threadGuid,
+      m.text, m.attributedBody, m.date as msgDate,
+      ${hasEdits ? "cast(m.date_edited as text)" : "null"} as edited,
+      m.is_from_me as isFromMe, h.id as senderHandle,
+      c.ROWID as chatId, c.guid as chatGuid, c.display_name as chatName,
+      c.chat_identifier as chatIdentifier, c.last_addressed_handle as lastAddressedHandle,
+      c.account_login as accountLogin
+    from message m
+    join chat_message_join cmj on cmj.message_id = m.ROWID
+    join chat c on c.ROWID = cmj.chat_id
+    left join handle h on h.ROWID = m.handle_id
+    where m.associated_message_type = 0
+    ${columns.has("date_retracted") ? "and coalesce(m.date_retracted, 0) = 0" : ""}`;
+  const incoming = db.query<MessageRow, [number]>(`${select} and m.ROWID > ?1 order by m.ROWID limit 30`);
+  const byId = db.query<MessageRow, [number]>(`${select} and m.ROWID = ?1`);
+  // Keep nanosecond revisions exact. Different messages can share an edit time,
+  // and synced edits can arrive out of order.
+  const recent = hasEdits
+    ? db.query<{ rowid: number; edited: string | null }, [number]>(
+        "select ROWID as rowid, cast(date_edited as text) as edited from message where date >= ?1 and associated_message_type = 0",
+      )
+    : null;
+  const snapshot = () => recent?.all((Date.now() - EDIT_LOOKBACK_MS - APPLE_EPOCH_MS) * 1_000_000) ?? [];
+  // Baseline existing edits at startup without replaying any old messages.
+  let lastRowId = db.query<{ id: number | null }, []>("select max(ROWID) as id from message").get()?.id ?? 0;
+  const seen = new Map(snapshot().map((row) => [row.rowid, row.edited]));
+  const triggered = new Set<number>();
+
+  return {
+    get lastRowId() {
+      return lastRowId;
+    },
+    read(): MessageRow[] {
+      const rows: MessageRow[] = [];
+      if (recent) {
+        const current = snapshot();
+        const active = new Set(current.map((row) => row.rowid));
+        for (const id of seen.keys()) {
+          if (!active.has(id)) {
+            seen.delete(id);
+            triggered.delete(id);
+          }
+        }
+        for (const { rowid, edited } of current) {
+          if (rowid > lastRowId || !edited || edited === "0") continue;
+          if (seen.get(rowid) === edited || triggered.has(rowid)) continue;
+          const row = byId.get(rowid);
+          if (row) rows.push(row);
+        }
+      }
+      return rows.concat(incoming.all(lastRowId));
+    },
+    advance(row: MessageRow) {
+      lastRowId = Math.max(lastRowId, row.rowid);
+      if (recent) seen.set(row.rowid, row.edited);
+    },
+    markTriggered(row: MessageRow) {
+      if (recent) triggered.add(row.rowid);
+    },
+  };
+}
+
 export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
   if (!existsSync(CHAT_DB_PATH)) {
     throw new Error(`iMessage database not found at ${CHAT_DB_PATH}. Grant Full Disk Access to your terminal or app.`);
   }
   const contacts = new MacContactsIndex();
   const db = new Database(CHAT_DB_PATH, { readonly: true });
-  const hasThreads = db.query("select 1 from pragma_table_info('message') where name = 'thread_originator_guid'").get();
-
-  // Start from the latest message ROWID so we never replay old history on startup.
-  let lastRowId =
-    db.query<{ maxId: number | null }, []>(`select max(ROWID) as maxId from message`).get()?.maxId ?? 0;
+  const messages = watchMessages(db);
 
   // Deduplicate self-chat echoes (iMessage writes both is_from_me=1 and is_from_me=0) and our own sent replies.
   const recentKeys = new Map<string, number>();
@@ -359,7 +444,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
   let lastOwnerSyncAt = 0;
 
   console.log(
-    `[imessage] Connected relay "${cfg.name}" (${cfg.id}) -> ${cfg.endpoint} (cursor ROWID ${lastRowId}, ${ownerHandles.length} owner handle(s) detected)`,
+    `[imessage] Connected relay "${cfg.name}" (${cfg.id}) -> ${cfg.endpoint} (cursor ROWID ${messages.lastRowId}, ${ownerHandles.length} owner handle(s) detected)`,
   );
   console.log(
     `PRONTO_CHANNEL_STATUS ${JSON.stringify({ channelId: cfg.id, kind: "imessage", state: "connected", ownerHandles: ownerHandles.length })}`,
@@ -428,51 +513,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
       }
       if (!channel) throw new Error("Missing channel settings");
 
-      // 2. Scan new incoming messages since lastRowId.
-      const rows = db
-        .query<
-          {
-            rowid: number;
-            guid: string;
-            threadGuid: string | null;
-            text: string | null;
-            attributedBody: Uint8Array | null;
-            msgDate: number | null;
-            isFromMe: number;
-            senderHandle: string | null;
-            chatId: number;
-            chatGuid: string;
-            chatName: string | null;
-            chatIdentifier: string;
-            lastAddressedHandle: string | null;
-            accountLogin: string | null;
-          },
-          [number]
-        >(
-          `select
-             m.ROWID as rowid,
-             m.guid as guid,
-             ${hasThreads ? "m.thread_originator_guid" : "null"} as threadGuid,
-             m.text as text,
-             m.attributedBody as attributedBody,
-             m.date as msgDate,
-             m.is_from_me as isFromMe,
-             h.id as senderHandle,
-             c.ROWID as chatId,
-             c.guid as chatGuid,
-             c.display_name as chatName,
-             c.chat_identifier as chatIdentifier,
-             c.last_addressed_handle as lastAddressedHandle,
-             c.account_login as accountLogin
-           from message m
-           join chat_message_join cmj on cmj.message_id = m.ROWID
-           join chat c on c.ROWID = cmj.chat_id
-           left join handle h on h.ROWID = m.handle_id
-           where m.ROWID > ?1 and m.associated_message_type = 0
-           order by m.ROWID asc
-           limit 30`,
-        )
-        .all(lastRowId);
+      const rows = messages.read();
 
       const loadAttachmentsForRow = async (messageRowId: number): Promise<AttachmentPayload[]> => {
         const attRows = db
@@ -547,7 +588,6 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           const nbAtts = await loadAttachmentsForRow(nb.rowid);
           if (nbAtts.length > 0) {
             consumedAttachmentRowIds.add(nb.rowid);
-            if (direction === "after") lastRowId = Math.max(lastRowId, nb.rowid);
             collected.push(...nbAtts);
             if (collected.length >= 6) break;
           }
@@ -556,11 +596,11 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
       };
 
       for (const row of rows) {
-        const previousRow = lastRowId;
-        lastRowId = Math.max(lastRowId, row.rowid);
         const text = cleanMessageText(row.text) || decodeAttributedBody(row.attributedBody);
-        if (!text) continue;
-        if (seenRecently(`${row.chatGuid}\0${text}`)) continue;
+        if (!text || seenRecently(`${row.chatGuid}\0${text}`)) {
+          messages.advance(row);
+          continue;
+        }
 
         const participantHandles = db
           .query<{ id: string }, [number]>(
@@ -573,7 +613,10 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           .map((r) => r.id);
 
         const isGroup = participantHandles.length > 1 || row.chatGuid.includes(";+;");
-        if (channel.paused || !matchesTagLocally(text, channel.triggerTag, isGroup, channel.dmWithoutTag)) continue;
+        if (channel.paused || !matchesTagLocally(text, channel.triggerTag, isGroup, channel.dmWithoutTag)) {
+          messages.advance(row);
+          continue;
+        }
         // Confirm cached triggers and pause state before sending any private content.
         if (!fresh) {
           try {
@@ -581,11 +624,11 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
             fresh = true;
           } catch (err) {
             // The queue may be waking up. Retry this row without swallowing it as an echo.
-            lastRowId = previousRow;
             recentKeys.delete(`${row.chatGuid}\0${text}`);
             throw err;
           }
         }
+        messages.advance(row);
         if (channel.paused || !matchesTagLocally(text, channel.triggerTag, isGroup, channel.dmWithoutTag)) {
           continue;
         }
@@ -659,6 +702,7 @@ export async function runIMessageRelay(cfg: ChannelConfig): Promise<void> {
           attachments,
         });
         if (res.triggered) {
+          messages.markTriggered(row);
           checks.wake();
           console.log(
             `[imessage] Triggered turn ${res.turnId} in "${chatTitle}" (${res.guestMode ? "guest-contained" : "workspace"}, ${attachments.length} attachment(s))`,
