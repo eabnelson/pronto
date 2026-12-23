@@ -1002,6 +1002,31 @@ describe("the envelope", () => {
     }
     expect(snapshots).toEqual([first, false, second, null]);
   });
+  test("a Space's picture is sent once, not again with every Post and notification", async () => {
+    const { server, db } = await createLocalServer();
+    const { homeId } = (await server.handle(alex, "cloud.bootstrap")) as FeedState;
+    await server.handle(alex, "cloud.space.access.set", { spaceId: homeId, actorId: sam.id, role: "editor" });
+    const picture = "data:image/png;base64," + "a".repeat(60_000);
+    await db.run([{ sql: "update space set avatar=$1 where home", params: [picture] }]);
+    const { id } = (await server.handle(alex, "cloud.post.create", { text: "Post 0 for @sam" })) as { id: string };
+    for (let i = 1; i < 30; i++) await server.handle(alex, "cloud.post.create", { text: `Post ${i} for @sam` });
+
+    const reply = await answer(
+      server,
+      sam,
+      { actionId: "studio.state.read", input: { mode: "latest" }, knownPosts: [] },
+      LOCAL_WORKSPACE_ID,
+    );
+    const page = (reply as unknown as { value: { data: FeedState } }).value.data;
+    expect(page.posts.length).toBeGreaterThanOrEqual(30);
+    expect(page.notifications.length).toBeGreaterThan(0);
+    expect(page.actors.find((actor) => actor.id === homeId)?.avatarUrl).toBe(picture);
+    expect(page.posts[0]!.destination).toMatchObject({ id: homeId, kind: "space", avatarUrl: null });
+    expect(JSON.stringify(reply).split(picture).length - 1).toBe(1);
+
+    const thread = await server.handle(sam, "cloud.post.thread.read", { postId: id });
+    expect(JSON.stringify(thread)).not.toContain(picture);
+  });
   test("a bad input names the field and never throws", async () => {
     const bad = await answer(server, alex, { actionId: "cloud.post.create", input: { text: 5 } }, "w");
     expect(bad.ok).toBe(false);

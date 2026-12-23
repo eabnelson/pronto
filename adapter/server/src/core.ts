@@ -1031,6 +1031,15 @@ export function createServer(deps: {
     return `${name}'s run in Zo ended without a reply${reason && reason !== "failed" ? ` (${reason.replaceAll("_", " ")})` : ""}.`;
   }
 
+  /**
+   * An actor as a Post or notification carries it. A Space's own picture is kept
+   * as its bytes, and the directory (`actors`) already sends each one once. A copy
+   * on every row made one busy Space push the whole page past what Zo will return.
+   */
+  function embedded<T extends { avatarUrl: string | null }>(actor: T): T {
+    return actor.avatarUrl?.startsWith("data:") ? { ...actor, avatarUrl: null } : actor;
+  }
+
   function toPost(ctx: Context, row: PostRow): CloudPost {
     // Failed turn notices age out and timed widgets close without a write.
     if (row.turns?.length || row.widgets?.some(({ definition: d }) => "closesAt" in d && d.closesAt))
@@ -1067,7 +1076,7 @@ export function createServer(deps: {
           id: ref.id,
           label: actor?.name ?? "Unavailable",
           available: actor !== undefined,
-          ...(actor ? { handle: actor.handle, avatarUrl: actor.avatarUrl, emoji: actor.emoji ?? null } : {}),
+          ...(actor ? { handle: actor.handle, avatarUrl: embedded(actor).avatarUrl, emoji: actor.emoji ?? null } : {}),
           ...(actor ? { actorKind: actor.kind } : {}),
         },
       ];
@@ -1110,7 +1119,7 @@ export function createServer(deps: {
       id: row.id,
       ...(row.client_key ? { clientId: row.client_key } : {}),
       author,
-      destination,
+      destination: embedded(destination),
       text: row.text,
       body: row.body,
       createdAt: iso(row.created_at),
@@ -1399,7 +1408,7 @@ export function createServer(deps: {
           body: copy.body,
           ...(quote && quote.body === copy.body ? { bodyMentions: quote.mentions } : {}),
           actor,
-          visualActor: space,
+          visualActor: embedded(space),
           spaceName: space.name,
           spaceActorId: space.id,
           target: row.post_id ? { kind: "post", postId: row.post_id } : { kind: "space", actorId: space.id },
