@@ -110,6 +110,10 @@ To test two published releases, set `MAC_PREVIOUS_APP` to the path of an older s
 5. The web build [bundles the Function](../adapter/server/scripts/template.ts) and computes `SERVER_DIGEST`. Setup derives an install mark from that digest and `SETUP_REVISION`. Bump the revision for installer-only changes that existing Clouds need, such as revised grants. A new Function bundle already changes the digest. Never edit generated templates.
 6. Ship the backward-compatible host and installer first. Open the test Cloud feed as its owner. Check **Settings → Cloud health** for the new adapter version. For a manual upgrade choose **Update** or **Resume**. Verify **Ready**, existing threads, permitted and denied reads, a write and live delivery. Track and remove all test data. Distribute dependent clients once the older installation path is safe. Rebuild the local agent separately if its calls changed.
 
+### Space pictures
+
+Zo refuses a Function reply over about 1 MB, so feed responses never carry an uploaded picture's bytes. `avatarUrl` holds an address such as `/api/studio/avatars/<space>?studio=<workspace>&v=<hash>`, relative to the web host and read with the same sign-in as the feed. The [web host](../adapter/web/src/server/files.ts) asks the Function for that one picture through `cloud.space.avatar.read`, which checks that the reader can see the Space. A new picture has a new address, so clients can keep a copy for good. Set a picture by sending its bytes as before. Sending the address back in an edit leaves the picture as it is.
+
 ### Automatic adapter updates
 
 The production gateway checks for routine updates after a signed-in owner reads the feed on web, Mac or iOS, including when the installed Function fails to answer. A fault that breaks the feed therefore cannot block the release that fixes it. The Function must still answer `/health`. Otherwise use **Update** or **Resume**. The [updater](../adapter/web/src/server/auto-update.ts) runs in the background using that session. One successful upgrade serves every member of the Cloud. Clouds without an active owner keep their existing Function until an owner returns.
