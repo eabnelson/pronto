@@ -10,7 +10,7 @@ use feed_client::snapshot::{Cache, Page};
 pub use feed_client::{Problem, Reply, Request, Scope, Server, Session};
 pub use feed_model as model;
 use feed_model::{FeedState, ThreadData, WidgetDefinition};
-pub use outbox::Outbox;
+pub use outbox::{Outbox, Shelf, Unsaved, Unstored, retry_delay};
 use std::collections::HashSet;
 pub use zo_sync as live;
 
