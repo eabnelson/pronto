@@ -72,6 +72,16 @@ pub enum Route {
     Settings,
 }
 
+impl Route {
+    /// The phone tab bar's own pages. Every other page can be left with a back swipe.
+    pub(crate) fn is_main(&self) -> bool {
+        matches!(
+            self,
+            Self::Feed | Self::Spaces | Self::Activity | Self::Search
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ProfileTab {
     #[default]
@@ -242,6 +252,8 @@ pub struct State {
     /// Popovers and open drawers.
     pub sidebar_open: bool,
     pub sidebar_drag: Option<f32>,
+    /// How far a phone back swipe has pulled the current page aside, in points.
+    pub page_drag: Option<f32>,
     pub sidebar_hovered: bool,
     pub settings_open: bool,
     pub workspace_menu_open: bool,
@@ -395,6 +407,7 @@ impl State {
             expanded: BTreeSet::new(),
             sidebar_open: false,
             sidebar_drag: None,
+            page_drag: None,
             sidebar_hovered: false,
             settings_open: false,
             workspace_menu_open: false,
@@ -772,6 +785,7 @@ impl State {
         self.set_feed_scroll_y(0.0);
         self.sidebar_open = false;
         self.sidebar_drag = None;
+        self.page_drag = None;
         self.close_popovers();
         if let Route::Profile(id) = &route {
             self.select_profile_tab(ProfileTab::Posts, None);
@@ -822,8 +836,27 @@ impl State {
     pub fn go_back(&mut self) {
         self.flush_pending_new_posts(None, None);
         self.set_feed_scroll_y(0.0);
+        self.page_drag = None;
         self.close_popovers();
         self.route = self.back.pop().unwrap_or_default();
+    }
+
+    /// The page a phone returns to from here, or `None` on the main pages in the tab bar.
+    pub(crate) fn phone_back_route(&self) -> Option<Route> {
+        self.back
+            .last()
+            .cloned()
+            .or_else(|| (!self.route.is_main()).then(Route::default))
+    }
+
+    /// Whether the page a back swipe uncovers can itself go back.
+    pub(crate) fn phone_page_can_go_back(&self, under: &Route) -> bool {
+        self.back.len() > 1 || !under.is_main()
+    }
+
+    pub(crate) fn phone_depth(&self) -> usize {
+        let root = self.back.first().unwrap_or(&self.route);
+        self.back.len() + usize::from(!root.is_main())
     }
 
     pub fn search_for(&mut self, query: &str) {
@@ -3886,11 +3919,18 @@ mod tests {
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
-        let card = rt.presented("modal/card").expect("composer sheet card").0;
+        let sheet = rt.presented("modal/card").expect("composer sheet").0;
         assert!(
-            card[1] + card[3] <= kb_top,
-            "composer sheet must sit above keyboard: card={card:?} kb_top={kb_top}"
+            sheet[0] == 0.0 && sheet[2] == vp.0 && (sheet[1] + sheet[3] - vp.1).abs() < 0.5,
+            "composer is a full page: {sheet:?}"
         );
+        for key in ["composer/page", "composer/bar", "composer/submit"] {
+            let r = rt.presented(key).expect(key).0;
+            assert!(
+                r[1] + r[3] <= kb_top + 0.5,
+                "{key} must sit above the keyboard: {r:?} kb_top={kb_top}"
+            );
+        }
 
         let mut s = State::sample();
         s.modal = Some(Modal::SpaceEditor(Box::new(
@@ -3973,6 +4013,178 @@ mod tests {
             drt.presented("settings/native-app").is_none(),
             "native desktop builds must not show Native app download item on Settings page"
         );
+    }
+
+    /// A slow swipe in from the left edge to `x`, then a lift.
+    fn edge_swipe(rt: &mut rune::Runtime<State>, id: u64, t: f64, x: f32) {
+        rt.touch(id, rune::TouchPhase::Started, 8.0, 420.0, t);
+        rt.frame(1.0 / 60.0);
+        for step in 1..=4 {
+            let px = 8.0 + (x - 8.0) * step as f32 / 4.0;
+            rt.touch(id, rune::TouchPhase::Moved, px, 420.0, t + step as f64 * 0.03);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(id, rune::TouchPhase::Ended, x, 420.0, t + 0.15);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn phone_edge_swipe_goes_back_and_only_opens_the_menu_on_main_pages() {
+        let vp = (402.0, 874.0);
+        let mut s = State::sample();
+        let feed = s.feed.as_ref().unwrap();
+        let (space, post) = (feed.home_id.clone(), feed.posts[0].id.clone());
+        s.go(Route::Spaces);
+        s.go(Route::Profile(space.clone()));
+        s.go(Route::Thread(post));
+        let mut rt = rune::Runtime::new(s, view, vp, rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        rt.frame(1.0 / 60.0);
+
+        // The page follows the finger, with the one below it drawn underneath.
+        rt.touch(1, rune::TouchPhase::Started, 8.0, 420.0, 0.0);
+        rt.frame(1.0 / 60.0);
+        for (i, x) in [40.0, 90.0, 158.0].into_iter().enumerate() {
+            rt.touch(1, rune::TouchPhase::Moved, x, 420.0, 0.02 * (i + 1) as f64);
+            rt.frame(1.0 / 60.0);
+        }
+        let dx = rt.state.page_drag.expect("the page tracks the finger");
+        assert!((dx - 150.0).abs() < 1.0, "{dx}");
+        assert_eq!(rt.presented("phone/layer/2").unwrap().0[0], dx);
+        assert!(rt.presented("phone/layer/1").is_some());
+        assert!(rt.state.sidebar_drag.is_none() && !rt.state.sidebar_open);
+        rt.touch(1, rune::TouchPhase::Ended, 158.0, 420.0, 0.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.route, Route::Profile(space));
+        assert!(rt.state.page_drag.is_none() && !rt.state.sidebar_open);
+
+        // Letting go early stays put.
+        edge_swipe(&mut rt, 2, 1.0, 60.0);
+        assert!(matches!(rt.state.route, Route::Profile(_)));
+        edge_swipe(&mut rt, 3, 2.0, 200.0);
+        assert_eq!(rt.state.route, Route::Spaces);
+        assert!(!rt.state.sidebar_open, "going back never opens the menu");
+
+        // A main page opens the menu.
+        edge_swipe(&mut rt, 4, 3.0, 200.0);
+        assert!(rt.state.sidebar_open);
+
+        // Pages opened from the menu go back to the feed.
+        for (i, route) in [Route::Settings, Route::Contacts].into_iter().enumerate() {
+            rt.update(|s, _| s.go(route));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(rt.presented("back").is_some() && rt.presented("menu").is_none());
+            edge_swipe(&mut rt, 5 + i as u64, 4.0 + i as f64, 200.0);
+            assert_eq!(rt.state.route, Route::Feed);
+            assert!(!rt.state.sidebar_open);
+        }
+
+        // Nothing moves beneath an open sheet.
+        rt.update(|s, _| s.open_new_composer(None));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        edge_swipe(&mut rt, 9, 9.0, 200.0);
+        assert!(rt.state.composer.is_some());
+        assert!(!rt.state.sidebar_open && rt.state.sidebar_drag.is_none());
+    }
+
+    #[test]
+    fn phone_composer_keeps_the_keyboard_and_the_draft() {
+        fn tap(rt: &mut rune::Runtime<State>, x: f32, y: f32, t: f64) {
+            rt.touch(1, rune::TouchPhase::Started, x, y, t);
+            rt.frame(1.0 / 60.0);
+            rt.touch(1, rune::TouchPhase::Ended, x, y, t + 0.05);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        fn center(rt: &rune::Runtime<State>, key: &str) -> (f32, f32) {
+            let r = rt.presented(key).unwrap_or_else(|| panic!("{key}")).0;
+            (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+        }
+        let typing = |rt: &rune::Runtime<State>, after: &str| {
+            let c = rt.state.composer.as_ref().expect(after);
+            assert!(c.text.focused, "typing stops after {after}");
+        };
+
+        let s = State::sample();
+        let mut rt = rune::Runtime::new(s, view, (402.0, 874.0), rune::Env::new(false, 3.0));
+        rt.set_safe_area([62.0, 0.0, 34.0, 0.0]);
+        rt.frame(1.0 / 60.0);
+        rt.update(shell::open_new_post);
+        rt.set_keyboard_inset(336.0);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        typing(&rt, "opening");
+        let mut t = 0.0;
+        let mut at = |rt: &mut rune::Runtime<State>, x: f32, y: f32| {
+            t += 1.0;
+            tap(rt, x, y, t);
+        };
+
+        // The empty page, the title bar and the space beside Post.
+        for (name, y) in [("the page", 440.0), ("the title bar", 90.0), ("the bar", 512.0)] {
+            at(&mut rt, 201.0, y);
+            typing(&rt, name);
+        }
+        for key in ["composer/add-poll", "composer/add-list", "composer/add-list"] {
+            let (x, y) = center(&rt, key);
+            at(&mut rt, x, y);
+            typing(&rt, key);
+        }
+        assert!(rt.state.composer.as_ref().unwrap().widget.is_none());
+        let (x, y) = center(&rt, "composer/tag-person");
+        at(&mut rt, x, y);
+        typing(&rt, "composer/tag-person");
+        assert_eq!(rt.state.composer.as_ref().unwrap().text.text, "@");
+        rt.update(|s, _| {
+            let c = s.composer.as_mut().unwrap();
+            c.text.anchor = 0;
+            c.text.focus = 1;
+            c.text.insert("");
+        });
+        rt.frame(1.0 / 60.0);
+
+        // The Space picker opens over the page, closes from its ×, and picks a Space.
+        let open = |rt: &rune::Runtime<State>| rt.presented("composer/space-picker").is_some();
+        let (chip_x, chip_y) = center(&rt, "composer/space-btn");
+        at(&mut rt, chip_x, chip_y);
+        assert!(open(&rt));
+        typing(&rt, "opening the Space picker");
+        let card = rt.presented("composer/space-picker").unwrap().0;
+        assert!(card[2] > 370.0 && card[1] + card[3] <= 874.0 - 336.0, "{card:?}");
+        let (x, y) = center(&rt, "composer/space-close");
+        at(&mut rt, x, y);
+        assert!(!open(&rt));
+        typing(&rt, "closing the Space picker");
+        at(&mut rt, chip_x, chip_y);
+        let other = {
+            let feed = rt.state.feed.as_ref().unwrap();
+            let spaces = feed.writable_spaces();
+            spaces.iter().find(|sp| sp.id != feed.home_id).unwrap().id.clone()
+        };
+        let (x, y) = center(&rt, &format!("composer/sp/{other}"));
+        at(&mut rt, x, y);
+        assert!(!open(&rt));
+        typing(&rt, "picking a Space");
+        assert!(matches!(
+            &rt.state.composer.as_ref().unwrap().mode,
+            composer::ComposerMode::New { space_id } if *space_id == other
+        ));
+
+        // A tap beside the sheet only closes a draft with nothing in it.
+        rt.update(|s, _| s.composer.as_mut().unwrap().text.text = "Hello".into());
+        rt.frame(1.0 / 60.0);
+        at(&mut rt, 201.0, 30.0);
+        assert!(rt.state.composer.is_some(), "a draft survives a stray tap");
+        rt.update(|s, _| s.composer.as_mut().unwrap().text.text.clear());
+        rt.frame(1.0 / 60.0);
+        at(&mut rt, 201.0, 30.0);
+        assert!(rt.state.composer.is_none());
     }
 
     #[test]

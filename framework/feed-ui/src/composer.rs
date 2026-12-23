@@ -290,6 +290,11 @@ impl ComposerState {
         self.attachments.iter().any(|a| a.is_attachable())
     }
 
+    /// Whether closing the composer would lose something.
+    pub fn has_draft(&self) -> bool {
+        !self.text.text.trim().is_empty() || self.widget.is_some() || !self.attachments.is_empty()
+    }
+
     pub fn can_submit(&self) -> bool {
         if self.busy || self.is_loading_local() || self.is_uploading() {
             return false;
@@ -987,7 +992,7 @@ pub fn reply_suggestions_overlay(
 }
 
 /// Composed parts of the post composer, mounted either as a centered desktop modal
-/// or a keyboard-aware native phone sheet.
+/// or a full-page phone sheet.
 pub struct ComposerParts {
     pub title: String,
     pub body: El,
@@ -998,6 +1003,439 @@ pub struct ComposerParts {
     pub suggest_popover: Option<El>,
     pub drop_hover: bool,
     pub drop_overlay: Option<El>,
+}
+
+/// Corner radius of the phone sheet's top edge.
+pub(crate) const PHONE_SHEET_RADIUS: f32 = 38.0;
+/// The phone sheet's header, above the author's name.
+pub(crate) const PHONE_HEADER_H: f32 = 60.0;
+/// More Spaces than this get a search field in the picker.
+const SPACES_BEFORE_SEARCH: usize = 8;
+
+pub(crate) fn phone_body(t: &Theme) -> rune::TextStyle {
+    rune::TextStyle {
+        size: 17.0,
+        line_height: 23.0,
+        ..t.ty.body
+    }
+}
+
+pub(crate) fn phone_strong(t: &Theme) -> rune::TextStyle {
+    rune::TextStyle {
+        weight: 600.0,
+        ..phone_body(t)
+    }
+}
+
+fn toggle_poll(s: &mut State) {
+    if let Some(c) = &mut s.composer {
+        c.widget = match c.widget {
+            Some(WidgetDraft::Poll { .. }) => None,
+            _ => Some(WidgetDraft::poll()),
+        };
+    }
+}
+
+fn toggle_checklist(s: &mut State) {
+    if let Some(c) = &mut s.composer {
+        c.widget = match c.widget {
+            Some(WidgetDraft::Checklist { .. }) => None,
+            _ => Some(WidgetDraft::checklist()),
+        };
+    }
+}
+
+fn close_space_picker(s: &mut State, tx: &mut Tx) {
+    if let Some(c) = &mut s.composer {
+        c.space_picker_open = false;
+        c.space_filter = TextEdit::new("");
+    }
+    tx.focus_when_shown("composer/input", false);
+}
+
+/// "Name › Space", then the other active Spaces one tap away.
+fn phone_destination(s: &State, feed: &FeedState, c: &ComposerState, t: &Theme) -> El {
+    let mut strip = row().h(34.0).gap(8.0).center_y().pr(16.0).child(
+        text(feed.me.name.clone())
+            .font(phone_strong(t))
+            .color(t.text),
+    );
+    if let ComposerMode::New { space_id } = &c.mode {
+        let chip = |key: String, label: String| {
+            row()
+                .key(key)
+                .h(32.0)
+                .px(11.0)
+                .gap(6.0)
+                .center_y()
+                .radius(16.0)
+                .continuous_corners()
+                .fill(t.raised)
+                .hover_fill(Theme::mix(t.text, 0.08, t.raised))
+                .role("button")
+                .label(label)
+                .focusable(!c.busy)
+                .preserve_focus_on_press(true)
+        };
+        let chosen = feed.actor(space_id);
+        let name = chosen.map_or("Home", |a| a.name.as_str()).to_owned();
+        let mut current = chip("composer/space-btn".into(), format!("Space: {name}")).on_press_tx(
+            |s: &mut State, tx| {
+                if s.composer.as_ref().is_some_and(|c| c.space_picker_open) {
+                    close_space_picker(s, tx);
+                } else if let Some(c) = &mut s.composer {
+                    c.space_picker_open = true;
+                    c.space_filter = TextEdit::new("");
+                }
+            },
+        );
+        if let Some(space) = chosen {
+            current = current.child(avatar(s, space, 20.0, t));
+        }
+        strip = strip.child(icon(&glyphs::ARROW, 15.0).color(t.muted)).child(
+            current
+                .child(text(name).font(phone_strong(t)).color(t.link))
+                .child(icon(&glyphs::CHEVRON, 15.0).color(t.muted)),
+        );
+        for space in feed
+            .writable_spaces()
+            .into_iter()
+            .filter(|sp| sp.id != *space_id)
+            .take(6)
+        {
+            let id = space.id.clone();
+            strip = strip.child(
+                chip(
+                    format!("composer/quick-sp/{}", space.id),
+                    format!("Post to {}", space.name),
+                )
+                .on_press(move |s: &mut State| s.switch_composer_space(id.clone()))
+                .child(avatar(s, space, 20.0, t))
+                .child(
+                    text(space.name.clone())
+                        .font(phone_strong(t))
+                        .color(t.muted),
+                ),
+            );
+        }
+    }
+    row()
+        .key("composer/destination")
+        .w_full()
+        .h(34.0)
+        .scroll_x()
+        .scroll_edge_fade(18.0)
+        .child(strip)
+}
+
+/// Plain outline icons right under what's written.
+fn phone_tools(c: &ComposerState, t: &Theme) -> El {
+    let tool = |key: &str, glyph: &'static rune::Icon, label: &str, active: bool| {
+        row()
+            .key(key.to_owned())
+            .size(44.0, 44.0)
+            .center()
+            .radius(12.0)
+            .hover_fill(t.raised)
+            .role("button")
+            .label(label.to_owned())
+            .checked(active)
+            .focusable(!c.busy)
+            .preserve_focus_on_press(true)
+            .child(icon(glyph, 25.0).color(if active { t.link } else { t.muted }))
+    };
+    row()
+        .key("composer/tools")
+        .w_full()
+        .ml(-10.0)
+        .gap(6.0)
+        .child(tool("composer/photo", &glyphs::IMAGE, "Attach photos", false).on_press_tx(pick_photos))
+        .child(tool("composer/attach", &glyphs::ATTACHMENT, "Attach files", false).on_press_tx(pick_files))
+        .child(
+            tool(
+                "composer/add-poll",
+                &glyphs::CHART,
+                "Poll",
+                matches!(c.widget, Some(WidgetDraft::Poll { .. })),
+            )
+            .on_press(toggle_poll),
+        )
+        .child(
+            tool(
+                "composer/add-list",
+                &glyphs::DONE,
+                "List",
+                matches!(c.widget, Some(WidgetDraft::Checklist { .. })),
+            )
+            .on_press(toggle_checklist),
+        )
+}
+
+/// Starts a tag at the caret, for a keyboard that hides `@` and `#` on another page.
+fn insert_sigil(s: &mut State, sigil: &str, tx: &mut Tx) {
+    if let Some(c) = &mut s.composer {
+        let before = &c.text.text[..c.text.anchor.min(c.text.focus)];
+        let glued = before.chars().next_back().is_some_and(|ch| !ch.is_whitespace());
+        c.text.insert(&if glued { format!(" {sigil}") } else { sigil.to_owned() });
+        sync_suggestion_state(
+            &c.text,
+            &mut c.suggest_index,
+            &mut c.suggest_dismissed_start,
+            &mut c.suggest_last_query,
+        );
+    }
+    tx.focus_when_shown("composer/input", false);
+}
+
+fn phone_tag_buttons(c: &ComposerState, t: &Theme) -> El {
+    let button = |key: &str, sigil: &'static str, label: &str| {
+        row()
+            .key(key.to_owned())
+            .size(44.0, 44.0)
+            .center()
+            .radius(22.0)
+            .hover_fill(t.raised)
+            .role("button")
+            .label(label.to_owned())
+            .focusable(!c.busy)
+            .preserve_focus_on_press(true)
+            .on_press_tx(move |s: &mut State, tx| insert_sigil(s, sigil, tx))
+            .child(
+                text(sigil)
+                    .font(rune::TextStyle {
+                        size: 23.0,
+                        line_height: 28.0,
+                        ..t.ty.body
+                    })
+                    .color(t.muted),
+            )
+    };
+    row()
+        .ml(-8.0)
+        .child(button("composer/tag-person", "@", "Tag someone"))
+        .child(button("composer/tag-topic", "#", "Add a tag"))
+}
+
+/// The Space picker on phones: a wide glass card of tall rows, opened under the author's name.
+fn phone_space_picker(
+    s: &State,
+    feed: &FeedState,
+    c: &ComposerState,
+    t: &Theme,
+    vp: crate::modals::Viewport,
+) -> Option<El> {
+    let ComposerMode::New { space_id } = &c.mode else {
+        return None;
+    };
+    if !c.space_picker_open {
+        return None;
+    }
+    let spaces = feed.writable_spaces();
+    let searchable = spaces.len() > SPACES_BEFORE_SEARCH;
+    let needle = c.space_filter.text.trim().to_lowercase();
+    let mut list = col().w_full();
+    let mut shown = 0;
+    for sp in spaces.into_iter().filter(|sp| {
+        needle.is_empty()
+            || sp.name.to_lowercase().contains(&needle)
+            || sp.handle.to_lowercase().contains(&needle)
+    }) {
+        let sid = sp.id.clone();
+        let chosen = sid == *space_id;
+        let recent = feed.posts.iter().filter(|p| p.destination.id == sp.id).count();
+        let about = match (sp.bio.trim(), recent) {
+            ("", 0) if sp.handle.is_empty() => "No recent posts".to_owned(),
+            ("", 0) => format!("@{}", sp.handle),
+            ("", 1) => "1 recent post".to_owned(),
+            ("", n) => format!("{n} recent posts"),
+            (bio, _) => bio.lines().next().unwrap_or_default().to_owned(),
+        };
+        if shown > 0 {
+            list = list.child(el().h(1.0).ml(20.0).self_stretch().fill(t.text.alpha(0.10)));
+        }
+        shown += 1;
+        list = list.child(
+            row()
+                .key(format!("composer/sp/{}", sp.id))
+                .w_full()
+                .h(72.0)
+                .px(20.0)
+                .gap(12.0)
+                .center_y()
+                .hover_fill(t.text.alpha(0.05))
+                .role("radio")
+                .checked(chosen)
+                .label(sp.name.clone())
+                .focusable(true)
+                .preserve_focus_on_press(true)
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.switch_composer_space(sid.clone());
+                    tx.focus_when_shown("composer/input", false);
+                })
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(3.0)
+                        .child(
+                            row()
+                                .w_full()
+                                .gap(8.0)
+                                .center_y()
+                                .child(avatar(s, sp, 24.0, t))
+                                .child(
+                                    text(sp.name.clone())
+                                        .font(phone_strong(t))
+                                        .color(t.link)
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            text(about)
+                                .font(rune::TextStyle {
+                                    size: 15.0,
+                                    line_height: 20.0,
+                                    ..t.ty.body
+                                })
+                                .color(t.muted)
+                                .truncate(),
+                        ),
+                )
+                .child(if chosen {
+                    icon(&glyphs::CHECK, 20.0).color(t.link)
+                } else {
+                    el()
+                }),
+        );
+    }
+    if shown == 0 {
+        list = list.child(
+            row()
+                .w_full()
+                .h(72.0)
+                .center()
+                .child(text("No matching spaces").font(phone_body(t)).color(t.muted)),
+        );
+    }
+
+    let mut card = col()
+        .key("composer/space-picker")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .radius(30.0)
+        .continuous_corners()
+        .fill(if t.dark { t.raised } else { t.surface })
+        .shadow(8.0, 32.0, Color::BLACK.alpha(0.16))
+        .border(1.0, t.text.alpha(0.12))
+        .on_press(|_: &mut State| {})
+        .child(
+            row().w_full().px(20.0).pt(18.0).pb(6.0).child(
+                text("Spaces")
+                    .font(phone_strong(t))
+                    .color(t.muted)
+                    .role("heading"),
+            ),
+        );
+    if searchable {
+        card = card.child(
+            row().w_full().px(14.0).pt(4.0).pb(6.0).child(
+                row()
+                    .w_full()
+                    .h(42.0)
+                    .px(12.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(14.0)
+                    .continuous_corners()
+                    .fill(t.text.alpha(0.06))
+                    .child(icon(&glyphs::SEARCH, 18.0).color(t.muted))
+                    .child(
+                        text_input(&c.space_filter, phone_body(t))
+                            .key("composer/space-search")
+                            .single_line()
+                            .max_len(80)
+                            .label("Search spaces")
+                            .placeholder("Search spaces", t.muted)
+                            .color(t.text)
+                            .grow(1.0)
+                            .on_edit(|s: &mut State| {
+                                s.composer
+                                    .as_mut()
+                                    .map_or(&mut s.empty_edit, |c| &mut c.space_filter)
+                            }),
+                    ),
+            ),
+        );
+    }
+    card = card.child(
+        col()
+            .key("composer/space-list")
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .continuous_corners()
+            .clip_corners([0.0, 0.0, 30.0, 30.0])
+            .scroll(ScrollSpec::default())
+            .child(list),
+    );
+
+    let close = row()
+        .key("composer/space-close")
+        .size(44.0, 44.0)
+        .center()
+        .absolute(vp.width - 24.0 - 32.0, 0.0)
+        .role("button")
+        .label("Close Spaces")
+        .focusable(true)
+        .preserve_focus_on_press(true)
+        .on_press_tx(close_space_picker)
+        .child(
+            row()
+                .size(36.0, 36.0)
+                .radius(18.0)
+                .center()
+                .fill(t.surface)
+                .border(1.0, t.line)
+                .shadow(2.0, 10.0, Color::BLACK.alpha(0.16))
+                .child(icon(&glyphs::CLOSE, 18.0).color(t.muted)),
+        );
+
+    // Clear of the name row above and the keyboard below.
+    let sheet_top = vp.top + crate::modals::PHONE_SHEET_GAP;
+    let above = PHONE_HEADER_H + 34.0;
+    let below = vp.keyboard.max(vp.bottom) + 10.0;
+    Some(
+        col()
+            .key("composer/space-popover-scrim")
+            .w_full()
+            .h((vp.height - sheet_top).max(0.0))
+            .absolute(0.0, 0.0)
+            .pt(above)
+            .pb(below)
+            .on_press_tx(close_space_picker)
+            .child(
+                col()
+                    .key("composer/space-pop")
+                    .w_full()
+                    .shrink()
+                    .min_h(0.0)
+                    .px(12.0)
+                    .pt(22.0)
+                    .transition(
+                        Transition::offset(0.0, -8.0)
+                            .combined(Transition::scale(0.97))
+                            .combined(Transition::opacity()),
+                    )
+                    .transition_motion(
+                        Spring::new(0.26, 0.05),
+                        Curve::tween(0.12, Easing::EASE_IN),
+                    )
+                    .child(card)
+                    .child(close),
+            ),
+    )
 }
 
 /// Full composer content (mounted inside `modals::dialog_shell` or `modals::composer_phone_sheet`).
@@ -1013,7 +1451,7 @@ pub fn parts(
     let is_edit = matches!(c.mode, ComposerMode::Edit { .. });
     let title = if is_edit {
         "Edit post".to_owned()
-    } else if c.from_share {
+    } else if c.from_share && !phone {
         format!("Share to {}", s.layout.name)
     } else {
         "New post".to_owned()
@@ -1021,8 +1459,9 @@ pub fn parts(
 
     let mut content = col().w_full().gap(10.0);
 
-    // One-tap Space picker bar when opened from the iOS/macOS Share sheet.
+    // One-tap Space picker bar when opened from the macOS Share sheet. Phones always show one.
     if c.from_share
+        && !phone
         && let ComposerMode::New { space_id } = &c.mode
     {
         let mut chips = row().w_full().gap(8.0).wrap();
@@ -1054,6 +1493,7 @@ pub fn parts(
                     .checked(chosen)
                     .label(format!("Post to {}", sp.name))
                     .focusable(!c.busy)
+                    .preserve_focus_on_press(true)
                     .on_press(move |s: &mut State| s.switch_composer_space(sid.clone()))
                     .child(avatar(s, sp, 22.0, t))
                     .child(
@@ -1083,7 +1523,9 @@ pub fn parts(
         .gap(8.0)
         .center_y()
         .child(text(feed.me.name.clone()).font(t.ty.name).color(t.text));
-    if !c.from_share
+    if phone {
+        meta = phone_destination(s, feed, c, t);
+    } else if !c.from_share
         && let ComposerMode::New { space_id } = &c.mode
     {
         let space_name = feed
@@ -1121,7 +1563,9 @@ pub fn parts(
 
     let mut field_col = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(meta);
 
-    let space_popover = if c.space_picker_open
+    let space_popover = if phone {
+        phone_space_picker(s, feed, c, t, vp)
+    } else if c.space_picker_open
         && !c.from_share
         && let ComposerMode::New { space_id } = &c.mode
     {
@@ -1163,11 +1607,9 @@ pub fn parts(
                     }),
             );
 
-        let row_h = if phone { 32.0 } else { 36.0 };
-        let list_max_h = if phone { 104.0 } else { 188.0 };
         let mut list = col()
             .w_full()
-            .max_h(list_max_h)
+            .max_h(188.0)
             .scroll(ScrollSpec::default())
             .gap(2.0);
         if filtered.is_empty() {
@@ -1186,7 +1628,7 @@ pub fn parts(
                     row()
                         .key(format!("composer/sp/{}", sp.id))
                         .w_full()
-                        .h(row_h)
+                        .h(36.0)
                         .px(8.0)
                         .gap(8.0)
                         .center_y()
@@ -1222,7 +1664,7 @@ pub fn parts(
 
         let card = col()
             .key("composer/space-picker")
-            .w(if phone { 228.0 } else { 248.0 })
+            .w(248.0)
             .padding(6.0)
             .gap(4.0)
             .radius(16.0)
@@ -1242,7 +1684,7 @@ pub fn parts(
                 .h_full()
                 .absolute(0.0, 0.0)
                 .pt(98.0)
-                .pl(if phone { 130.0 } else { 148.0 })
+                .pl(148.0)
                 .pr(14.0)
                 .preserve_focus_on_press(true)
                 .on_press_tx(|s: &mut State, tx| {
@@ -1258,12 +1700,21 @@ pub fn parts(
         None
     };
 
-    field_col = field_col.child(
-        col().w_full().min_h(76.0).pt(4.0).pb(4.0).child(
-            text_input(&c.text, t.ty.body)
+    // The row of Spaces runs off a phone's edge. What's written keeps clear of it.
+    let mut written = col().w_full().gap(6.0).pr(if phone { 16.0 } else { 0.0 });
+    written = written.child(
+        col().w_full().min_h(if phone { 24.0 } else { 76.0 }).pt(if phone { 0.0 } else { 4.0 }).pb(4.0).child(
+            text_input(&c.text, if phone { phone_body(t) } else { t.ty.body })
                 .key("composer/input")
                 .label("Post text")
-                .placeholder(format!("{} Type @ to tag someone, # to add a tag", s.layout.prompt), t.muted)
+                .placeholder(
+                    if phone {
+                        s.layout.prompt.to_owned()
+                    } else {
+                        format!("{} Type @ to tag someone, # to add a tag", s.layout.prompt)
+                    },
+                    t.muted,
+                )
                 .color(t.text)
                 .spans(tag_spans(s, feed, &c.text.text, t))
                 .w_full()
@@ -1336,28 +1787,49 @@ pub fn parts(
     };
 
     if let Some(draft) = &c.widget {
-        field_col = field_col.child(widget_draft_editor(draft, t));
+        written = written.child(widget_draft_editor(draft, t));
     }
 
     if !c.attachments.is_empty() {
-        field_col = field_col.child(composer_attachments_view(s, c, t));
+        written = written.child(composer_attachments_view(s, c, t));
+    }
+    field_col = field_col.child(written);
+
+    if phone {
+        if !is_edit {
+            field_col = field_col.child(phone_tools(c, t));
+        }
+        // The line below the avatar runs as tall as what's written, as a thread's does.
+        let rail = col()
+            .w(44.0)
+            .items_center()
+            .gap(8.0)
+            .child(avatar(s, &feed.me, 44.0, t))
+            .child(el().w(2.0).grow(1.0).min_h(20.0).radius(1.0).fill(t.line));
+        content = content.child(row().w_full().gap(12.0).child(rail).child(field_col));
+    } else {
+        content = content.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .child(col().pt(2.0).child(avatar(s, &feed.me, t.size.avatar, t)))
+                .child(field_col),
+        );
     }
 
-    content = content.child(
-        row()
-            .w_full()
-            .gap(12.0)
-            .child(col().pt(2.0).child(avatar(s, &feed.me, t.size.avatar, t)))
-            .child(field_col),
-    );
-
     if let Some(err) = &c.error {
-        content = content.child(text(err.clone()).font(t.ty.small).color(t.danger).wrap());
+        content = content.child(
+            text(err.clone())
+                .font(t.ty.small)
+                .color(t.danger)
+                .wrap()
+                .pr(if phone { 16.0 } else { 0.0 }),
+        );
     }
 
     // Footer: file, photo, poll, and list tools (new post only) + Cancel / Post.
     let mut tools = row().gap(6.0).center_y().wrap();
-    if !is_edit {
+    if !is_edit && !phone {
         let tool_btn = |key: &str, glyph: &'static rune::Icon, label: &str, active: bool| {
             let fg = if active { t.link } else { t.text };
             row()
@@ -1377,6 +1849,7 @@ pub fn parts(
                 .role("button")
                 .label(label.to_owned())
                 .focusable(!c.busy)
+                .preserve_focus_on_press(true)
                 .child(icon(glyph, 15.0).color(fg))
                 .child(text(label.to_owned()).font(t.ty.tiny).color(fg))
         };
@@ -1394,30 +1867,12 @@ pub fn parts(
                     .on_press_tx(pick_photos),
             )
             .child(
-                tool_btn("composer/add-poll", &glyphs::CHART, "Poll", is_poll).on_press(
-                    |s: &mut State| {
-                        if let Some(c) = &mut s.composer {
-                            c.widget = if matches!(c.widget, Some(WidgetDraft::Poll { .. })) {
-                                None
-                            } else {
-                                Some(WidgetDraft::poll())
-                            };
-                        }
-                    },
-                ),
+                tool_btn("composer/add-poll", &glyphs::CHART, "Poll", is_poll)
+                    .on_press(toggle_poll),
             )
             .child(
-                tool_btn("composer/add-list", &glyphs::DONE, "List", is_list).on_press(
-                    |s: &mut State| {
-                        if let Some(c) = &mut s.composer {
-                            c.widget = if matches!(c.widget, Some(WidgetDraft::Checklist { .. })) {
-                                None
-                            } else {
-                                Some(WidgetDraft::checklist())
-                            };
-                        }
-                    },
-                ),
+                tool_btn("composer/add-list", &glyphs::DONE, "List", is_list)
+                    .on_press(toggle_checklist),
             );
     }
 
@@ -1435,34 +1890,40 @@ pub fn parts(
     };
     let cancel = row()
         .key("composer/cancel")
-        .h(36.0)
-        .px(12.0)
+        .h(if phone { 44.0 } else { 36.0 })
+        .px(if phone { 6.0 } else { 12.0 })
         .radius(10.0)
         .center()
         .hover_fill(t.raised)
         .role("button")
         .label("Cancel")
         .focusable(!c.busy)
+        .preserve_focus_on_press(true)
         .on_press(|s: &mut State| {
             if s.composer.as_ref().is_none_or(|c| !c.busy) {
                 s.close_modal();
             }
         })
-        .child(text("Cancel").font(t.ty.small_strong).color(t.muted));
+        .child(if phone {
+            text("Cancel").font(phone_body(t)).color(t.text)
+        } else {
+            text("Cancel").font(t.ty.small_strong).color(t.muted)
+        });
 
     let submit = row()
         .key("composer/submit")
-        .h(36.0)
-        .px(16.0)
-        .radius(18.0)
+        .h(if phone { 44.0 } else { 36.0 })
+        .px(if phone { 24.0 } else { 16.0 })
+        .radius(if phone { 22.0 } else { 18.0 })
         .continuous_corners()
         .center()
         .fill(if can { t.text } else { t.raised })
         .role("button")
         .label(submit_label)
         .focusable(can)
+        .preserve_focus_on_press(true)
         .on_press(|s: &mut State| s.submit_composer())
-        .child(text(submit_label).font(t.ty.small_strong).color(if can {
+        .child(text(submit_label).font(if phone { phone_strong(t) } else { t.ty.small_strong }).color(if can {
             t.canvas
         } else {
             t.muted
@@ -1470,7 +1931,7 @@ pub fn parts(
 
     let drop_hover = c.drop_hover && !is_edit && !c.busy;
     let drop_overlay = drop_hover.then(|| {
-        let r = if phone { 36.0 } else { 20.0 };
+        let r = if phone { PHONE_SHEET_RADIUS } else { 20.0 };
         col()
             .key("composer/drop-overlay")
             .w_full()
@@ -1510,7 +1971,11 @@ pub fn parts(
     ComposerParts {
         title,
         body: content,
-        tools: (!is_edit).then_some(tools),
+        tools: if phone {
+            (!is_edit).then(|| phone_tag_buttons(c, t))
+        } else {
+            (!is_edit).then_some(tools)
+        },
         cancel,
         submit,
         space_popover,
@@ -1572,6 +2037,7 @@ fn media_remove_overlay(att_id: u64, att_name: &str, busy: bool) -> El {
                 .role("button")
                 .label(format!("Remove {att_name}"))
                 .focusable(!busy)
+                .preserve_focus_on_press(true)
                 .on_press(move |s: &mut State| {
                     remove_attachment(s, att_id);
                 })
@@ -1803,6 +2269,7 @@ fn composer_video_preview(s: &State, att: &PendingAttachment, busy: bool, t: &Th
                 format!("Play {}", att.name)
             })
             .focusable(true)
+            .preserve_focus_on_press(true)
             .on_press(move |s: &mut State| {
                 crate::video::toggle_play(s, &toggle_url);
             });
@@ -1939,6 +2406,7 @@ fn composer_file_row(att: &PendingAttachment, busy: bool, t: &Theme) -> El {
                 .role("button")
                 .label(format!("Remove {}", att.name))
                 .focusable(!busy)
+                .preserve_focus_on_press(true)
                 .on_press(move |s: &mut State| {
                     remove_attachment(s, att_id);
                 })
@@ -1972,6 +2440,7 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                     .color(t.muted)
                     .role("button")
                     .focusable(true)
+                    .preserve_focus_on_press(true)
                     .on_press(|s: &mut State| {
                         if let Some(c) = &mut s.composer {
                             c.widget = None;
@@ -2048,6 +2517,7 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                         .color(t.link)
                         .role("button")
                         .focusable(true)
+                        .preserve_focus_on_press(true)
                         .on_press(|s: &mut State| {
                             if let Some(WidgetDraft::Poll { choices, .. }) =
                                 s.composer.as_mut().and_then(|c| c.widget.as_mut())
@@ -2066,6 +2536,7 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                     .role("checkbox")
                     .checked(mult)
                     .focusable(true)
+                    .preserve_focus_on_press(true)
                     .on_press(|s: &mut State| {
                         if let Some(WidgetDraft::Poll { multiple, .. }) =
                             s.composer.as_mut().and_then(|c| c.widget.as_mut())
@@ -2148,6 +2619,7 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                             .color(t.link)
                             .role("button")
                             .focusable(true)
+                            .preserve_focus_on_press(true)
                             .on_press(|s: &mut State| {
                                 if let Some(WidgetDraft::Checklist { items, .. }) =
                                     s.composer.as_mut().and_then(|c| c.widget.as_mut())
@@ -2166,6 +2638,7 @@ fn widget_draft_editor(draft: &WidgetDraft, t: &Theme) -> El {
                             .checked(anyone)
                             .label("Anyone can add")
                             .focusable(true)
+                            .preserve_focus_on_press(true)
                             .on_press(|s: &mut State| {
                                 if let Some(WidgetDraft::Checklist { anyone_can_add, .. }) =
                                     s.composer.as_mut().and_then(|c| c.widget.as_mut())
@@ -2414,15 +2887,25 @@ pub fn inline_reply_editor(
         .child(editor_col)
 }
 
+/// Puts the text caret back after a system picker, which closes the phone keyboard.
+fn resume_typing(s: &State, tx: &mut Tx) {
+    if s.composer.is_some() {
+        tx.focus_when_shown("composer/input", false);
+    }
+}
+
 fn pick_files(_: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Attach files".into(),
         ..Default::default()
     };
-    tx.pick_files(options, |s: &mut State, result, _| match result {
-        Ok(Some(handles)) => attach_file_handles(s, &handles),
-        Ok(None) => {}
-        Err(e) => s.show_notice(format!("Couldn’t open file picker: {e}")),
+    tx.pick_files(options, |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(handles)) => attach_file_handles(s, &handles),
+            Ok(None) => {}
+            Err(e) => s.show_notice(format!("Couldn’t open file picker: {e}")),
+        }
+        resume_typing(s, tx);
     });
 }
 
@@ -2444,10 +2927,13 @@ fn pick_photos(_: &mut State, tx: &mut Tx) {
         )],
         ..Default::default()
     };
-    tx.pick_files(options, |s: &mut State, result, _| match result {
-        Ok(Some(handles)) => attach_file_handles(s, &handles),
-        Ok(None) => {}
-        Err(e) => s.show_notice(format!("Couldn’t open photo picker: {e}")),
+    tx.pick_files(options, |s: &mut State, result, tx| {
+        match result {
+            Ok(Some(handles)) => attach_file_handles(s, &handles),
+            Ok(None) => {}
+            Err(e) => s.show_notice(format!("Couldn’t open photo picker: {e}")),
+        }
+        resume_typing(s, tx);
     });
 }
 

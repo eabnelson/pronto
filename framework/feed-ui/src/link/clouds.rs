@@ -174,6 +174,7 @@ pub(super) fn reset_view(s: &mut State) {
     s.profile_filter = None;
     s.sidebar_open = false;
     s.sidebar_drag = None;
+    s.page_drag = None;
     s.pending_new_posts.clear();
     s.loading_more = false;
     s.thread_loading = false;

@@ -6,10 +6,13 @@ struct ShareContext: Decodable, Equatable {
         let id: String
         let name: String
         let emoji: String?
+        // Missing until the app next saves its Spaces.
+        let about: String?
     }
     let origin: String
     let workspaceId: String
     let workspaceName: String
+    let me: String?
     let defaultSpaceId: String?
     let spaces: [Space]
 
@@ -33,6 +36,11 @@ struct ShareContext: Decodable, Equatable {
               URL(string: context.origin)?.scheme == "https",
               !context.spaces.isEmpty else { return nil }
         return context
+    }
+
+    /// Whether a post written for `other` still belongs here. Names and order may have changed.
+    func isSameCloud(as other: Self) -> Bool {
+        origin == other.origin && workspaceId == other.workspaceId
     }
 
     private var service: String { "Zo Feed (\(origin))" }

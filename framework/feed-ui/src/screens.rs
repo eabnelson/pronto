@@ -31,8 +31,19 @@ impl crate::ClientView for Feed {
 }
 
 pub fn screen(s: &State, feed: &FeedState, t: &Theme, width: f32) -> El {
+    screen_at(s, feed, t, width, &s.route)
+}
+
+/// The screen for `route`, which a back swipe draws before it becomes the current one.
+pub(crate) fn screen_at(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    width: f32,
+    route: &Route,
+) -> El {
     let phone = width < t.size.wide_from;
-    let page = match &s.route {
+    let page = match route {
         // Stack clients push a topic as a separate screen. A deck filters its own home.
         Route::Feed
             if s.active_topic.is_some() && s.layout.navigation == crate::Navigation::Stack =>

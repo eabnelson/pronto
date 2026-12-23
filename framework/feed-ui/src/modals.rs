@@ -3,7 +3,10 @@
 //! and Media lightbox.
 
 use feed_model::{Actor, FeedState, Topic};
-use rune::{Color, El, ScrollSpec, SurfaceFit, TextEdit, col, el, icon, row, text, text_input};
+use rune::{
+    Color, Curve, Easing, El, ScrollSpec, Spring, SurfaceFit, TextEdit, Transition, col, el, icon,
+    row, text, text_input,
+};
 
 use crate::avatar::avatar;
 use crate::composer;
@@ -2286,72 +2289,86 @@ fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t:
         .child(content_row)
 }
 
-/// Keyboard-aware native phone compose sheet: hugs its content compactly right above the
-/// software keyboard with concentric 36 pt continuous corners matching iOS 26's keyboard,
-/// and expands upward naturally as text, photos, or widgets are added.
+/// Room left above a full-page phone sheet, so the page behind still shows.
+pub(crate) const PHONE_SHEET_GAP: f32 = 6.0;
+
+/// Dims the page behind [`composer_phone_sheet`].
+pub(crate) fn phone_sheet_scrim(t: &Theme) -> El {
+    el().key("modal/scrim")
+        .w_full()
+        .h_full()
+        .absolute(0.0, 0.0)
+        .fill(t.scrim)
+}
+
+/// The phone compose sheet: a full page over the feed, with its Post button resting on the
+/// software keyboard. A press anywhere inside keeps the keyboard up.
 fn composer_phone_sheet(p: composer::ComposerParts, vp: Viewport, t: &Theme) -> El {
-    let pad_top = vp.top + 10.0;
-    let pad_bottom = if vp.keyboard > 0.0 {
-        vp.keyboard + 8.0
-    } else {
-        vp.bottom.max(12.0)
-    };
-    let avail_h = (vp.height - pad_top - pad_bottom).max(120.0);
+    let top = vp.top + PHONE_SHEET_GAP;
+    let height = (vp.height - top).max(120.0);
+    let r = composer::PHONE_SHEET_RADIUS;
+    let side = 84.0;
     let header = row()
         .w_full()
-        .h(56.0)
-        .px(18.0)
-        .gap(8.0)
+        .h(composer::PHONE_HEADER_H)
+        .px(12.0)
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(p.cancel)
+        .child(row().w(side).child(p.cancel))
         .child(
             row().grow(1.0).center().child(
                 text(p.title)
-                    .font(t.ty.body_strong)
+                    .font(composer::phone_strong(t))
                     .color(t.text)
                     .role("heading")
                     .truncate(),
             ),
         )
-        .child(p.submit);
+        .child(el().w(side));
+
+    let mut bar = row()
+        .key("composer/bar")
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y();
+    if let Some(tools) = p.tools {
+        bar = bar.child(tools);
+    }
+    bar = bar.child(el().grow(1.0)).child(p.submit);
+    if p.space_popover.is_some() {
+        // The Space picker covers it.
+        bar = bar.opacity(0.0).inert();
+    }
 
     let mut card = col()
         .key("modal/card")
         .w_full()
-        .max_h(avail_h)
-        .radius(36.0)
+        .h(height)
+        .corners([r, r, 0.0, 0.0])
         .continuous_corners()
         .fill(t.surface)
-        .border(
-            if p.drop_hover { 2.0 } else { 1.0 },
-            if p.drop_hover { t.accent } else { t.line },
-        )
-        .shadow(12.0, 36.0, Color::BLACK.alpha(0.24))
+        .preserve_focus_on_press(true)
         .on_press(|_: &mut State| {})
         .child(header)
         .child(
             col()
+                .key("composer/page")
                 .w_full()
+                .grow(1.0)
                 .shrink()
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                .px(20.0)
-                .py(14.0)
+                .pl(16.0)
+                .pt(12.0)
+                .pb(20.0)
+                // The empty page below the text is part of the field.
+                .on_press_tx(|_: &mut State, tx| tx.focus_when_shown("composer/input", false))
                 .child(p.body),
-        );
-
-    if let Some(tools) = p.tools {
-        card = card.child(
-            row()
-                .w_full()
-                .px(18.0)
-                .pt(10.0)
-                .pb(14.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-                .child(tools),
-        );
-    }
+        )
+        .child(bar)
+        .child(el().h(vp.keyboard.max(vp.bottom)));
     if let Some(popover) = p.space_popover {
         card = card.child(popover);
     }
@@ -2364,24 +2381,24 @@ fn composer_phone_sheet(p: composer::ComposerParts, vp: Viewport, t: &Theme) -> 
         .w_full()
         .h_full()
         .absolute(0.0, 0.0)
-        .pt(pad_top)
-        .pb(pad_bottom)
-        .px(10.0)
-        .fill(t.scrim)
+        .pt(top)
+        .preserve_focus_on_press(true)
+        // The sheet slides up over `phone_sheet_scrim`, which fades on its own.
+        .transition(Transition::offset(0.0, height).fade_last(0.01))
+        .transition_motion(
+            Spring::new(0.38, 0.0),
+            Curve::tween(0.22, Easing::EASE_IN),
+        )
+        // Only a draft with nothing in it closes from out here.
         .on_press(|s: &mut State| {
-            if s.composer.as_ref().is_none_or(|c| !c.busy) {
+            if s.composer
+                .as_ref()
+                .is_none_or(|c| !c.busy && !c.has_draft())
+            {
                 s.close_modal();
             }
         })
-        .child(
-            col()
-                .key("modal/safe-area")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(el().grow(1.0))
-                .child(card),
-        );
+        .child(card);
     if let Some(suggest) = p.suggest_popover {
         backdrop = backdrop.child(suggest);
     }
