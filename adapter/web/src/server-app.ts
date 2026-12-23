@@ -510,6 +510,7 @@ app.post("/api/studio/actions", async (c) => {
   } | null;
   if (!body || typeof body.studioId !== "string" || typeof body.actionId !== "string")
     return json({ ok: false, message: "That request was not understood." }, 400);
+  const started = Date.now();
   const jar = new CookieJar(c.req.raw);
   const found = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
   const reply = await act(found.session, body.studioId, body);
@@ -520,18 +521,18 @@ app.post("/api/studio/actions", async (c) => {
     session &&
     body.actionId === "studio.state.read" &&
     body.preload !== true &&
-    reply.status === 200 &&
     process.env.VERCEL_ENV === "production" &&
     process.env.ZO_FEED_AUTO_UPDATE !== "0" &&
     ORIGIN === new URL(c.req.url).origin &&
-    shouldCheckAdapter(reply.body, session.tokensExpireAt - Date.now())
+    shouldCheckAdapter(reply, session.tokensExpireAt - Date.now())
   ) {
     const workspace = session.workspaces.find((w) => w.id === body.studioId);
     const host = workspace?.host;
     if (workspace && host) {
       const task = scheduleUpdate(workspace.id, session.person.id, () =>
         updateAdapter(setupDeps(session, workspace.id, true), workspace.id, host, {
-          expiresAt: session.tokensExpireAt,
+          // A failed read can use 45 seconds. Leave time to roll back before the host's five minutes end.
+          expiresAt: Math.min(session.tokensExpireAt, started + 300_000),
         }),
       );
       if (task) waitUntil(task);
