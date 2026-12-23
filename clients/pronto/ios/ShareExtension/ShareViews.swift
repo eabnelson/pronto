@@ -60,7 +60,8 @@ final class FadingScrollView: UIScrollView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fade.frame = bounds
-        fade.locations = [0, NSNumber(value: max(0, 1 - 18 / max(bounds.width, 1))), 1]
+        let solid: Double = max(0, 1 - 18 / max(Double(bounds.width), 1))
+        fade.locations = [0, NSNumber(value: solid), 1]
         CATransaction.commit()
     }
 }
