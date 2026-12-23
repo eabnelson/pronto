@@ -112,7 +112,7 @@ To test two published releases, set `MAC_PREVIOUS_APP` to the path of an older s
 
 ### Automatic adapter updates
 
-The production gateway checks for routine updates after a signed-in owner reads the feed on web, Mac or iOS. The [updater](../adapter/web/src/server/auto-update.ts) runs in the background using that session. One successful upgrade serves every member of the Cloud. Clouds without an active owner keep their existing Function until an owner returns.
+The production gateway checks for routine updates after a signed-in owner reads the feed on web, Mac or iOS, including when the installed Function fails to answer. A fault that breaks the feed therefore cannot block the release that fixes it. The Function must still answer `/health`. Otherwise use **Update** or **Resume**. The [updater](../adapter/web/src/server/auto-update.ts) runs in the background using that session. One successful upgrade serves every member of the Cloud. Clouds without an active owner keep their existing Function until an owner returns.
 
 The gateway checks Zo ownership and the installed configuration, stages the new Function and verifies an owner feed read before switching the website route. It checks the published version and attempts to restore the prior deployment if verification fails. Concurrent releases use Zo revision checks. Each gateway instance throttles repeat checks for the same person and Cloud for 15 minutes. Short-lived sessions defer until a later read.
 
