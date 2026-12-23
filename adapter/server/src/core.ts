@@ -1,9 +1,9 @@
-import { createHash } from "node:crypto";
 import { ZO_TEXT_BLOCK_LIMIT } from "@zo-feed/contracts/zo";
 import { replyGuide, parseAgentReply } from "./agent-reply";
 import { liveList } from "./live-list";
 import {
   ACTIVITY_NOTIFICATIONS,
+  STUDIO_AVATAR_PATH,
   workspaceProtocol,
   ActionInputError,
   actionNotFound,
@@ -461,13 +461,14 @@ const EXTERNAL_AGENTS_SQL = `select coalesce(json_agg(json_build_object(
     'created_at', created_at, 'updated_at', updated_at, 'last_seen_at', last_seen_at, 'hourly', hourly
   ) order by lower(display_name), id), '[]') from external_agent`;
 
-// Only omit bytes when this exact Space's image is already on this Function
-// instance. Null still means removal. The viewer's grants are always read fresh.
-type SpaceSnapshot = Omit<SpaceRow, "resources" | "avatar"> & { avatar: string | null | false };
+// An uploaded picture stays in the database: `picture` is its hash, and the feed
+// carries an address made from it. Zo refuses a reply over about 1 MB, which the
+// bytes of a few pictures reach on their own.
+type SpaceSnapshot = Omit<SpaceRow, "resources"> & { picture: string | null };
 const SPACES_SQL = `select coalesce(json_agg(json_build_object(
   'id', id, 'name', name, 'handle', handle, 'description', description, 'emoji', emoji,
-  'avatar', case when $1::jsonb ? id and $1::jsonb->>id = encode(sha256(convert_to(avatar, 'UTF8')), 'hex')
-                 then 'false'::json else to_json(avatar) end,
+  'avatar', case when avatar not like 'data:%' then avatar end,
+  'picture', case when avatar like 'data:%' then left(encode(sha256(convert_to(avatar, 'UTF8')), 'hex'), 32) end,
   'links', links, 'home', home, 'archived', archived, 'created_by', created_by
 ) order by home desc, lower(name)), '[]') from space`;
 
@@ -490,7 +491,7 @@ const contextSql = (channels: boolean, scoped: boolean) => `select json_build_ob
   'revision', (select mark::text from feed_revision where singleton),
   'typing', ${scoped
     ? `(select coalesce(json_agg(json_build_object('id', person_id, 'until', expires_at) order by person_id), '[]')
-        from chat_presence where space_id = $2 and expires_at > now())`
+        from chat_presence where space_id = $1 and expires_at > now())`
     : "'[]'::json"},
   'turnsPending', exists(select 1 from agent_turn where status = 'running'),
   'access', ${ACCESS_JSON},
@@ -625,21 +626,18 @@ export function createServer(deps: {
       ? readTags(Math.min(TAGS_FRESH_MS, tagsTtlMs))
       : known;
   };
-  // Keep at most one bounded set of large images per workspace. A concurrent
-  // request must restore from exactly the set of hashes it sent to Postgres.
-  type Avatar = { value: string; hash: string };
-  let avatars = new Map<string, Avatar>();
   let references: { at: number; rows: Record<string, ReferencedRow[]> } | null = null;
   const forgetReferences = () => {
     references = null;
   };
+  /** Where the app serves a Space's picture. A new picture has a new address, so a copy can be kept for good. */
+  const pictureAddress = (spaceId: string, hash: string) =>
+    `${STUDIO_AVATAR_PATH}${encodeURIComponent(spaceId)}?studio=${encodeURIComponent(config.workspaceId)}&v=${hash}`;
   async function readSpaces(channels = false, scopeId?: string) {
-    const held = avatars;
-    const hashes = JSON.stringify(Object.fromEntries([...held].map(([id, image]) => [id, image.hash])));
     const cached = references && Date.now() - references.at < REFERENCE_TTL_MS ? references.rows : null;
     const query = (includeChannels: boolean) =>
       db.run([
-        { sql: contextSql(includeChannels, !!scopeId), params: scopeId ? [hashes, scopeId] : [hashes] },
+        { sql: contextSql(includeChannels, !!scopeId), params: scopeId ? [scopeId] : [] },
         ...(cached ? [] : [{ sql: REFERENCES_SQL }]),
       ]);
     const [{ revision, typing, turnsPending, relays, access, spaces, agents }, refs] = (await query(channels).catch((error) => {
@@ -659,24 +657,18 @@ export function createServer(deps: {
     ];
     const index = cached ?? refs;
     if (!cached) references = { at: Date.now(), rows: index };
-    const next = new Map<string, Avatar>();
-    let remaining = 2 * 1024 * 1024;
-    const restored = spaces.map((space) => {
-      const hit = space.avatar === false ? held.get(space.id) : undefined;
-      const avatar = space.avatar === false ? hit!.value : space.avatar;
-      if (avatar && avatar.length >= 1024 && avatar.length <= remaining) {
-        remaining -= avatar.length;
-        next.set(space.id, hit ?? { value: avatar, hash: createHash("sha256").update(avatar).digest("hex") });
-      }
-      return withReferenced({ ...space, avatar, referenced: index[space.id] ?? [] });
-    });
-    avatars = next;
     return {
       revision: channels && !relays ? null : revision,
       typing,
       turnsPending,
       relays,
-      spaces: restored,
+      spaces: spaces.map(({ picture, ...space }) =>
+        withReferenced({
+          ...space,
+          avatar: picture ? pictureAddress(space.id, picture) : space.avatar,
+          referenced: index[space.id] ?? [],
+        }),
+      ),
       accessBySpace: await memberships(db, directory, access),
       externalAgents: agents,
     };
@@ -1031,15 +1023,6 @@ export function createServer(deps: {
     return `${name}'s run in Zo ended without a reply${reason && reason !== "failed" ? ` (${reason.replaceAll("_", " ")})` : ""}.`;
   }
 
-  /**
-   * An actor as a Post or notification carries it. A Space's own picture is kept
-   * as its bytes, and the directory (`actors`) already sends each one once. A copy
-   * on every row made one busy Space push the whole page past what Zo will return.
-   */
-  function embedded<T extends { avatarUrl: string | null }>(actor: T): T {
-    return actor.avatarUrl?.startsWith("data:") ? { ...actor, avatarUrl: null } : actor;
-  }
-
   function toPost(ctx: Context, row: PostRow): CloudPost {
     // Failed turn notices age out and timed widgets close without a write.
     if (row.turns?.length || row.widgets?.some(({ definition: d }) => "closesAt" in d && d.closesAt))
@@ -1076,7 +1059,7 @@ export function createServer(deps: {
           id: ref.id,
           label: actor?.name ?? "Unavailable",
           available: actor !== undefined,
-          ...(actor ? { handle: actor.handle, avatarUrl: embedded(actor).avatarUrl, emoji: actor.emoji ?? null } : {}),
+          ...(actor ? { handle: actor.handle, avatarUrl: actor.avatarUrl, emoji: actor.emoji ?? null } : {}),
           ...(actor ? { actorKind: actor.kind } : {}),
         },
       ];
@@ -1119,7 +1102,7 @@ export function createServer(deps: {
       id: row.id,
       ...(row.client_key ? { clientId: row.client_key } : {}),
       author,
-      destination: embedded(destination),
+      destination,
       text: row.text,
       body: row.body,
       createdAt: iso(row.created_at),
@@ -1408,7 +1391,7 @@ export function createServer(deps: {
           body: copy.body,
           ...(quote && quote.body === copy.body ? { bodyMentions: quote.mentions } : {}),
           actor,
-          visualActor: embedded(space),
+          visualActor: space,
           spaceName: space.name,
           spaceActorId: space.id,
           target: row.post_id ? { kind: "post", postId: row.post_id } : { kind: "space", actorId: space.id },
@@ -3614,7 +3597,27 @@ export function createServer(deps: {
     return space;
   }
 
-  async function updateSpace(ctx: Context, raw: Record<string, unknown>) {
+  /** The bytes behind a picture's address, for whoever can see the Space, with the hash the address carries. */
+  async function readSpaceAvatar(ctx: Context, raw: Record<string, unknown>) {
+    const spaceId = String(raw.spaceId ?? "");
+    const missing = () => actionNotFound("That picture is unavailable.");
+    if (!ctx.roles.has(spaceId)) throw missing();
+    const [found] = (await db.run([
+      {
+        sql: `select json_build_object('image', avatar,
+                'version', left(encode(sha256(convert_to(avatar, 'UTF8')), 'hex'), 32))::text as data
+              from space where id = $1 and avatar like 'data:%'`,
+        params: [spaceId],
+      },
+    ])) as [{ image: string; version: string } | null];
+    if (!found) throw missing();
+    return found;
+  }
+
+  async function updateSpace(ctx: Context, given: Record<string, unknown>) {
+    // The address of the picture it already has, sent back with an edit, leaves the picture as it is.
+    const { avatarUrl, ...others } = given;
+    const raw = typeof avatarUrl === "string" && avatarUrl.startsWith(STUDIO_AVATAR_PATH) ? others : given;
     const input = cloudActionSchemas["cloud.space.update"].parse(raw);
     const space = requireSpace(ctx, input.actorId);
     const handle =
@@ -4193,6 +4196,8 @@ export function createServer(deps: {
         return completeUpload(ctx, raw);
       case "cloud.upload.target":
         return uploadTarget(ctx, raw);
+      case "cloud.space.avatar.read":
+        return readSpaceAvatar(ctx, raw);
       case "cloud.artifact.read":
         return readFile(ctx, raw);
       case "cloud.post.place":

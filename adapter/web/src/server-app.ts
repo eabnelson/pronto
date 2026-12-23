@@ -8,7 +8,7 @@ import { docResponse } from "./server/documentation";
 import { renderLandingHtml } from "./pages/landing";
 import { renderSetupHtml } from "./pages/setup";
 import { CookieJar } from "./server/cookies";
-import { fileHeaders, findFile, MAX_UPLOAD_BYTES, storeUpload, storeUploadPiece } from "./server/files";
+import { fileHeaders, findFile, MAX_UPLOAD_BYTES, spacePicture, storeUpload, storeUploadPiece } from "./server/files";
 import { knowledgeBytes, previewKnowledge } from "./server/knowledge";
 import { getLinkPreview } from "./server/link-preview";
 import { subscribe, watch, type LiveHint } from "./server/live";
@@ -604,6 +604,20 @@ app.put("/api/studio/uploads/:id", async (c) => {
   const stored = await storeUpload(session, workspaceId, id, bytes);
   if ("status" in stored) return jar.apply(refuse(stored.status, stored.message));
   return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
+});
+
+app.get("/api/studio/avatars/:id", async (c) => {
+  const jar = new CookieJar(c.req.raw);
+  const found = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
+  if (!LOCAL && !found.session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
+  const picture = await spacePicture(
+    found.session,
+    c.req.query("studio") ?? "",
+    c.req.param("id"),
+    c.req.query("v") ?? null,
+  );
+  if ("token" in found && found.token) picture.headers.set(NATIVE_TOKEN_HEADER, found.token);
+  return jar.apply(picture);
 });
 
 app.get("/api/studio/artifacts/:id", async (c) => {

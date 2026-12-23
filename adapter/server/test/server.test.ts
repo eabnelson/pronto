@@ -976,56 +976,53 @@ describe("the envelope", () => {
     expect(await read(offline.digest)).toMatchObject({ digest: live.digest, value: expect.anything() });
   });
 
-  test("the database skips unchanged Space images and sends replacements and removals", async () => {
-    const { server: writer, db } = await createLocalServer();
-    await writer.handle(alex, "cloud.bootstrap");
-    const snapshots: unknown[] = [];
-    const reader = createServer({
-      db: {
-        ...db,
-        async run(statements) {
-          const results = await db.run(statements);
-          const row = results[0] as { spaces?: { home: boolean; avatar: unknown }[] } | null;
-          if (row?.spaces) snapshots.push(row.spaces.find((space) => space.home)?.avatar);
-          return results;
-        },
-      },
-      directory: localDirectory(),
-      config: { workspaceId: LOCAL_WORKSPACE_ID },
-    });
-    const first = "data:image/png;base64," + "a".repeat(2048);
-    const second = "data:image/png;base64," + "b".repeat(2048);
-    for (const avatar of [first, first, second, null]) {
-      await db.run([{ sql: "update space set avatar=$1 where home", params: [avatar] }]);
-      const page = (await reader.handle(alex, "cloud.state.read")) as FeedState;
-      expect(page.actors.find((a) => a.id === page.homeId)?.avatarUrl ?? null).toBe(avatar);
-    }
-    expect(snapshots).toEqual([first, false, second, null]);
-  });
-  test("a Space's picture is sent once, not again with every Post and notification", async () => {
+  test("a Space's picture is named by an address, and its bytes are read once each", async () => {
     const { server, db } = await createLocalServer();
     const { homeId } = (await server.handle(alex, "cloud.bootstrap")) as FeedState;
     await server.handle(alex, "cloud.space.access.set", { spaceId: homeId, actorId: sam.id, role: "editor" });
-    const picture = "data:image/png;base64," + "a".repeat(60_000);
-    await db.run([{ sql: "update space set avatar=$1 where home", params: [picture] }]);
-    const { id } = (await server.handle(alex, "cloud.post.create", { text: "Post 0 for @sam" })) as { id: string };
-    for (let i = 1; i < 30; i++) await server.handle(alex, "cloud.post.create", { text: `Post ${i} for @sam` });
+    const pictureOf = async (caller: Caller) =>
+      ((await server.handle(caller, "cloud.state.read")) as FeedState).actors.find((a) => a.id === homeId)?.avatarUrl;
+    const store = (avatar: string | null) =>
+      db.run([{ sql: "update space set avatar=$1 where home", params: [avatar] }]);
+    const first = "data:image/png;base64," + "a".repeat(300_000);
+    await store(first);
+    await server.handle(alex, "cloud.post.create", { text: "Hello @sam" });
+    // Several pictures of the largest size allowed used to pass what Zo returns in one reply.
+    for (let i = 0; i < 4; i++) await server.handle(alex, "cloud.space.create", { name: `Space ${i}`, avatarUrl: first });
 
     const reply = await answer(
       server,
-      sam,
+      alex,
       { actionId: "studio.state.read", input: { mode: "latest" }, knownPosts: [] },
       LOCAL_WORKSPACE_ID,
     );
+    expect(JSON.stringify(reply)).not.toContain("data:image");
+    expect(JSON.stringify(reply).length).toBeLessThan(100_000);
     const page = (reply as unknown as { value: { data: FeedState } }).value.data;
-    expect(page.posts.length).toBeGreaterThanOrEqual(30);
-    expect(page.notifications.length).toBeGreaterThan(0);
-    expect(page.actors.find((actor) => actor.id === homeId)?.avatarUrl).toBe(picture);
-    expect(page.posts[0]!.destination).toMatchObject({ id: homeId, kind: "space", avatarUrl: null });
-    expect(JSON.stringify(reply).split(picture).length - 1).toBe(1);
+    const address = await pictureOf(sam);
+    expect(address).toMatch(
+      new RegExp(`^/api/studio/avatars/${homeId}\\?studio=${LOCAL_WORKSPACE_ID}&v=[0-9a-f]{32}$`),
+    );
+    expect(page.posts[0]!.destination.avatarUrl).toBe(address!);
 
-    const thread = await server.handle(sam, "cloud.post.thread.read", { postId: id });
-    expect(JSON.stringify(thread)).not.toContain(picture);
+    const read = (caller: Caller, spaceId: string) => server.handle(caller, "cloud.space.avatar.read", { spaceId });
+    const version = address!.split("&v=")[1]!;
+    expect(await read(sam, homeId)).toEqual({ image: first, version });
+    // Another Space's picture is only for the people who can see that Space.
+    const other = page.actors.find((actor) => actor.name === "Space 0")!;
+    expect(await read(alex, other.id)).toMatchObject({ image: first });
+    expect((await refusal(read(sam, other.id))).code).toBe("not_found");
+
+    // An edit that sends the address back keeps the picture. A new picture has a new address.
+    await server.handle(alex, "cloud.space.update", { actorId: homeId, name: "Home", avatarUrl: address });
+    expect(await pictureOf(sam)).toBe(address);
+    await store("data:image/png;base64,bbbb");
+    expect(await pictureOf(sam)).not.toBe(address);
+    for (const plain of ["text:%F0%9F%8E%A8:teal", null]) {
+      await store(plain);
+      expect((await pictureOf(sam)) ?? null).toBe(plain);
+      expect((await refusal(read(sam, homeId))).code).toBe("not_found");
+    }
   });
   test("a bad input names the field and never throws", async () => {
     const bad = await answer(server, alex, { actionId: "cloud.post.create", input: { text: 5 } }, "w");

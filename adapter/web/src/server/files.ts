@@ -219,6 +219,31 @@ export async function findFile(
   return content ? { details, content } : null;
 }
 
+/**
+ * A Space's uploaded picture, if the signed-in person can see the Space. The feed names it by an address
+ * that carries its hash (`version`), so a copy of that version can be kept. A picture is asked for once per
+ * launch, so a Cloud that fails to answer is asked again.
+ */
+export async function spacePicture(
+  session: Session | null,
+  workspaceId: string,
+  spaceId: string,
+  version: string | null,
+): Promise<Response> {
+  const read = () => act(session, workspaceId, { actionId: "cloud.space.avatar.read", input: { spaceId } });
+  let reply = await read();
+  if (reply.status >= 500) reply = await read();
+  const none = (status: number, message: string) =>
+    new Response(message, { status, headers: { "cache-control": "no-store" } });
+  if (reply.status >= 500) return none(502, "The Cloud's server did not answer. Try again.");
+  const found = dataOf<{ image?: unknown; version?: unknown }>(reply);
+  const parts = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(String(found?.image ?? ""));
+  if (!parts) return none(404, "This picture is unavailable.");
+  const headers = fileHeaders({ name: "picture", mimeType: parts[1]! } as FileDetails, false);
+  if (version !== found?.version) headers.set("cache-control", "private, no-store");
+  return new Response(Buffer.from(parts[2]!, "base64"), { headers });
+}
+
 /** Types a browser shows as they are and that cannot run script. Anything else is handed over as a download. */
 const SHOWN =
   /^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm|quicktime)|audio\/[a-z0-9.+-]+|application\/pdf|text\/plain)$/;
