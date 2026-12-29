@@ -472,12 +472,21 @@ const policiesAt = (grants: Grant[], assignee: string, scope: string) =>
 describe("automatic adapter updates", () => {
   const pause = async () => {};
   test("checks owner and cached reads on a five-minute sign-in, defers expiring sessions", () => {
-    const feed = (isOwner: boolean) => ({ ok: true, value: { data: { isOwner } } });
+    const ok = (body: unknown) => ({ status: 200, body });
+    const feed = (isOwner: boolean) => ok({ ok: true, value: { data: { isOwner } } });
     expect(shouldCheckAdapter(feed(true), 299_000)).toBe(true);
-    expect(shouldCheckAdapter({ ok: true, unchanged: true }, 299_000)).toBe(true);
+    expect(shouldCheckAdapter(ok({ ok: true, unchanged: true }), 299_000)).toBe(true);
     expect(shouldCheckAdapter(feed(false), 299_000)).toBe(false);
     expect(shouldCheckAdapter(feed(true), 50_000)).toBe(false);
-    expect(shouldCheckAdapter({ ok: false }, 299_000)).toBe(false);
+    expect(shouldCheckAdapter(ok({ ok: false }), 299_000)).toBe(false);
+  });
+
+  test("checks when the server fails to answer, but not when it refuses the person", () => {
+    const failed = (status: number) => ({ status, body: { ok: false, error: { code: "execution_failed" } } });
+    for (const status of [500, 502, 504]) expect(shouldCheckAdapter(failed(status), 299_000)).toBe(true);
+    expect(shouldCheckAdapter({ status: 502, body: null }, 299_000)).toBe(true);
+    for (const status of [400, 401, 403, 404, 429]) expect(shouldCheckAdapter(failed(status), 299_000)).toBe(false);
+    expect(shouldCheckAdapter(failed(502), 50_000)).toBe(false);
   });
   async function installed() {
     const options = { membership: "owner" };

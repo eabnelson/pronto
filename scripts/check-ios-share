@@ -38,6 +38,19 @@ import Foundation
         PendingShare.remove(note.id)
         let open = await run(context, "Never sent", 1, 8) { _ in }
         precondition(open != nil && PendingShare.all().isEmpty)
+        // Trying again reuses the files that arrived.
+        let again = ShareJob(
+            gateway: ShareGateway(context: context, token: "local"),
+            note: PendingShare(id: UUID().uuidString, origin: context.origin, workspaceId: context.workspaceId,
+                               spaceId: context.spaces[0].id, text: "Never sent", files: 2),
+            files: [("a.txt", "text/plain", Data(count: 8)), ("b.txt", "text/plain", Data(count: 4))],
+            uploaded: ["kept", nil])
+        precondition(again.size == 4)
+        await withCheckedContinuation { next in
+            again.onEnd = { _ in next.resume() }
+            again.start()
+        }
+        precondition(again.uploaded[0] == "kept" && again.uploaded[1] != nil)
         // Out of time: the note survives for the app, and nothing more is sent.
         let job = ShareJob(
             gateway: ShareGateway(context: context, token: "local"),

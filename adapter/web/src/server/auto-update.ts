@@ -10,14 +10,20 @@ import {
   type SetupCursor,
   type SetupDeps,
 } from "./setup-core";
+import type { ActionReply } from "./workspace";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** Unchanged responses omit the owner hint. Always confirm ownership with Zo before a change. */
-export function shouldCheckAdapter(reply: unknown, tokenLifetimeMs: number) {
-  const feed = reply as { ok?: boolean; unchanged?: boolean; value?: { data?: { isOwner?: boolean } } };
+/**
+ * Unchanged responses omit the owner hint, and so does a server that failed to answer. The failure may be
+ * one the update fixes, so it must not wait for a good read. `planUpdate` confirms ownership with Zo first.
+ */
+export function shouldCheckAdapter(reply: ActionReply, tokenLifetimeMs: number) {
+  if (tokenLifetimeMs < 180_000) return false;
+  if (reply.status >= 500) return true;
+  const feed = reply.body as { ok?: boolean; unchanged?: boolean; value?: { data?: { isOwner?: boolean } } } | null;
   return (
-    tokenLifetimeMs >= 180_000 && feed?.ok === true && (feed.unchanged === true || feed.value?.data?.isOwner === true)
+    reply.status === 200 && feed?.ok === true && (feed.unchanged === true || feed.value?.data?.isOwner === true)
   );
 }
 

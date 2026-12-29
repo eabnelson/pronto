@@ -11,7 +11,7 @@ use feed_model::FeedState;
 use rune::color::hex;
 use rune::{
     Color, Curve, Cx, Drag, Easing, El, Haptic, Icon, Key, KeyEvent, Path, Phase, ScrollSpec,
-    Shape, Spring, SwipeEdge, TextStyle, Tx, col, el, icon, row, text,
+    Shape, Spring, SwipeEdge, TextStyle, Transition, Tx, col, el, icon, row, text,
 };
 
 use crate::avatar::avatar;
@@ -194,6 +194,9 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
         } else {
             None
         };
+        if matches!(s.modal, Some(Modal::Composer)) && width < t.size.wide_from {
+            frame = frame.child(modals::phone_sheet_scrim(t));
+        }
         frame = frame.child(modals::overlay(s, feed, t, vp, composer_caret));
     }
     if let Some(notice) = &s.notice {
@@ -1468,7 +1471,11 @@ fn space_notif_list(s: &State, feed: &FeedState, space_id: &str, t: &Theme) -> E
 }
 
 fn title(s: &State, feed: &FeedState) -> String {
-    match &s.route {
+    route_title(s, feed, &s.route)
+}
+
+fn route_title(s: &State, feed: &FeedState, route: &Route) -> String {
+    match route {
         Route::Feed => s.active_topic.clone().unwrap_or_else(|| "Latest".into()),
         Route::Profile(id) => feed
             .actor(id)
@@ -2561,19 +2568,22 @@ pub fn count_badge(n: usize, t: &Theme) -> El {
         )
 }
 
-/// The phone layout: grouped-card push sidebar underneath, main page gliding right on a spring,
-/// and a floating frosted-glass capsule tab bar hovering over the live scrolling feed.
-fn phone(
+/// One phone page: its header and scrolling content. A back swipe draws the page being returned
+/// to (`under`) beneath the current one.
+#[allow(clippy::too_many_arguments)]
+fn phone_page(
     s: &State,
     feed: &FeedState,
     t: &Theme,
+    route: &Route,
+    can_go_back: bool,
+    under: bool,
     width: f32,
-    height: f32,
     top: f32,
     bottom: f32,
     keyboard: f32,
 ) -> El {
-    let leading = if s.back.is_empty() {
+    let leading = if !can_go_back {
         icon_button("menu", &glyphs::MENU, "Menu", t).on_press(|s: &mut State| {
             s.close_popovers();
             s.sidebar_open = !s.sidebar_open;
@@ -2582,7 +2592,7 @@ fn phone(
         icon_button("back", &glyphs::BACK, "Back", t).on_press(|s: &mut State| s.go_back())
     };
     let me = feed.me.id.clone();
-    let center_title = if s.route == Route::Feed {
+    let center_title = if *route == Route::Feed {
         row()
             .key("phone/feed-menu")
             .h(36.0)
@@ -2600,7 +2610,7 @@ fn phone(
                 s.feed_menu_open = next;
             })
             .child(
-                text(title(s, feed))
+                text(route_title(s, feed, route))
                     .font(rune::TextStyle {
                         size: 19.0,
                         ..t.ty.title
@@ -2611,7 +2621,7 @@ fn phone(
             )
             .child(icon(&glyphs::CHEVRON, 16.0).color(t.muted))
     } else {
-        text(title(s, feed))
+        text(route_title(s, feed, route))
             .font(rune::TextStyle {
                 size: 19.0,
                 ..t.ty.title
@@ -2621,7 +2631,7 @@ fn phone(
             .truncate()
     };
 
-    let trailing = match &s.route {
+    let trailing = match route {
         Route::Profile(id) if feed.actor(id).is_some_and(|a| a.is_space()) => {
             let level = s.space_notification_level(feed, id);
             let space_notifs = feed
@@ -2717,7 +2727,7 @@ fn phone(
         .child(trailing);
 
     let kb_open = keyboard > 0.0;
-    let bar_bottom = (bottom - 14.0).max(14.0);
+    let bar_bottom = phone_bar_bottom(bottom);
     let scroll_pad_bottom = if kb_open { 24.0 } else { bar_bottom + 84.0 };
 
     let mut body = col()
@@ -2737,7 +2747,7 @@ fn phone(
     let flush_handle = s.handle.clone();
     body = body.child(
         col()
-            .key(format!("page/{:?}", s.route))
+            .key(format!("page/{route:?}"))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -2749,6 +2759,9 @@ fn phone(
                     .min_h(0.0)
                     .scroll(ScrollSpec::default())
                     .on_scroll_offset(move |pos| {
+                        if under {
+                            return;
+                        }
                         scroll_y
                             .store(pos.offset[1].to_bits(), std::sync::atomic::Ordering::Relaxed);
                         if has_pending
@@ -2758,28 +2771,91 @@ fn phone(
                             h.update_if(|s, tx| s.flush_pending_new_posts(Some(tx), None));
                         }
                     })
-                    .child(screens::screen(s, feed, t, width).pb(scroll_pad_bottom)),
+                    .child(screens::screen_at(s, feed, t, width, route).pb(scroll_pad_bottom)),
             ),
     );
     if let Some(pill) = new_posts_pill(s, width, "page/scroll", t) {
         body = body.child(pill);
     }
 
+    col()
+        .key("phone/page")
+        .w_full()
+        .h_full()
+        .fill(t.canvas)
+        .child(bar)
+        .child(body)
+}
+
+fn phone_bar_bottom(bottom: f32) -> f32 {
+    (bottom - 14.0).max(14.0)
+}
+
+/// The phone layout: grouped-card push sidebar underneath, main page gliding right on a spring,
+/// and a floating frosted-glass capsule tab bar hovering over the live scrolling feed.
+fn phone(
+    s: &State,
+    feed: &FeedState,
+    t: &Theme,
+    width: f32,
+    height: f32,
+    top: f32,
+    bottom: f32,
+    keyboard: f32,
+) -> El {
     let drawer_w = (width - 88.0).clamp(250.0, 296.0);
     let overlay_w = width;
     let slide_spring = Spring::new(0.30, 0.06);
     let open_threshold = (drawer_w * 0.25).min(72.0);
     let close_threshold = (drawer_w * 0.22).min(64.0);
 
-    let mut page = col()
-        .key("phone/page")
-        .w_full()
-        .h_full()
-        .fill(t.canvas)
-        .child(bar)
-        .child(body);
-    if !kb_open {
-        page = page.child(floating_tab_bar(s, feed, t, height, bar_bottom));
+    // Pages stack by how far back they reach, so a back swipe uncovers the page below and the
+    // tabs share one layer.
+    let back_to = s.phone_back_route();
+    let depth = s.phone_depth();
+    let drag = s.page_drag.filter(|_| back_to.is_some());
+    let layer = |depth: usize, page: El| {
+        row()
+            .key(format!("phone/layer/{depth}"))
+            .size(width, height)
+            .absolute(0.0, 0.0)
+            .child(page)
+    };
+    let mut page = layer(
+        depth,
+        phone_page(
+            s,
+            feed,
+            t,
+            &s.route,
+            back_to.is_some(),
+            false,
+            width,
+            top,
+            bottom,
+            keyboard,
+        ),
+    );
+    let mut under = None;
+    if let (Some(dx), Some(route)) = (drag, &back_to) {
+        page = page
+            .offset(dx, 0.0)
+            .shadow(0.0, 24.0, Color::BLACK.alpha(0.18))
+            .transition(Transition::offset(width, 0.0).fade_last(0.01));
+        let below = s.phone_page_can_go_back(route);
+        under = Some(
+            layer(
+                depth - 1,
+                phone_page(
+                    s, feed, t, route, below, true, width, top, bottom, keyboard,
+                ),
+            )
+            .offset((dx - width) * 0.3, 0.0)
+            .inert()
+            .a11y_hidden(),
+        );
+    } else {
+        page = page.offset_motion(slide_spring);
     }
 
     let drawer_visible = s.sidebar_open || s.sidebar_drag.is_some();
@@ -2820,10 +2896,49 @@ fn phone(
         .key("phone/root")
         .w_full()
         .h_full()
-        .fill(t.canvas)
-        .child(page);
+        .fill(t.canvas);
+    if let Some(under) = under {
+        root = root.child(under);
+    }
+    root = root.child(page);
+    if keyboard <= 0.0 {
+        root = root.child(floating_tab_bar(
+            s,
+            feed,
+            t,
+            height,
+            phone_bar_bottom(bottom),
+        )
+        // Stays above a page that is sliding away.
+        .paint_order(1));
+    }
 
-    if !s.sidebar_open {
+    // A swipe in from the left edge goes back on any page you can leave. Only the main pages
+    // (the tab bar's) open the menu with it, and nothing moves under an open sheet.
+    let sheet_open = s.modal.is_some();
+    if back_to.is_some() && !sheet_open {
+        let back_threshold = (width * 0.28).min(110.0);
+        root = root.on_edge_drag(
+            SwipeEdge::Left,
+            28.0,
+            move |s: &mut State, d: &mut Drag, tx: &mut Tx| match d.phase {
+                Phase::Down => {
+                    s.close_popovers();
+                    s.page_drag = Some(0.0);
+                }
+                Phase::Move => {
+                    s.page_drag = Some(d.dx.clamp(0.0, width));
+                }
+                Phase::Up => {
+                    s.page_drag = None;
+                    if !d.cancelled() && d.dx >= back_threshold {
+                        s.go_back();
+                        tx.haptic(Haptic::Selection);
+                    }
+                }
+            },
+        );
+    } else if back_to.is_none() && !sheet_open && !s.sidebar_open {
         root = root.on_edge_drag(
             SwipeEdge::Left,
             28.0,
@@ -2849,6 +2964,7 @@ fn phone(
     if s.sidebar_open {
         root = root.child(
             el().key("phone/dismiss")
+                .paint_order(2)
                 .w_full()
                 .h_full()
                 .absolute(0.0, 0.0)
@@ -2881,7 +2997,7 @@ fn phone(
         );
     }
 
-    root.child(drawer_el)
+    root.child(drawer_el.paint_order(3))
 }
 
 /// Translucent iOS overlay sidebar that slides on top of the page with a softly feathered

@@ -23,17 +23,25 @@ final class ShareJob: @unchecked Sendable {
     private var task: Task<Void, Never>?
     private var detached = false
     private var over = false
+    private var ids: [String?]
 
-    init(gateway: ShareGateway, note: PendingShare, files: [(name: String, mime: String, data: Data)]) {
+    /// `uploaded` has the ids of files that an earlier try already sent.
+    init(gateway: ShareGateway, note: PendingShare, files: [(name: String, mime: String, data: Data)],
+         uploaded: [String?]? = nil) {
+        let ids = uploaded ?? files.map { _ in nil }
         self.gateway = gateway
         self.note = note
         self.files = files
         noted = note.add()
-        size = files.reduce(0) { $0 + $1.data.count }
+        self.ids = ids
+        size = zip(files, ids).reduce(0) { $0 + ($1.1 == nil ? $1.0.data.count : 0) }
         // The app treats a note that stays silent as cut off.
         let id = note.id
         gateway.onProgress = { PendingShare.change(id) { _ in } }
     }
+
+    /// Each file's id once it is in the Cloud, for another try.
+    var uploaded: [String?] { lock.withLock { ids } }
 
     /// The sheet has closed, so a failure can only be shown by the app.
     var isDetached: Bool { lock.withLock { detached } }
@@ -107,13 +115,11 @@ final class ShareJob: @unchecked Sendable {
     }
 
     private func send() async throws {
-        var ids = [String?](repeating: nil, count: files.count)
+        let missing = uploaded.indices.filter { uploaded[$0] == nil }
         try await withThrowingTaskGroup(of: (Int, String).self) { group in
-            var next = 0
+            var next = missing.makeIterator()
             func add() {
-                guard next < files.count else { return }
-                let index = next
-                next += 1
+                guard let index = next.next() else { return }
                 group.addTask { [self] in
                     let file = files[index]
                     return (index, try await gateway.upload(space: note.spaceId, name: file.name,
@@ -121,21 +127,28 @@ final class ShareJob: @unchecked Sendable {
                 }
             }
             for _ in 0..<Self.lanes { add() }
-            var done = 0
             while let (index, id) = try await group.next() {
-                ids[index] = id
-                done += 1
-                if done == files.count {
-                    // From here the app can finish the post by itself.
-                    PendingShare.change(note.id) { $0.artifacts = ids.compactMap { $0 } }
+                let done = lock.withLock {
+                    ids[index] = id
+                    return ids.count { $0 != nil }
                 }
+                if done == files.count { noteUploaded() }
                 onUploaded?(done, files.count)
                 add()
             }
         }
+        if missing.isEmpty && !files.isEmpty {
+            noteUploaded()
+            onUploaded?(files.count, files.count)
+        }
         // Signing out in the app removes both, and stops the post.
         guard gateway.context.token != nil, !noted || PendingShare.all().contains(where: { $0.id == note.id })
         else { throw URLError(.userAuthenticationRequired) }
-        try await gateway.post(space: note.spaceId, text: note.text, artifacts: ids.compactMap { $0 }, clientId: note.id)
+        try await gateway.post(space: note.spaceId, text: note.text, artifacts: uploaded.compactMap { $0 }, clientId: note.id)
+    }
+
+    /// From here the app can finish the post by itself.
+    private func noteUploaded() {
+        PendingShare.change(note.id) { $0.artifacts = uploaded.compactMap { $0 } }
     }
 }

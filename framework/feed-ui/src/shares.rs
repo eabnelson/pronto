@@ -108,9 +108,13 @@ pub(crate) fn check(s: &mut State) {
                 return false;
             }
             let (taken, sending) = apply(s, shares, crate::link::now_ms());
-            if !taken.is_empty() {
+            if !taken.is_empty()
+                && let Some(net) = &s.net
+            {
                 // After the save queued by `apply`, so the post is never in neither place.
-                crate::outbox::run(move || forget(|share| taken.contains(&share.id)));
+                crate::outbox::once_saved(net, move || {
+                    forget(|share| taken.contains(&share.id));
+                });
             }
             if sending && let Some(net) = &s.net {
                 let handle = net.handle.clone();

@@ -8,7 +8,7 @@ import { docResponse } from "./server/documentation";
 import { renderLandingHtml } from "./pages/landing";
 import { renderSetupHtml } from "./pages/setup";
 import { CookieJar } from "./server/cookies";
-import { fileHeaders, findFile, MAX_UPLOAD_BYTES, storeUpload, storeUploadPiece } from "./server/files";
+import { fileHeaders, findFile, MAX_UPLOAD_BYTES, spacePicture, storeUpload, storeUploadPiece } from "./server/files";
 import { knowledgeBytes, previewKnowledge } from "./server/knowledge";
 import { getLinkPreview } from "./server/link-preview";
 import { subscribe, watch, type LiveHint } from "./server/live";
@@ -510,6 +510,7 @@ app.post("/api/studio/actions", async (c) => {
   } | null;
   if (!body || typeof body.studioId !== "string" || typeof body.actionId !== "string")
     return json({ ok: false, message: "That request was not understood." }, 400);
+  const started = Date.now();
   const jar = new CookieJar(c.req.raw);
   const found = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
   const reply = await act(found.session, body.studioId, body);
@@ -520,18 +521,18 @@ app.post("/api/studio/actions", async (c) => {
     session &&
     body.actionId === "studio.state.read" &&
     body.preload !== true &&
-    reply.status === 200 &&
     process.env.VERCEL_ENV === "production" &&
     process.env.ZO_FEED_AUTO_UPDATE !== "0" &&
     ORIGIN === new URL(c.req.url).origin &&
-    shouldCheckAdapter(reply.body, session.tokensExpireAt - Date.now())
+    shouldCheckAdapter(reply, session.tokensExpireAt - Date.now())
   ) {
     const workspace = session.workspaces.find((w) => w.id === body.studioId);
     const host = workspace?.host;
     if (workspace && host) {
       const task = scheduleUpdate(workspace.id, session.person.id, () =>
         updateAdapter(setupDeps(session, workspace.id, true), workspace.id, host, {
-          expiresAt: session.tokensExpireAt,
+          // A failed read can use 45 seconds. Leave time to roll back before the host's five minutes end.
+          expiresAt: Math.min(session.tokensExpireAt, started + 300_000),
         }),
       );
       if (task) waitUntil(task);
@@ -603,6 +604,20 @@ app.put("/api/studio/uploads/:id", async (c) => {
   const stored = await storeUpload(session, workspaceId, id, bytes);
   if ("status" in stored) return jar.apply(refuse(stored.status, stored.message));
   return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
+});
+
+app.get("/api/studio/avatars/:id", async (c) => {
+  const jar = new CookieJar(c.req.raw);
+  const found = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
+  if (!LOCAL && !found.session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
+  const picture = await spacePicture(
+    found.session,
+    c.req.query("studio") ?? "",
+    c.req.param("id"),
+    c.req.query("v") ?? null,
+  );
+  if ("token" in found && found.token) picture.headers.set(NATIVE_TOKEN_HEADER, found.token);
+  return jar.apply(picture);
 });
 
 app.get("/api/studio/artifacts/:id", async (c) => {
