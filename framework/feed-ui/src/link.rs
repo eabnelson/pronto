@@ -7,6 +7,8 @@
 //! full experience works offline too.
 
 mod clouds;
+pub(crate) mod pages;
+pub(crate) mod uploads;
 
 use feed_client::snapshot::Cache;
 use feed_client::{Problem, Reply, Server, Session, live};
@@ -49,9 +51,15 @@ use live::{AGENT_MS, BURST_MS, FALLBACK_MS};
 /// Talking to the Zo Feed web app.
 pub struct Net {
     pub client: Workspace,
+    /// The profiles and Spaces on screen, most recent first.
+    pub(crate) pages: Vec<pages::Page>,
     clouds: clouds::Clouds,
     pub(crate) recovery: Option<crate::outbox::Recovery>,
     pub(crate) previews: std::collections::HashMap<String, feed_model::Post>,
+    /// Posts whose files are still being sent, from any Cloud of this sign-in.
+    pub(crate) uploads: std::collections::HashMap<String, uploads::Upload>,
+    #[cfg(target_os = "ios")]
+    pub(crate) checking_shares: bool,
     pub handle: AppHandle<State>,
     pub server: Server,
     pub session: Option<Session>,
@@ -74,9 +82,13 @@ impl Net {
     pub fn new(handle: AppHandle<State>, origin: String) -> Net {
         Net {
             client: Workspace::default(),
+            pages: Vec::new(),
             clouds: Default::default(),
             recovery: None,
             previews: Default::default(),
+            uploads: Default::default(),
+            #[cfg(target_os = "ios")]
+            checking_shares: false,
             handle,
             server: Server {
                 origin,
@@ -104,6 +116,7 @@ impl Net {
             self.client.reset(id);
         }
         self.previews.clear();
+        self.pages.clear();
         self.generation += 1;
         self.search_seq += 1;
         self.pending_actions = 0;
@@ -279,6 +292,7 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
         .connect(&session, preferred.as_deref())
         .map(str::to_owned);
     net.session = Some(session);
+    net.pages.clear();
     net.generation += 1;
     net.search_seq += 1;
     net.pending_actions = 0;
@@ -341,6 +355,9 @@ fn open_workspace(s: &mut State) {
 pub fn reset_digest(s: &mut State) {
     if let Some(net) = &mut s.net {
         net.client.invalidate();
+        for page in &mut net.pages {
+            page.invalidate();
+        }
     }
 }
 
@@ -385,6 +402,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
         if matches!(reply.status, 403 | 404) {
             if let Some(net) = &mut s.net {
                 net.clouds.confirmed = None;
+                net.pages.clear();
                 if let Some(cache) = net.cache() {
                     cache.remove();
                 }
@@ -420,12 +438,6 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
             if let Some(net) = &mut s.net {
                 net.clouds.confirmed = Some(now_ms());
             }
-            if s.net.as_ref().is_some_and(|net| net.pending_actions == 0) {
-                s.liked.clear();
-                s.votes.clear();
-                s.widget_multi.clear();
-                s.widget_checks.clear();
-            }
             if let Some(mut state) = state {
                 state.infer_space_activity(s.feed.as_ref());
                 s.buffer_arrivals(&mut state);
@@ -457,6 +469,10 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
             if s.choose_initial_space() {
                 read_feed(s);
             }
+            #[cfg(target_os = "ios")]
+            crate::shares::check(s);
+            pages::sync(s);
+            pages::settle(s);
             if s.feed.as_ref().is_some_and(|feed| !feed.previews_pending) {
                 clouds::warm(s);
             }
@@ -589,7 +605,9 @@ fn waiting_for_agent(s: &State) -> bool {
     let running = |post: &feed_model::Post| post.work_state.as_deref() == Some("running");
     s.feed
         .as_ref()
-        .is_some_and(|feed| feed.posts.iter().chain(&feed.post_parents).any(running))
+        .into_iter()
+        .chain(s.net.iter().flat_map(|net| &net.pages).filter_map(|p| p.feed.as_ref()))
+        .any(|feed| feed.posts.iter().chain(&feed.post_parents).any(running))
         || matches!((&s.route, &s.loaded_thread), (Route::Thread(id), Some(thread))
             if (&thread.post.id == id || &thread.root.id == id)
                 && (running(&thread.root) || thread.replies.iter().any(running)))
@@ -655,6 +673,8 @@ fn sync_activity(s: &mut State) {
     } else {
         listen(net);
         schedule_refresh(s, BURST_MS);
+        #[cfg(target_os = "ios")]
+        crate::shares::check(s);
     }
 }
 
@@ -772,11 +792,15 @@ fn offline(s: &mut State, problem: &Problem) {
 fn signed_out(s: &mut State, problem: Option<String>) {
     crate::desktop_notify::disconnect(s);
     #[cfg(target_os = "ios")]
-    s.services.sync_destinations(None);
+    {
+        s.services.sync_destinations(None);
+        crate::shares::clear();
+    }
     Cache::clear();
     if let Some(net) = &mut s.net {
         crate::outbox::clear(net, s.layout.name());
         net.session = None;
+        net.uploads.clear();
         net.clouds = Default::default();
         net.reset_workspace(None);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1281,8 +1305,7 @@ fn enqueue_post(
     files: &[String],
     widgets: Vec<WidgetDefinition>,
 ) -> Option<String> {
-    let now = s.sample_timestamp();
-    let feed = s.feed.as_ref()?;
+    s.feed.as_ref()?;
     let net = s.net.as_mut()?;
     let id = net.client.enqueue(
         text.clone(),
@@ -1291,16 +1314,47 @@ fn enqueue_post(
         files,
         &widgets,
     )?;
-    let space = destination
+    show_preview(s, &id, text, destination.as_deref(), parent, widgets, &[]);
+    crate::outbox::save(s.net.as_mut()?);
+    Some(id)
+}
+
+/// A card for a post the share sheet is sending. Its photos stay with the sheet.
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn show_shared(s: &mut State, id: &str, space: &str) {
+    let Some(item) = s.submissions().iter().find(|item| item.id == id) else {
+        return;
+    };
+    let text = item.text.clone();
+    show_preview(s, id, text, Some(space), None, Vec::new(), &[]);
+}
+
+/// The card shown on the timeline until the real post arrives.
+fn show_preview(
+    s: &mut State,
+    id: &str,
+    text: String,
+    destination: Option<&str>,
+    parent: Option<String>,
+    widgets: Vec<WidgetDefinition>,
+    attachments: &[crate::composer::PendingAttachment],
+) {
+    if s.net.is_some() {
+        // The clock last moved with the feed, which can be hours ago when the app was away.
+        s.now_ms = now_ms();
+    }
+    let now = s.sample_timestamp();
+    let replying_in = parent
         .as_deref()
-        .or_else(|| {
-            parent
-                .as_deref()
-                .and_then(|pid| feed.post(pid))
-                .map(|p| p.destination.id.as_str())
-        })
+        .and_then(|id| s.post(id))
+        .map(|p| p.destination.id.clone());
+    let (Some(feed), Some(net)) = (&s.feed, &mut s.net) else {
+        return;
+    };
+    let space = destination
+        .or(replying_in.as_deref())
         .unwrap_or(&feed.home_id);
-    let mut post = State::local_post(feed, id.clone(), text, space, parent, widgets, now);
+    let mut post = State::local_post(feed, id.to_owned(), text, space, parent, widgets, now);
     // Use the same names and highlights as the composer until Zo resolves the tags.
     for (start, end) in crate::composer::recognized_tag_ranges(&post.text, |_| true, |_| true) {
         let word = &post.text[start + 1..end];
@@ -1324,44 +1378,39 @@ fn enqueue_post(
             });
         }
     }
-    if let Some(composer) = &s.composer {
-        for file in &composer.attachments {
-            let crate::composer::UploadStatus::Ready(key) = &file.status else {
-                continue;
-            };
-            if !files.contains(key) {
-                continue;
-            }
-            let url = format!("pending:{id}/{}", file.id);
-            if let Some(image) = &file.preview {
-                s.photos.insert(url.clone(), image.clone());
-            }
-            s.photos_asked.insert(url.clone());
-            post.artifacts.push(feed_model::Artifact {
-                id: key.clone(),
-                name: file.name.clone(),
-                kind: "uploaded_file".into(),
-                url,
-                mime_type: Some(file.mime.clone()),
-                size: Some(file.size as u64),
-                ..Default::default()
-            });
+    for file in attachments {
+        let url = format!("pending:{id}/{}", file.id);
+        if let Some(image) = &file.preview {
+            s.photos.insert(url.clone(), image.clone());
         }
+        s.photos_asked.insert(url.clone());
+        post.artifacts.push(feed_model::Artifact {
+            id: url.clone(),
+            name: file.name.clone(),
+            kind: "uploaded_file".into(),
+            url,
+            mime_type: Some(file.mime.clone()),
+            size: Some(file.size as u64),
+            ..Default::default()
+        });
     }
-    net.previews.insert(id.clone(), post);
-    crate::outbox::save(net);
-    Some(id)
+    net.previews.insert(id.to_owned(), post);
 }
 
 pub(crate) fn send_submission(s: &mut State, id: &str) {
     let Some(net) = &mut s.net else { return };
+    if net.uploads.contains_key(id) {
+        return uploads::start(s, id);
+    }
     let Some(request) = net.client.retry(id) else {
         return;
     };
     let id = id.to_owned();
     let generation = net.generation;
     let handle = net.handle.clone();
+    let work = crate::background::Work::start();
     feed_client::send(&net.server, request, move |reply| {
+        drop(work);
         handle.update(move |s, _| {
             if s.net
                 .as_ref()
@@ -1372,40 +1421,44 @@ pub(crate) fn send_submission(s: &mut State, id: &str) {
             if let Ok(reply) = &reply {
                 keep_renewed_token(s, reply);
             }
-            let Some(result) = s.net.as_mut().and_then(|net| {
-                net.client
-                    .complete(&id, reply.as_ref().map_err(Clone::clone))
-            }) else {
-                return;
-            };
-            match result {
-                // The acknowledgment and the live hint usually describe the
-                // same write. Share one wake and let an in-flight page finish.
-                Ok(()) => {
-                    if let Some(net) = &mut s.net {
-                        crate::outbox::save(net);
-                    }
-                    schedule_refresh(s, BURST_MS);
-                }
-                Err(Problem::SignedOut) => {
-                    signed_out(s, Some("Your Zo sign-in ended. Sign in again.".into()))
-                }
-                Err(_)
-                    if s.net.as_ref().is_some_and(|net| {
-                        net.client
-                            .submissions()
-                            .iter()
-                            .any(|item| item.id == id && item.queued)
-                    }) =>
-                {
-                    schedule_refresh(s, 2_000);
-                }
-                Err(_) => {
-                    s.show_notice("Couldn't post. Select Retry to send again.");
-                }
-            }
+            on_submission(s, &id, reply);
         });
     });
+}
+
+fn on_submission(s: &mut State, id: &str, reply: Result<Reply, String>) {
+    let Some(result) = s.net.as_mut().and_then(|net| {
+        net.client
+            .complete(id, reply.as_ref().map_err(Clone::clone))
+    }) else {
+        return;
+    };
+    match result {
+        // The acknowledgment and the live hint usually describe the
+        // same write. Share one wake and let an in-flight page finish.
+        Ok(()) => {
+            if let Some(net) = &mut s.net {
+                crate::outbox::save(net);
+            }
+            schedule_refresh(s, BURST_MS);
+        }
+        Err(Problem::SignedOut) => {
+            signed_out(s, Some("Your Zo sign-in ended. Sign in again.".into()))
+        }
+        Err(_)
+            if s.net.as_ref().is_some_and(|net| {
+                net.client
+                    .submissions()
+                    .iter()
+                    .any(|item| item.id == id && item.queued)
+            }) =>
+        {
+            schedule_refresh(s, 2_000);
+        }
+        Err(_) => {
+            s.show_notice("Couldn't post. Select Retry to send again.");
+        }
+    }
 }
 
 pub fn update_post(s: &mut State, post_id: &str, revision: u32, text: &str) {
@@ -1871,115 +1924,6 @@ pub fn set_actor_everywhere(s: &mut State, actor_id: String, role: Option<&str>)
     });
 }
 
-// ---------------------------------------------------------------------------
-// File & photo uploads (prepare -> PUT bytes -> complete)
-// ---------------------------------------------------------------------------
-
-pub fn upload_attachment(
-    s: &mut State,
-    local_id: u64,
-    space_id: String,
-    name: String,
-    mime_type: String,
-    bytes: Vec<u8>,
-) {
-    let Some(net) = &s.net else {
-        // Sample mode: mark immediately ready with a local id.
-        if let Some(c) = &mut s.composer
-            && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
-        {
-            att.status = crate::composer::UploadStatus::Ready(format!("att_local_{local_id}"));
-        }
-        s.continue_composer_submit();
-        return;
-    };
-    let Some(workspace) = net.client.id().map(str::to_owned) else {
-        return;
-    };
-    if bytes.is_empty() {
-        set_attachment_error(s, local_id, "That file is empty.".into());
-        return;
-    }
-    if bytes.len() > 50 * 1024 * 1024 {
-        set_attachment_error(s, local_id, "Choose files smaller than 50 MB.".into());
-        return;
-    }
-    let handle = net.cloud_handle();
-    let req = feed_client::upload_prepare_request(&workspace, &space_id, bytes.len(), &mime_type);
-    feed_client::send(&net.server, req, move |reply| {
-        handle.update(move |s, _| {
-            let prepared = reply.map_err(Problem::Unreachable).and_then(|reply| {
-                keep_renewed_token(s, &reply);
-                feed_client::parse_upload_prepare(&reply)
-            });
-            let prepared = match prepared {
-                Ok(p) => p,
-                Err(problem) => {
-                    set_attachment_error(s, local_id, problem.to_string());
-                    return;
-                }
-            };
-            let Some(net) = &s.net else { return };
-            let handle2 = net.cloud_handle();
-            let intent_id = prepared.upload_intent_id.clone();
-            feed_client::put_bytes(&net.server, &prepared.upload_url, bytes, move |res| {
-                handle2.update(move |s, _| {
-                    match res {
-                        Ok(Some(tok)) => {
-                            if let Some(net) = &mut s.net {
-                                net.server.token = Some(tok);
-                                save_token(net);
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(why) => {
-                            set_attachment_error(s, local_id, why);
-                            return;
-                        }
-                    }
-                    let Some(net) = &s.net else { return };
-                    let handle3 = net.cloud_handle();
-                    let complete_req = feed_client::upload_complete_request(
-                        &workspace, &space_id, &intent_id, &name,
-                    );
-                    feed_client::send(&net.server, complete_req, move |reply| {
-                        handle3.update(move |s, _| {
-                            let done = reply.map_err(Problem::Unreachable).and_then(|reply| {
-                                keep_renewed_token(s, &reply);
-                                feed_client::parse_upload_complete(&reply)
-                            });
-                            match done {
-                                Ok(artifact_id) => {
-                                    if let Some(c) = &mut s.composer
-                                        && let Some(att) =
-                                            c.attachments.iter_mut().find(|a| a.id == local_id)
-                                    {
-                                        att.status =
-                                            crate::composer::UploadStatus::Ready(artifact_id);
-                                    }
-                                    s.continue_composer_submit();
-                                }
-                                Err(problem) => {
-                                    set_attachment_error(s, local_id, problem.to_string());
-                                }
-                            }
-                        });
-                    });
-                });
-            });
-        });
-    });
-}
-
-fn set_attachment_error(s: &mut State, local_id: u64, message: String) {
-    if let Some(c) = &mut s.composer
-        && let Some(att) = c.attachments.iter_mut().find(|a| a.id == local_id)
-    {
-        att.status = crate::composer::UploadStatus::Failed(message);
-    }
-    s.continue_composer_submit();
-}
-
 /// Auto-clears a toast after 3.5 seconds if no newer toast replaced it.
 pub fn schedule_notice_clear(s: &State, seq: u64) {
     let Some(handle) = s.handle.clone() else {
@@ -2390,19 +2334,19 @@ mod tests {
             }],
             ..Default::default()
         });
-        let key = "file1".to_owned();
-        s.composer.as_mut().unwrap().attachments[0].status =
-            crate::composer::UploadStatus::Ready(key.clone());
-        let id = enqueue_post(
-            &mut s,
-            String::new(),
-            Some("home".into()),
-            None,
-            &[key],
-            vec![],
-        )
-        .unwrap();
+        // No session, so the files wait here instead of reaching a network.
+        let files = std::mem::take(&mut s.composer.as_mut().unwrap().attachments);
+        let id = s
+            .net
+            .as_mut()
+            .unwrap()
+            .client
+            .enqueue_uploading(String::new(), "home".into(), 1, &[])
+            .unwrap();
+        show_preview(&mut s, &id, String::new(), Some("home"), None, vec![], &files);
         s.close_modal();
+        let client = &mut s.net.as_mut().unwrap().client;
+        assert!(client.finish_upload(&id, vec!["file1".into()]));
         let net = s.net.as_mut().unwrap();
         let preview = &net.previews[&id];
         assert!(preview.text.is_empty());

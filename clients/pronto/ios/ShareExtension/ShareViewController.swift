@@ -18,6 +18,9 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     /// Uploads that already succeeded, so a retry doesn't send them again.
     private var uploaded: [UUID: String] = [:]
     private var isPosting = false
+    private var job: ShareJob?
+    /// What the bar says while posting.
+    private var postingLabel = "Posting…"
     private var isExtracting = true
 
     // MARK: - Views
@@ -233,6 +236,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     private func buildBar() {
         progressLabel.font = Style.small
         progressLabel.textColor = Style.muted
+        progressLabel.numberOfLines = 2
         progressStack.axis = .horizontal
         progressStack.spacing = 8
         progressStack.alignment = .center
@@ -426,13 +430,13 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         let hasText = !noteView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasContent = hasText || sharedURL != nil || !sharedFiles.isEmpty
         postButton.isEnabled = !isPosting && !isExtracting && hasContent && !selectedSpaceId.isEmpty
-        cancelButton.isEnabled = !isPosting
+        cancelButton.isEnabled = job?.isDetached != true
         chipStack.isUserInteractionEnabled = !isPosting
         previewStack.isUserInteractionEnabled = !isPosting
         // Closing with a swipe would drop what's written; Cancel still does it on purpose.
         isModalInPresentation = isPosting || hasText
         notePlaceholder.isHidden = !noteView.text.isEmpty || !noteView.isEditable
-        let progress = isPosting ? "Posting…" : (isExtracting ? "Loading…" : nil)
+        let progress = isPosting ? postingLabel : (isExtracting ? "Loading…" : nil)
         progressLabel.text = progress
         progressStack.isHidden = progress == nil
         if progress == nil { progressSpinner.stopAnimating() } else { progressSpinner.startAnimating() }
@@ -455,6 +459,8 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     }
 
     @objc private func cancelTapped() {
+        guard job?.isDetached != true else { return }
+        job?.cancel()
         extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
     }
 
@@ -467,39 +473,65 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
             return
         }
         closePicker()
-        let gateway = ShareGateway(context: context, token: token)
-        let text = finalText()
+        let files = sharedFiles
         let space = selectedSpaceId
         let name = spaces.first(where: { $0.id == space })?.name ?? context.workspaceName
+        let job = ShareJob(
+            gateway: ShareGateway(context: context, token: token),
+            note: PendingShare(id: submission, origin: context.origin, workspaceId: context.workspaceId,
+                               spaceId: space, text: finalText(), files: files.count),
+            files: files.map { ($0.name, $0.mimeType, $0.data) },
+            uploaded: files.map { uploaded[$0.id] })
+        UserDefaults.standard.set(space, forKey: Self.lastSpaceDefaultsKey)
+        self.job = job
         isPosting = true
         statusLabel.isHidden = true
-        updateState()
 
-        Task { @MainActor in
-            do {
-                var ids: [String] = []
-                for file in sharedFiles {
-                    if let id = uploaded[file.id] {
-                        ids.append(id)
-                        continue
-                    }
-                    let id = try await gateway.upload(space: space, name: file.name, mime: file.mimeType, data: file.data)
-                    uploaded[file.id] = id
-                    ids.append(id)
+        // The rest of a small post fits in the time iOS gives a closed sheet. A large one keeps the
+        // sheet until its files are in the Cloud, because iOS would cut the upload off.
+        let closesNow = job.noted && job.size <= ShareJob.backgroundLimit
+        job.onUploaded = { [weak self] done, total in
+            DispatchQueue.main.async {
+                guard let self, self.isPosting, !closesNow else { return }
+                if done < total || !job.noted {
+                    self.showProgress(done, total)
+                } else {
+                    self.close("Posting to \(name)", job)
                 }
-                guard let now = ShareContext.current(), now.isSameCloud(as: context) else {
-                    throw URLError(.userAuthenticationRequired)
-                }
-                try await gateway.post(space: space, text: text, artifacts: ids, clientId: submission)
-                UserDefaults.standard.set(space, forKey: Self.lastSpaceDefaultsKey)
-                finish("Posted to \(name)")
-            } catch {
-                isPosting = false
-                show((error as? URLError)?.code == .userAuthenticationRequired
+            }
+        }
+        job.onEnd = { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.isPosting, !job.isDetached else { return }
+                guard let error else { return self.finish("Posted to \(name)", done: true) }
+                for (file, id) in zip(files, job.uploaded) { self.uploaded[file.id] = id }
+                self.isPosting = false
+                self.show((error as? URLError)?.code == .userAuthenticationRequired
                     ? "Reopen Pronto to check your sign-in and Cloud, then share again."
                     : "Couldn’t confirm the post. Check your connection and tap Post to try again.")
             }
         }
+        job.start()
+        if closesNow {
+            close("Posting to \(name)", job)
+        } else {
+            showProgress(job.uploaded.count { $0 != nil }, files.count)
+        }
+    }
+
+    private func showProgress(_ done: Int, _ total: Int) {
+        postingLabel = done == total ? "Posting…"
+            : total == 1 ? "Uploading. Keep this open."
+            : "Uploading \(done + 1) of \(total). Keep this open."
+        updateState()
+    }
+
+    /// Lets go of the sheet while the job goes on.
+    private func close(_ message: String, _ job: ShareJob) {
+        // If it already ended, `onEnd` says how.
+        guard job.detach() else { return }
+        updateState()
+        finish(message, done: false)
     }
 
     private func finalText() -> String {
@@ -513,14 +545,14 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         return title.isEmpty || title == url ? url : "\(title)\n\(url)"
     }
 
-    private func finish(_ message: String) {
+    private func finish(_ message: String, done: Bool) {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         UIAccessibility.post(notification: .announcement, argument: message)
         progressSpinner.stopAnimating()
         progressLabel.textColor = Style.text
         progressLabel.font = Style.strong
-        progressLabel.text = "\(message) ✓"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+        progressLabel.text = done ? "\(message) ✓" : message
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
         }
     }

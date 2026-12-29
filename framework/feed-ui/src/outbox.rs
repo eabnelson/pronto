@@ -13,7 +13,8 @@ static SHELF: LazyLock<Mutex<Shelf>> = LazyLock::new(Mutex::default);
 
 pub(crate) struct Recovery {
     store: Outbox,
-    saved: Vec<String>,
+    /// Each pending id with the files it still waits for.
+    saved: Vec<(String, usize)>,
 }
 
 pub(crate) fn open(net: &mut Net, client: &str) {
@@ -83,6 +84,7 @@ fn read(net: &mut Net, client: String, failures: u32) {
             } else {
                 save(net);
             }
+            crate::link::uploads::rejoin(s);
             restored
         });
     });
@@ -97,13 +99,27 @@ pub(crate) fn save(net: &mut Net) {
         .submissions()
         .iter()
         .filter(|item| !item.accepted)
-        .map(|item| &item.id);
-    if pending.clone().eq(&recovery.saved) {
+        .map(|item| (item.id.clone(), item.waiting_files()));
+    if pending.clone().eq(recovery.saved.iter().cloned()) {
         return;
     }
-    recovery.saved = pending.cloned().collect();
+    recovery.saved = pending.collect();
     let bytes = recovery.store.snapshot(&net.client);
     store_later(recovery.store.key().to_owned(), bytes, net.handle.clone());
+}
+
+/// Runs after the saves so far, but only once this device holds them. A failed save, or a store
+/// that couldn't be read yet, leaves the job for a later call.
+#[cfg(target_os = "ios")]
+pub(crate) fn once_saved(net: &Net, job: impl FnOnce() + Send + 'static) {
+    let Some(recovery) = &net.recovery else { return };
+    let key = recovery.store.key().to_owned();
+    run(move || {
+        let saved = shelf().unsaved(&key).is_none();
+        if saved {
+            job();
+        }
+    });
 }
 
 pub(crate) fn clear(net: &Net, client: &str) {
@@ -159,7 +175,7 @@ fn later(delay: u64, job: impl FnOnce() + Send + 'static) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run(job: impl FnOnce() + Send + 'static) {
+pub(crate) fn run(job: impl FnOnce() + Send + 'static) {
     use std::sync::mpsc;
     type Job = Box<dyn FnOnce() + Send>;
     static WORK: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {

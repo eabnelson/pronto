@@ -161,13 +161,16 @@ async fn fetch(url: &str, request: &Request) -> Result<Reply, String> {
     })
 }
 
+const PIECE: usize = 3 * 1024 * 1024;
+
 /// Uploads a file's raw bytes to a reserved `/api/studio/uploads/…` path.
-/// Files larger than 3 MB are sent in 256 KB pieces (`x-upload-range`), matching the server route.
+/// Larger files go in 3 MB pieces (`x-upload-range`): multiples of the store's 256 KB, and below
+/// the web host's 4.5 MB request limit. Pieces go in order, so each one costs a round trip.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn put_bytes(
     server: &Server,
     path: &str,
-    bytes: Vec<u8>,
+    bytes: impl AsRef<[u8]> + Send + 'static,
     done: impl FnOnce(Result<Option<String>, String>) + Send + 'static,
 ) {
     let url = if path.starts_with("http://") || path.starts_with("https://") {
@@ -176,7 +179,7 @@ pub fn put_bytes(
         format!("{}{}", server.origin, path)
     };
     let token = server.token.clone();
-    let work = move || done(blocking_put(&url, &bytes, token.as_deref()));
+    let work = move || done(blocking_put(&url, bytes.as_ref(), token.as_deref()));
     if let Err(e) = std::thread::Builder::new()
         .name("zo-feed-upload".into())
         .spawn(work)
@@ -187,15 +190,13 @@ pub fn put_bytes(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn blocking_put(url: &str, bytes: &[u8], token: Option<&str>) -> Result<Option<String>, String> {
-    const SINGLE_MAX: usize = 3 * 1024 * 1024;
-    const CHUNK: usize = 256 * 1024;
     let auth = token.map(|t| format!("Bearer {t}"));
     let mut renewed = None;
     let send_one = |slice: &[u8], range: Option<String>| -> Result<Option<String>, String> {
         let mut req = API
             .put(url)
             .config()
-            .timeout_global(Some(Duration::from_secs(60)))
+            .timeout_global(Some(Duration::from_secs(120)))
             .build()
             .header("content-type", "application/octet-stream");
         if let Some(a) = &auth {
@@ -221,13 +222,13 @@ fn blocking_put(url: &str, bytes: &[u8], token: Option<&str>) -> Result<Option<S
         }
         Ok(tok)
     };
-    if bytes.len() <= SINGLE_MAX {
+    if bytes.len() <= PIECE {
         renewed = send_one(bytes, None)?;
     } else {
         let total = bytes.len();
         let mut offset = 0;
         while offset < total {
-            let end = (offset + CHUNK).min(total);
+            let end = (offset + PIECE).min(total);
             let range = format!("{offset}-{}/{total}", end - 1);
             if let Some(tok) = send_one(&bytes[offset..end], Some(range))? {
                 renewed = Some(tok);
@@ -242,7 +243,7 @@ fn blocking_put(url: &str, bytes: &[u8], token: Option<&str>) -> Result<Option<S
 pub fn put_bytes(
     server: &Server,
     path: &str,
-    bytes: Vec<u8>,
+    bytes: impl AsRef<[u8]> + Send + 'static,
     done: impl FnOnce(Result<Option<String>, String>) + 'static,
 ) {
     let url = if path.starts_with("http://") || path.starts_with("https://") {
@@ -250,15 +251,13 @@ pub fn put_bytes(
     } else {
         format!("{}{}", server.origin, path)
     };
-    wasm_bindgen_futures::spawn_local(async move { done(fetch_put(&url, &bytes).await) });
+    wasm_bindgen_futures::spawn_local(async move { done(fetch_put(&url, bytes.as_ref()).await) });
 }
 
 #[cfg(target_arch = "wasm32")]
 async fn fetch_put(url: &str, bytes: &[u8]) -> Result<Option<String>, String> {
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
-    const SINGLE_MAX: usize = 3 * 1024 * 1024;
-    const CHUNK: usize = 256 * 1024;
     let show = |e: wasm_bindgen::JsValue| format!("{e:?}");
     let window = web_sys::window().ok_or("no window")?;
     let send_one = |slice: &[u8], range: Option<String>| {
@@ -291,13 +290,13 @@ async fn fetch_put(url: &str, bytes: &[u8]) -> Result<Option<String>, String> {
             Ok(())
         }
     };
-    if bytes.len() <= SINGLE_MAX {
+    if bytes.len() <= PIECE {
         send_one(bytes, None).await?;
     } else {
         let total = bytes.len();
         let mut offset = 0;
         while offset < total {
-            let end = (offset + CHUNK).min(total);
+            let end = (offset + PIECE).min(total);
             let range = format!("{offset}-{}/{total}", end - 1);
             send_one(&bytes[offset..end], Some(range)).await?;
             offset = end;

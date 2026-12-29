@@ -11,8 +11,9 @@ use rune::{
 
 use crate::avatar::{avatar, verified};
 use crate::composer;
-use crate::link;
+use crate::link::{self, pages, pages::End};
 use crate::modals::SpaceEditorState;
+use feed_core::Scope;
 use crate::post::{Place, ThreadRail, post_card, zo_resource_meta};
 use crate::shell::rule;
 use crate::{
@@ -98,14 +99,14 @@ pub fn submission(
                         .color(t.muted)
                         .wrap(),
                 )
-                .child(text("Posting…").font(t.ty.small).color(t.muted));
+                .child(text(s.sending_label(&item.id)).font(t.ty.small).color(t.muted));
         };
         let in_space = matches!(&s.route, Route::Profile(id) if id == &post.destination.id);
         return col()
             .key(format!("sending/{}", item.id))
             .w_full()
             .role("status")
-            .label("Posting…")
+            .label(s.sending_label(&item.id))
             .child(post_card(
                 s,
                 post,
@@ -134,6 +135,11 @@ pub fn submission(
                 .truncate(),
         )
         .child(text(item.text.clone()).font(t.ty.body).color(t.text).wrap());
+    // After a restart the files are gone, so there is nothing left to retry.
+    let rewrite = item.waiting_files() > 0
+        && s.net
+            .as_ref()
+            .is_none_or(|net| !net.uploads.contains_key(&item.id));
     let retry = item.id.clone();
     let dismiss = item.id.clone();
     body = body
@@ -151,13 +157,19 @@ pub fn submission(
             row()
                 .gap(16.0)
                 .child(
-                    text("Retry")
+                    text(if rewrite { "Edit" } else { "Retry" })
                         .font(t.ty.small_strong)
                         .color(t.link)
                         .py(8.0)
                         .role("button")
                         .focusable(true)
-                        .on_press(move |s: &mut State| link::send_submission(s, &retry)),
+                        .on_press(move |s: &mut State| {
+                            if rewrite {
+                                s.rewrite_submission(&retry);
+                            } else {
+                                link::send_submission(s, &retry);
+                            }
+                        }),
                 )
                 .child(
                     text("Dismiss")
@@ -223,6 +235,7 @@ pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) 
             let Some(actor) = feed.actor(id) else {
                 return empty_note("This feed is unavailable.", t);
             };
+            let scope = pages::column_scope(actor);
             let mut out = col().w_full();
             if actor.is_space() {
                 if actor.can_post {
@@ -241,28 +254,18 @@ pub fn column_screen(s: &State, feed: &FeedState, kind: &FeedColumn, t: &Theme) 
                             ),
                     );
                 }
-                out.child(feed_posts(
-                    s,
-                    feed.threads(Some(id)),
-                    t,
-                    false,
-                    "No Posts here yet.",
-                    Some(id),
-                    None,
-                ))
+                let list = pages::merged(s, feed, &scope, feed.threads(Some(id)));
+                let empty = empty_history(s, &scope, "No Posts here yet.");
+                out = out.child(feed_posts(s, list, t, false, empty, Some(id), None));
+                with_more_history(out, s, &scope, t)
             } else {
                 if actor.id == feed.me.id && !feed.writable_spaces().is_empty() {
                     out = out.child(intake(s, feed, t, false, None));
                 }
-                out.child(feed_posts(
-                    s,
-                    feed.posts_by(id),
-                    t,
-                    false,
-                    "No Posts yet.",
-                    Some(id),
-                    None,
-                ))
+                let list = pages::merged(s, feed, &scope, feed.posts_by(id));
+                let empty = empty_history(s, &scope, "No Posts yet.");
+                out = out.child(feed_posts(s, list, t, false, empty, Some(id), None));
+                with_more_history(out, s, &scope, t)
             }
         }
         FeedColumn::Activity => activity(s, feed, t, false),
@@ -306,30 +309,61 @@ pub fn timeline(mut out: El, s: &State, feed: &FeedState, t: &Theme, phone: bool
 
 fn with_load_more(mut out: El, s: &State, feed: &FeedState, t: &Theme) -> El {
     if feed.next_cursor.is_some() && s.net.is_some() {
-        let loading = s.loading_more;
-        out = out.child(
-            row().w_full().py(20.0).center().child(
-                row()
-                    .key("feed/load-more")
-                    .h(38.0)
-                    .px(20.0)
-                    .radius(10.0)
-                    .center()
-                    .border(1.0, t.line)
-                    .hover_fill(t.raised)
-                    .role("button")
-                    .label("Load more posts")
-                    .focusable(!loading)
-                    .on_press(State::load_more)
-                    .child(
-                        text(if loading { "Loading…" } else { "Load more" })
-                            .font(t.ty.small_strong)
-                            .color(if loading { t.muted } else { t.text }),
-                    ),
-            ),
-        );
+        let title = if s.loading_more { "Loading…" } else { "Load more" };
+        out = out.child(more_button("feed/load-more", title, s.loading_more, t, State::load_more));
     }
     out
+}
+
+fn more_button(
+    key: &'static str,
+    title: &str,
+    loading: bool,
+    t: &Theme,
+    press: impl Fn(&mut State) + 'static,
+) -> El {
+    row().w_full().py(20.0).center().child(
+        row()
+            .key(key)
+            .h(38.0)
+            .px(20.0)
+            .radius(10.0)
+            .center()
+            .border(1.0, t.line)
+            .hover_fill(t.raised)
+            .role("button")
+            .label(if loading { "Loading posts" } else { "Load more posts" })
+            .focusable(!loading)
+            .on_press(press)
+            .child(
+                text(title.to_owned())
+                    .font(t.ty.small_strong)
+                    .color(if loading { t.muted } else { t.text }),
+            ),
+    )
+}
+
+/// End a profile or Space list with its own paging, not the live feed's.
+fn with_more_history(out: El, s: &State, scope: &Scope, t: &Theme) -> El {
+    let (title, loading) = match pages::end(s, scope) {
+        End::Reached => return out,
+        End::Loading => ("Loading…", true),
+        End::More => ("Load more", false),
+        End::Failed => ("Couldn’t load posts. Try again", false),
+    };
+    let scope = scope.clone();
+    out.child(more_button("profile/load-more", title, loading, t, move |s| {
+        pages::more(s, &scope);
+    }))
+}
+
+/// Only call a list empty once its history has been read.
+fn empty_history<'a>(s: &State, scope: &Scope, message: &'a str) -> &'a str {
+    if pages::end(s, scope) == End::Reached {
+        message
+    } else {
+        ""
+    }
 }
 
 /// Shared composer entry at the top of a feed or Space.
@@ -466,11 +500,15 @@ pub fn post_rows(
         && let Some(feed) = &s.feed
     {
         // Rows keep their identity and measured height when a new Post is prepended.
-        let positions: std::collections::HashMap<_, _> = feed
-            .posts
-            .iter()
-            .enumerate()
-            .map(|(index, post)| (post.id.as_str(), index))
+        // The live feed's copy wins over one read for a profile or Space.
+        let pages = s.net.iter().flat_map(|net| &net.pages).enumerate();
+        let positions: std::collections::HashMap<_, _> = pages
+            .filter_map(|(page, p)| Some((Some(page), p.feed.as_ref()?)))
+            .chain(std::iter::once((None, feed)))
+            .flat_map(|(page, feed)| {
+                let rows = feed.posts.iter().enumerate();
+                rows.map(move |(index, post)| (post.id.as_str(), (page, index)))
+            })
             .collect();
         let rows: Vec<_> = list
             .iter()
@@ -484,15 +522,13 @@ pub fn post_rows(
                     rows.len(),
                     estimated_height,
                     move |s: &State, i| {
-                        let Some(post) = s.feed.as_ref().and_then(|feed| feed.posts.get(keys[i]))
-                        else {
+                        let Some(post) = row_post(s, keys[i]) else {
                             return "".into();
                         };
                         format!("feed-row/{}", post.id).into()
                     },
                     move |s: &State, i| {
-                        let Some(post) = s.feed.as_ref().and_then(|feed| feed.posts.get(rows[i]))
-                        else {
+                        let Some(post) = row_post(s, rows[i]) else {
                             return el();
                         };
                         render(s, post)
@@ -505,6 +541,14 @@ pub fn post_rows(
         out = out.child(render(s, post));
     }
     out
+}
+
+fn row_post(s: &State, (page, index): (Option<usize>, usize)) -> Option<&Post> {
+    let feed = match page {
+        Some(page) => s.net.as_ref()?.pages.get(page)?.feed.as_ref(),
+        None => s.feed.as_ref(),
+    };
+    feed?.posts.get(index)
 }
 
 fn feed_row(s: &State, post: &Post, t: &Theme, phone: bool, space_id: Option<&str>) -> El {
@@ -792,6 +836,7 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
     page = page.child(tabs);
 
     // Tab content.
+    let scope = pages::tab_scope(actor, active_tab);
     match active_tab {
         ProfileTab::Posts => {
             if actor.is_space() {
@@ -811,32 +856,24 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                             ),
                     );
                 }
-                page.child(feed_posts(
-                    s,
-                    feed.threads(Some(id)),
-                    t,
-                    phone,
-                    "No Posts here yet.",
-                    Some(id),
-                    None,
-                ))
+                let list = pages::merged(s, feed, &scope, feed.threads(Some(id)));
+                let empty = empty_history(s, &scope, "No Posts here yet.");
+                page = page.child(feed_posts(s, list, t, phone, empty, Some(id), None));
             } else {
                 if actor.id == feed.me.id && !feed.writable_spaces().is_empty() {
                     page = page.child(intake(s, feed, t, phone, None));
                 }
-                page.child(feed_posts(
-                    s,
-                    feed.root_posts_by(id),
-                    t,
-                    phone,
-                    "No Posts yet.",
-                    Some(id),
-                    None,
-                ))
+                let list = pages::merged(s, feed, &scope, feed.root_posts_by(id));
+                let empty = empty_history(s, &scope, "No Posts yet.");
+                page = page.child(feed_posts(s, list, t, phone, empty, Some(id), None));
             }
+            with_more_history(page, s, &scope, t)
         }
         ProfileTab::Replies => {
-            page.child(posts(s, feed.replies_by(id), t, phone, "No replies yet."))
+            let list = pages::merged(s, feed, &scope, feed.replies_by(id));
+            let empty = empty_history(s, &scope, "No replies yet.");
+            page = page.child(posts(s, list, t, phone, empty));
+            with_more_history(page, s, &scope, t)
         }
         ProfileTab::Media => {
             if !actor.is_space() {
@@ -845,22 +882,25 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                     .into_iter()
                     .filter(|p| p.attachments().any(|a| a.is_image() || a.is_video()))
                     .collect();
-                return page.child(posts(s, media, t, phone, "No media yet."));
+                let media = pages::merged(s, feed, &scope, media);
+                let empty = empty_history(s, &scope, "No media yet.");
+                page = page.child(posts(s, media, t, phone, empty));
+                return with_more_history(page, s, &scope, t);
             }
             let media = feed
                 .posts
                 .iter()
-                .filter(|p| {
-                    p.destination.id == id && p.attachments().any(|a| media_matches(a, filter))
-                })
-                .collect::<Vec<_>>();
+                .filter(|p| p.destination.id == id)
+                .collect();
+            let mut media = pages::merged(s, feed, &scope, media);
+            media.retain(|p| p.attachments().any(|a| media_matches(a, filter)));
             if media.is_empty() {
                 let message = match filter {
                     Some("photo") => "No photos yet.",
                     Some("video") => "No videos yet.",
                     _ => "No media yet.",
                 };
-                page = page.child(empty_note(message, t));
+                page = page.child(empty_note(empty_history(s, &scope, message), t));
             } else {
                 let filter = filter.map(str::to_owned);
                 let theme = t.clone();
@@ -886,7 +926,7 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                     },
                 ));
             }
-            with_load_more(page, s, feed, t)
+            with_more_history(page, s, &scope, t)
         }
         ProfileTab::Resources => {
             let resources = actor
@@ -896,12 +936,12 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                 .collect::<Vec<_>>();
             let include_uploads = filter.is_none_or(|kind| kind == "file");
             let files = if include_uploads {
-                space_files(feed, id).collect::<Vec<_>>()
+                space_files(s, feed, actor)
             } else {
                 vec![]
             };
             if resources.is_empty() && files.is_empty() {
-                page = page.child(empty_note("No resources yet.", t));
+                page = page.child(empty_note(empty_history(s, &scope, "No resources yet."), t));
             }
             if !resources.is_empty() {
                 page = page.child(space_resource_list(&resources, t, phone));
@@ -914,7 +954,7 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                 page = page.child(uploads);
             }
             if include_uploads {
-                with_load_more(page, s, feed, t)
+                with_more_history(page, s, &scope, t)
             } else {
                 page
             }
@@ -923,14 +963,20 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
 }
 
 fn space_files<'a>(
+    s: &'a State,
     feed: &'a FeedState,
-    id: &'a str,
-) -> impl Iterator<Item = &'a feed_model::Artifact> {
-    feed.posts
+    space: &Actor,
+) -> Vec<&'a feed_model::Artifact> {
+    let list = feed
+        .posts
         .iter()
-        .filter(move |post| post.destination.id == id)
+        .filter(|post| post.destination.id == space.id)
+        .collect();
+    pages::merged(s, feed, &pages::tab_scope(space, ProfileTab::Resources), list)
+        .into_iter()
         .flat_map(Post::attachments)
         .filter(|a| !a.is_image() && !a.is_video())
+        .collect()
 }
 
 fn media_matches(a: &feed_model::Artifact, filter: Option<&str>) -> bool {
@@ -961,7 +1007,7 @@ fn active_filter<'a>(s: &'a State, feed: &FeedState, actor: &Actor) -> Option<&'
         ProfileTab::Media if matches!(kind, "photo" | "video") => Some(kind),
         ProfileTab::Resources
             if actor.resources.iter().any(|r| r.resource_type == kind)
-                || (kind == "file" && space_files(feed, &actor.id).next().is_some()) =>
+                || (kind == "file" && !space_files(s, feed, actor).is_empty()) =>
         {
             Some(kind)
         }
@@ -983,7 +1029,7 @@ pub(crate) fn profile_filter_menu(
                 .iter()
                 .map(|r| r.resource_type.as_str())
                 .collect();
-            if space_files(feed, &space.id).next().is_some() {
+            if !space_files(s, feed, space).is_empty() {
                 kinds.push("file");
             }
             kinds.sort_unstable();
@@ -1273,7 +1319,7 @@ fn thread(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El {
 
     let (root, replies): (&Post, Vec<&Post>) = if let Some(th) = loaded {
         (&th.root, th.replies.iter().collect())
-    } else if let Some(post) = feed.post(id) {
+    } else if let Some(post) = s.post(id) {
         (post, feed.replies(&post.root_id))
     } else if s.thread_loading {
         return empty_note("Loading thread…", t);

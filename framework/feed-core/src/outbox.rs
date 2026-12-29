@@ -10,6 +10,14 @@ pub(super) struct Content {
     pub text: String,
     pub files: Vec<String>,
     pub widgets: Vec<WidgetDefinition>,
+    /// Files still to upload. Their bytes are not saved here, so a restored
+    /// post that is waiting for them can't be sent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waiting: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Submission {
@@ -26,11 +34,12 @@ impl Submission {
             }
             text.push_str(widget.default_title());
         }
-        if !content.files.is_empty() {
+        let files = content.files.len() + content.waiting;
+        if files > 0 {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&format!("Attached files · {}", content.files.len()));
+            text.push_str(&format!("Attached files · {files}"));
         }
         Self {
             id,
@@ -198,7 +207,14 @@ impl Outbox {
                 continue;
             }
             let mut item = Submission::new(id, destination, parent, content);
-            item.error = Some("Delivery unconfirmed. Retry to check or send.".into());
+            item.error = Some(
+                if item.content.waiting > 0 {
+                    "The files didn’t finish uploading. Add them again to post this."
+                } else {
+                    "Delivery unconfirmed. Retry to check or send."
+                }
+                .into(),
+            );
             state.submissions.push(item);
         }
         state.submissions.len() - start

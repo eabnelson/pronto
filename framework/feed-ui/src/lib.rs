@@ -23,6 +23,7 @@ use rune::{App, AppSpec, Cx, El, Image, ImageCache, TextEdit, Tx};
 use serde_json::json;
 
 mod avatar;
+pub mod background;
 mod composer;
 pub mod desktop_notify;
 pub mod download;
@@ -39,6 +40,8 @@ mod services;
 pub use services::{ClientServices, Dialog, SidebarAction};
 pub use mac_channels::stop_all_relays;
 pub mod share;
+#[cfg(any(target_os = "ios", test))]
+mod shares;
 mod shell;
 pub use ui_kit::theme;
 pub mod video;
@@ -496,7 +499,31 @@ impl State {
     pub fn dismiss_failed(&mut self, id: &str) {
         if let Some(net) = &mut self.net {
             net.client.dismiss_failed(id);
+            if !net.client.submissions().iter().any(|item| item.id == id) {
+                net.uploads.remove(id);
+            }
             self.prune_previews();
+        }
+    }
+
+    /// What a post that hasn't arrived yet is doing.
+    pub fn sending_label(&self, id: &str) -> String {
+        let waiting = self
+            .submissions()
+            .iter()
+            .find(|item| item.id == id)
+            .map_or(0, |item| item.waiting_files());
+        let done = self
+            .net
+            .as_ref()
+            .and_then(|net| net.uploads.get(id))
+            .map(|job| job.uploaded());
+        match (waiting, done) {
+            (0, _) => "Posting…".into(),
+            (_, Some(done)) if done >= waiting => "Posting…".into(),
+            (1, _) => "Finishing upload…".into(),
+            (_, Some(done)) => format!("Finishing uploads… {done} of {waiting}"),
+            (_, None) => "Finishing uploads…".into(),
         }
     }
 
@@ -526,6 +553,15 @@ impl State {
                 && item.parent.is_none()
                 && item.destination.as_deref() == Some(space)
         })
+    }
+
+    /// A Post from the live feed or from a profile or Space opened since.
+    pub fn post(&self, id: &str) -> Option<&Post> {
+        let pages = self.net.iter().flat_map(|net| &net.pages);
+        self.feed
+            .iter()
+            .chain(pages.filter_map(|page| page.feed.as_ref()))
+            .find_map(|feed| feed.post(id))
     }
 
     pub fn load_more(&mut self) {
@@ -610,9 +646,9 @@ impl State {
         photos::want(self);
     }
 
-    /// Timestamp for local submissions using the sample clock.
+    /// Timestamp for local submissions, using the sample clock in the demo.
     pub fn sample_timestamp(&self) -> String {
-        format_sample_iso(self.now_ms)
+        format_iso(self.now_ms)
     }
 
     pub fn next_local_id(&mut self) -> u64 {
@@ -775,6 +811,11 @@ impl State {
     }
 
     pub fn select_profile_tab(&mut self, tab: ProfileTab, filter: Option<&str>) {
+        self.set_profile_tab(tab, filter);
+        link::pages::sync(self);
+    }
+
+    fn set_profile_tab(&mut self, tab: ProfileTab, filter: Option<&str>) {
         self.close_popovers();
         self.profile_tab = tab;
         self.profile_filter = filter.map(str::to_owned);
@@ -788,7 +829,7 @@ impl State {
         self.page_drag = None;
         self.close_popovers();
         if let Route::Profile(id) = &route {
-            self.select_profile_tab(ProfileTab::Posts, None);
+            self.set_profile_tab(ProfileTab::Posts, None);
             if self
                 .feed
                 .as_ref()
@@ -813,6 +854,7 @@ impl State {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
         }
+        link::pages::sync(self);
     }
 
     pub(crate) fn open_resource(&mut self, resource: &feed_model::SpaceResource, tx: &mut Tx) {
@@ -839,6 +881,7 @@ impl State {
         self.page_drag = None;
         self.close_popovers();
         self.route = self.back.pop().unwrap_or_default();
+        link::pages::sync(self);
     }
 
     /// The page a phone returns to from here, or `None` on the main pages in the tab bar.
@@ -933,6 +976,7 @@ impl State {
             self.mac_channels.refresh_sync();
             mac_channels::start_permissions_poller(self);
         }
+        link::pages::sync(self);
         format!("deck/extra/{id}")
     }
 
@@ -1123,23 +1167,9 @@ impl State {
 
     pub fn switch_composer_space(&mut self, space_id: String) {
         if let Some(c) = &mut self.composer {
-            let changed =
-                !matches!(&c.mode, ComposerMode::New { space_id: cur } if *cur == space_id);
             c.mode = ComposerMode::New { space_id };
             c.space_picker_open = false;
             c.space_filter = rune::TextEdit::new("");
-            if changed {
-                for att in &mut c.attachments {
-                    if att.source.is_some()
-                        && matches!(
-                            att.status,
-                            composer::UploadStatus::Ready(_) | composer::UploadStatus::Failed(_)
-                        )
-                    {
-                        att.status = composer::UploadStatus::Staged;
-                    }
-                }
-            }
         }
     }
 
@@ -1190,54 +1220,33 @@ impl State {
         if self.net.is_some() {
             match mode {
                 ComposerMode::New { space_id } => {
-                    // Upload any staged (or retryable failed) attachments only now that the user
-                    // actually clicked Post.
-                    let mut to_upload: Vec<(u64, String, String, Vec<u8>)> = Vec::new();
-                    for att in &mut c.attachments {
-                        let needs_upload = matches!(
-                            att.status,
-                            composer::UploadStatus::Staged | composer::UploadStatus::Failed(_)
-                        ) && att.source.is_some();
-                        if needs_upload
-                            && let Some((mime, bytes)) = &att.source
-                        {
-                            att.status = composer::UploadStatus::Uploading;
-                            to_upload.push((
-                                att.id,
-                                att.name.clone(),
-                                mime.clone(),
-                                bytes.clone(),
-                            ));
-                        }
+                    if c
+                        .attachments
+                        .iter()
+                        .any(|a| matches!(a.status, composer::UploadStatus::Failed(_)))
+                    {
+                        c.error = Some("Remove the file that couldn’t be added, then post.".into());
+                        return;
                     }
-                    c.busy = true;
-                    if !to_upload.is_empty() {
-                        c.pending_submit = Some(composer::PendingPostSubmit {
-                            space_id: space_id.clone(),
-                            text,
-                            widgets,
-                        });
-                        for (local_id, name, mime, bytes) in to_upload {
-                            link::upload_attachment(
-                                self,
-                                local_id,
-                                space_id.clone(),
-                                name,
-                                mime,
-                                bytes,
-                            );
-                        }
-                    } else {
-                        let artifact_ids = c.ready_artifact_ids();
+                    // Files leave the device only now. The composer closes at once and the
+                    // timeline shows the rest.
+                    let files = std::mem::take(&mut c.attachments);
+                    for file in &files {
+                        composer::cleanup_attachment_preview(self, file);
+                    }
+                    self.close_modal();
+                    if files.is_empty() {
                         link::create_post(
                             self,
                             text,
                             Some(space_id),
                             None,
-                            artifact_ids,
+                            Vec::new(),
                             widgets,
                             false,
                         );
+                    } else {
+                        link::uploads::create_post(self, text, space_id, widgets, files);
                     }
                 }
                 ComposerMode::Edit { post_id, revision } => {
@@ -1326,36 +1335,20 @@ impl State {
         }
     }
 
-    /// Called when an attachment upload finishes during a deferred Post submit.
-    pub fn continue_composer_submit(&mut self) {
-        let Some(c) = &mut self.composer else {
+    /// Starts over with the text of a post whose files are gone.
+    pub fn rewrite_submission(&mut self, id: &str) {
+        let Some(item) = self.submissions().iter().find(|item| item.id == id) else {
             return;
         };
-        if c.pending_submit.is_none() || c.is_uploading() {
-            return;
+        let (text, space) = (item.draft().to_owned(), item.destination.clone());
+        self.open_share_composer(share::IncomingShare {
+            text: Some(text),
+            space,
+            ..Default::default()
+        });
+        if self.composer.is_some() {
+            self.dismiss_failed(id);
         }
-        if let Some(err) = c.attachments.iter().find_map(|a| match &a.status {
-            composer::UploadStatus::Failed(msg) => Some(msg.clone()),
-            _ => None,
-        }) {
-            c.pending_submit = None;
-            c.busy = false;
-            c.error = Some(err);
-            return;
-        }
-        let Some(pending) = c.pending_submit.take() else {
-            return;
-        };
-        let artifact_ids = c.ready_artifact_ids();
-        link::create_post(
-            self,
-            pending.text,
-            Some(pending.space_id),
-            None,
-            artifact_ids,
-            pending.widgets,
-            false,
-        );
     }
 
     pub fn open_inline_reply(&mut self, parent_id: &str) {
@@ -1728,7 +1721,7 @@ impl State {
                     .chain(&t.replies)
                     .find(|p| p.id == post_id)
             })
-            .or_else(|| self.feed.as_ref().and_then(|f| f.post(post_id)));
+            .or_else(|| self.post(post_id));
         let Some(post) = post else { return };
         let now = !self.is_liked(post);
         self.liked.insert(post_id.to_owned(), now);
@@ -3647,18 +3640,22 @@ fn launch(config: Config, spec: AppSpec<State>, layout: Layout) {
     .run();
 }
 
-/// Formats timestamps within a few hours of `SAMPLE_NOW_MS` (`2026-01-12T16:00:00.000Z`)
-/// as valid ISO-8601 UTC strings without pulling in a date crate.
-fn format_sample_iso(ms: i64) -> String {
-    let delta_secs = (ms - SAMPLE_NOW_MS).max(0) / 1000;
-    let total_secs = 16 * 3600 + delta_secs;
-    let day_offset = total_secs / 86_400;
-    let rem = total_secs % 86_400;
-    let hour = rem / 3600;
-    let minute = (rem % 3600) / 60;
-    let second = rem % 60;
-    let day = 12 + day_offset.min(18);
-    format!("2026-01-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z")
+/// Milliseconds since 1970 as an ISO-8601 UTC string, without pulling in a date crate.
+fn format_iso(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's `civil_from_days`: years start in March, so leap days come last.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (hour, minute, second) = (rem / 3600, rem % 3600 / 60, rem % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z")
 }
 
 fn encode_base64(bytes: &[u8]) -> String {
@@ -3669,6 +3666,15 @@ fn encode_base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_posts_carry_the_actual_date() {
+        assert_eq!(format_iso(SAMPLE_NOW_MS), "2026-01-12T16:00:00.000Z");
+        assert_eq!(format_iso(951_782_400_000), "2000-02-29T00:00:00.000Z");
+        for ms in [0, 1_798_513_126_000, 1_835_481_599_000, 4_107_542_400_000] {
+            assert_eq!(model::parse_iso_ms(&format_iso(ms)), Some(ms));
+        }
+    }
 
     #[test]
     fn live_clients_start_without_demo_records_or_cached_previews() {
