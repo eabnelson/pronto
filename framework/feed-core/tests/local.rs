@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used)]
 
 use feed_core::{
-    Reply, Request, Scope, Server, Workspace, api,
+    ProfilePosts, Reply, Request, Scope, Server, Workspace, api,
     live::Event,
     model::{ChecklistItem, FeedState, WidgetDefinition},
 };
@@ -242,6 +242,33 @@ fn one_thread_across_chat_board_and_feed() {
             assert!(updated.post(root).is_some());
         }
         assert_eq!(updated.posts[0].text, "Newest");
+
+        // Newer activity pushed the first conversation out of the live feed. The
+        // Space and its author still reach it by paging their own Posts.
+        assert!(read(&mut board, &server, Scope::Latest).post(root).is_none());
+        let me = initial.me.id.clone();
+        for id in [&space, &me] {
+            inbox
+                .read(Scope::Profile(id.clone(), ProfilePosts::Roots))
+                .await
+                .unwrap();
+            while inbox.older().await.unwrap() {}
+            let page = inbox.feed().unwrap();
+            assert!(page.posts.iter().any(|p| p.id == *root));
+            assert!(page.posts.iter().all(|p| {
+                !p.is_reply() && (p.destination.id == *id || p.contributor(Some(page)).id == *id)
+            }));
+        }
+        let replies = Scope::Profile(me.clone(), ProfilePosts::Replies);
+        let replies = inbox.read(replies).await.unwrap();
+        assert!(replies.posts.iter().any(|p| p.text == "Notes attached"));
+        assert!(
+            replies
+                .posts
+                .iter()
+                .all(|p| p.is_reply() && p.author.id == me)
+        );
+        inbox.read(Scope::Space(space.clone())).await.unwrap();
 
         // Replacing a stream discards any buffered hints. The opening
         // catch-up must include every committed write in the gap.

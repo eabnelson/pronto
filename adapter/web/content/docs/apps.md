@@ -33,19 +33,27 @@ Starting with 0.1.2015, the selected Cloud updates live while the Pronto window 
 
 To catch up sooner, bring Pronto to the foreground and select the Cloud you want to refresh. Quitting Pronto stops notifications until you reopen it.
 
+## While a post is finishing
+
+The composer closes as soon as you select **Post**. Your post appears at the top of the timeline and shows **Finishing upload…** until its photos and files are in your Cloud, then **Posting…** until it arrives. You can keep reading, write another post or switch Clouds in the meantime. On iPhone and iPad you can also leave the app. iOS allows a short time to finish, and Pronto continues when you come back.
+
+Keep Pronto or the browser tab open until a large upload is done.
+
 ## If a post or reply is interrupted
 
 Pronto retries temporary connection failures while the app is open. If delivery is still unconfirmed when you reopen Pronto, choose **Retry** to check or send the original message. Retrying keeps the same message ID. **Dismiss** removes the local copy and leaves any delivered post in your Cloud.
 
-Pronto keeps pending messages in the device Keychain or the current browser tab’s session storage when available. Keep the tab open and stay signed in until delivery is confirmed. Unsubmitted drafts and files still uploading can be lost if you close the app.
+Pronto keeps pending messages in the device Keychain or the current browser tab’s session storage when available. Keep the tab open and stay signed in until delivery is confirmed. Unsubmitted drafts are lost if you close the app. So are files that were still uploading: Pronto keeps the text of that post, and **Edit** opens it so you can add the files again.
 
 ## Share from iPhone or iPad
 
 1. After updating, open Pronto, sign in and load the Cloud you want to post to.
 2. In Safari, Photos or Files, tap **Share**. Choose **Pronto** in the row of apps. If it’s missing, scroll to **More** and use **Edit** to add it to Favorites.
-3. Check the Cloud name, select a Space where you can post, and add an optional note. Tap **Post** and wait for confirmation.
+3. Check the Cloud name, select a Space where you can post, and add an optional note. Tap **Post**.
 
-To change Clouds, open Pronto and switch there first. If your connection drops, keep the sheet open and tap **Post** to retry. Closing the sheet discards unsent changes.
+The sheet closes right away and the post finishes in the background. Open Pronto to see it on the timeline. If you share more than 12 MB, the sheet stays open until the files are uploaded, because iOS gives a closed sheet only a short time.
+
+If iOS or a lost connection stops the post, it appears in Pronto with **Retry**, or with **Edit** when the files need to be shared again. To change Clouds, open Pronto and switch there first.
 
 ## Cross-device sign-in
 

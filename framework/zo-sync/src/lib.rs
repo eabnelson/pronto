@@ -263,6 +263,11 @@ impl Updates {
         self.dirty = true;
     }
 
+    /// The last answer could not be used, or a hint arrived while reading it.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     pub fn delay(&self, online: bool, waiting_for_agent: bool) -> i64 {
         if self.dirty {
             BURST_MS

@@ -142,7 +142,7 @@ pub fn post_card(
         if post.is_reply() && place == Place::Feed {
             post.parent_id
                 .as_deref()
-                .and_then(|id| s.feed.as_ref()?.post(id))
+                .and_then(|id| s.post(id))
                 .map(|p| p.byline(s.feed.as_ref()).to_owned())
         } else {
             None
@@ -166,7 +166,7 @@ pub fn post_card(
             .mt(6.0)
             .h(40.0)
             .center_y()
-            .child(text("Posting…").font(t.ty.small).color(t.muted))
+            .child(text(s.sending_label(&post.id)).font(t.ty.small).color(t.muted))
     } else {
         actions(s, post, t, place)
     });
@@ -380,7 +380,7 @@ pub fn post_content(s: &State, post: &Post, t: &Theme, place: Place, phone: bool
     body
 }
 
-pub fn post_menu_overlay(s: &State, feed: &feed_model::FeedState, t: &Theme, width: f32) -> El {
+pub fn post_menu_overlay(s: &State, t: &Theme, width: f32) -> El {
     let Some(pid) = s.post_menu.as_deref() else {
         return el();
     };
@@ -392,7 +392,7 @@ pub fn post_menu_overlay(s: &State, feed: &feed_model::FeedState, t: &Theme, wid
                 .chain(&th.replies)
                 .find(|p| p.id == pid)
         })
-        .or_else(|| feed.post(pid));
+        .or_else(|| s.post(pid));
     let Some(post) = post else {
         return el();
     };

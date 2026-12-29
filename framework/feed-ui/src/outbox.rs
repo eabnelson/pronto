@@ -5,7 +5,8 @@ use feed_core::Outbox;
 
 pub(crate) struct Recovery {
     store: Outbox,
-    saved: Vec<String>,
+    /// Each pending id with the files it still waits for.
+    saved: Vec<(String, usize)>,
 }
 
 pub(crate) fn open(net: &mut Net, client: &str) {
@@ -52,6 +53,7 @@ pub(crate) fn open(net: &mut Net, client: &str) {
             } else {
                 save(net);
             }
+            crate::link::uploads::rejoin(s);
             restored
         });
     });
@@ -66,11 +68,11 @@ pub(crate) fn save(net: &mut Net) {
         .submissions()
         .iter()
         .filter(|item| !item.accepted)
-        .map(|item| &item.id);
-    if pending.clone().eq(&recovery.saved) {
+        .map(|item| (item.id.clone(), item.waiting_files()));
+    if pending.clone().eq(recovery.saved.iter().cloned()) {
         return;
     }
-    recovery.saved = pending.cloned().collect();
+    recovery.saved = pending.collect();
     let bytes = recovery.store.snapshot(&net.client);
     let key = recovery.store.key().to_owned();
     let generation = net.generation;
@@ -100,7 +102,7 @@ pub(crate) fn clear(net: &Net, client: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run(job: impl FnOnce() + Send + 'static) {
+pub(crate) fn run(job: impl FnOnce() + Send + 'static) {
     use std::sync::{LazyLock, mpsc};
     type Job = Box<dyn FnOnce() + Send>;
     static WORK: LazyLock<mpsc::Sender<Job>> = LazyLock::new(|| {

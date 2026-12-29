@@ -71,6 +71,20 @@ pub enum Scope {
     Roots,
     Topic(String),
     Space(String),
+    /// One tab of a Space, a person or an agent.
+    Profile(String, ProfilePosts),
+}
+
+/// Which of a profile's Posts to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfilePosts {
+    /// Posts and replies together.
+    All,
+    /// Posts that start a conversation.
+    Roots,
+    Replies,
+    Media,
+    Files,
 }
 
 pub fn scoped_page_request(
@@ -100,6 +114,16 @@ pub fn window_request(
         Scope::Space(id) => {
             input["scopeId"] = json!(id);
             input["postFilter"] = json!("posts");
+        }
+        Scope::Profile(id, posts) => {
+            input["scopeId"] = json!(id);
+            input["postFilter"] = json!(match posts {
+                ProfilePosts::All => "all",
+                ProfilePosts::Roots => "posts",
+                ProfilePosts::Replies => "replies",
+                ProfilePosts::Media => "media",
+                ProfilePosts::Files => "files",
+            });
         }
     }
     if let Some(before) = before {

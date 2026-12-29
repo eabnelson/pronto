@@ -172,7 +172,7 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
         frame = frame.child(feed_menu_popover(s, feed, t, width, menu_top, anchor));
     }
     if s.post_menu.is_some() && s.modal.is_none() {
-        frame = frame.child(crate::post::post_menu_overlay(s, feed, t, width));
+        frame = frame.child(crate::post::post_menu_overlay(s, t, width));
     }
     let vp = modals::Viewport {
         width,

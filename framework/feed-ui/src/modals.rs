@@ -746,7 +746,7 @@ fn share_post_dialog(
                 .chain(&th.replies)
                 .find(|p| p.id == post_id)
         })
-        .or_else(|| feed.post(post_id));
+        .or_else(|| s.post(post_id));
 
     let Some(post) = post else {
         let body = text("This post is no longer available.")

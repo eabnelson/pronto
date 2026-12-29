@@ -8,8 +8,53 @@ cat > "$work/Check.swift" <<'SWIFT'
 import Foundation
 
 @main struct Check {
+    static func run(_ context: ShareContext, _ text: String, _ files: Int, _ size: Int,
+                    _ prepare: (ShareJob) -> Void) async -> Error? {
+        let job = ShareJob(
+            gateway: ShareGateway(context: context, token: "local"),
+            note: PendingShare(id: UUID().uuidString, origin: context.origin, workspaceId: context.workspaceId,
+                               spaceId: context.spaces[0].id, text: text, files: files),
+            files: (0..<files).map { ("part-\($0).txt", "text/plain", Data(repeating: 65, count: size)) })
+        precondition(PendingShare.all().map(\.id) == [job.note.id])
+        prepare(job)
+        return await withCheckedContinuation { next in
+            job.onEnd = { next.resume(returning: $0) }
+            job.start()
+        }
+    }
+
+    static func background(_ context: ShareContext) async throws {
+        // Files go in parallel but keep their order in the post, and the note goes away.
+        let failure = await run(context, "Background share", 5, 3 * 1024 * 1024 + 1) { $0.detach() }
+        precondition(failure == nil && PendingShare.all().isEmpty)
+    }
+
+    static func signedOut(_ context: ShareContext) async throws {
+        // A closed sheet leaves a failed post to the app; an open one shows it and keeps no note.
+        let closed = await run(context, "Never sent", 1, 8) { $0.detach() }
+        precondition(closed != nil)
+        let note = PendingShare.all()[0]
+        precondition(note.failed && note.artifacts.count == 1)
+        PendingShare.remove(note.id)
+        let open = await run(context, "Never sent", 1, 8) { _ in }
+        precondition(open != nil && PendingShare.all().isEmpty)
+        // Out of time: the note survives for the app, and nothing more is sent.
+        let job = ShareJob(
+            gateway: ShareGateway(context: context, token: "local"),
+            note: PendingShare(id: UUID().uuidString, origin: context.origin, workspaceId: context.workspaceId,
+                               spaceId: context.spaces[0].id, text: "Never sent", files: 0), files: [])
+        job.detach()
+        job.interrupt()
+        precondition(PendingShare.all()[0].failed)
+    }
+
     static func main() async throws {
         let context = try JSONDecoder().decode(ShareContext.self, from: FileHandle.standardInput.readDataToEndOfFile())
+        let tokenItem = "Zo Feed (\(context.origin))"
+        _ = ShareKeychain.add(tokenItem, "token", Data("local".utf8))
+        try await background(context)
+        ShareKeychain.delete(tokenItem, "token")
+        try await signedOut(context)
         let gateway = ShareGateway(context: context, token: "local")
         let space = context.spaces[0].id
         let id = UUID().uuidString
@@ -22,7 +67,8 @@ import Foundation
     }
 }
 SWIFT
-xcrun swiftc clients/pronto/ios/ShareExtension/ShareGateway.swift "$work/Check.swift" -o "$work/check"
+xcrun swiftc -D SHARE_CHECK clients/pronto/ios/ShareExtension/ShareGateway.swift \
+  clients/pronto/ios/ShareExtension/ShareJob.swift "$work/Check.swift" -o "$work/check"
 cd adapter/web
 ZO_FEED_LOCAL=1 CHECK_BIN="$work/check" bun --no-env-file -e '
 import app from "./src/server-app";
@@ -46,6 +92,10 @@ const shared = posts.filter(p => p.text === "Shared note");
 assert.equal(shared.length, 1);
 assert.equal(shared[0].artifacts[0].name, "sample.txt");
 assert(posts.some(p => p.text === "https://example.test/"));
-console.log("Share sheet link, chunked attachment and duplicate retry passed");
+const background = posts.filter(p => p.text === "Background share");
+assert.equal(background.length, 1);
+assert.deepEqual(background[0].artifacts.map(a => a.name), [0, 1, 2, 3, 4].map(n => `part-${n}.txt`));
+assert(!posts.some(p => p.text === "Never sent"));
+console.log("Share sheet link, chunked attachment, duplicate retry and background posting passed");
 process.exit(0);
 '

@@ -988,6 +988,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-kit",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
 ]

@@ -7,7 +7,7 @@ mod outbox;
 pub use client::Client;
 pub use feed_client as api;
 use feed_client::snapshot::{Cache, Page};
-pub use feed_client::{Problem, Reply, Request, Scope, Server, Session};
+pub use feed_client::{Problem, ProfilePosts, Reply, Request, Scope, Server, Session};
 pub use feed_model as model;
 use feed_model::{FeedState, ThreadData, WidgetDefinition};
 pub use outbox::Outbox;
@@ -51,6 +51,18 @@ pub struct Submission {
     attempts: u8,
     sending: bool,
     content: outbox::Content,
+}
+
+impl Submission {
+    /// How many files must reach the Cloud before this can be sent.
+    pub fn waiting_files(&self) -> usize {
+        self.content.waiting
+    }
+
+    /// The text as written, without the list of attachments shown in `text`.
+    pub fn draft(&self) -> &str {
+        &self.content.text
+    }
 }
 
 /// Each read has an opaque ticket. A workspace switch or a newer request
@@ -404,19 +416,113 @@ impl Workspace {
         files: &[String],
         widgets: &[WidgetDefinition],
     ) -> Option<String> {
+        let content = outbox::Content {
+            text,
+            files: files.to_vec(),
+            widgets: widgets.to_vec(),
+            waiting: 0,
+        };
+        self.push(destination, parent, content)
+    }
+
+    /// Queues a post whose files are still uploading. It can't be sent until
+    /// [`Self::finish_upload`] names them.
+    pub fn enqueue_uploading(
+        &mut self,
+        text: String,
+        destination: String,
+        files: usize,
+        widgets: &[WidgetDefinition],
+    ) -> Option<String> {
+        let content = outbox::Content {
+            text,
+            files: Vec::new(),
+            widgets: widgets.to_vec(),
+            waiting: files,
+        };
+        self.push(Some(destination), None, content)
+    }
+
+    /// Shows a post that something else is sending, under its own id. It can't be sent or
+    /// dismissed here until it has an `error`. Returns whether it wasn't shown before.
+    pub fn adopt(
+        &mut self,
+        id: &str,
+        destination: &str,
+        text: String,
+        files: Vec<String>,
+        waiting: usize,
+        error: Option<String>,
+    ) -> bool {
+        let known = self.submissions.iter().position(|p| p.id == id);
+        if known.is_some_and(|i| self.submissions[i].accepted) {
+            return false;
+        }
+        let content = outbox::Content {
+            text,
+            files,
+            widgets: Vec::new(),
+            waiting,
+        };
+        let mut item = Submission::new(id.to_owned(), Some(destination.to_owned()), None, content);
+        item.sending = error.is_none();
+        item.error = error;
+        match known {
+            Some(i) => self.submissions[i] = item,
+            None => self.submissions.push(item),
+        }
+        known.is_none()
+    }
+
+    fn push(
+        &mut self,
+        destination: Option<String>,
+        parent: Option<String>,
+        content: outbox::Content,
+    ) -> Option<String> {
         self.id()?;
         let id = api::new_client_id();
-        self.submissions.push(Submission::new(
-            id.clone(),
-            destination,
-            parent,
-            outbox::Content {
-                text,
-                files: files.to_vec(),
-                widgets: widgets.to_vec(),
-            },
-        ));
+        self.submissions
+            .push(Submission::new(id.clone(), destination, parent, content));
         Some(id)
+    }
+
+    /// Marks an upload as running again, for a retry or after coming back to its Cloud.
+    pub fn begin_upload(&mut self, id: &str) -> bool {
+        let Some(item) = self.uploading(id) else {
+            return false;
+        };
+        item.error = None;
+        item.queued = false;
+        item.attempts = item.attempts.saturating_add(1);
+        true
+    }
+
+    /// The files are in the Cloud; the post can now be sent.
+    pub fn finish_upload(&mut self, id: &str, files: Vec<String>) -> bool {
+        let Some(item) = self.uploading(id) else {
+            return false;
+        };
+        item.content.files = files;
+        item.content.waiting = 0;
+        item.error = None;
+        item.queued = false;
+        item.attempts = 0;
+        true
+    }
+
+    /// `lost` means the connection dropped, so trying again is safe and likely to help.
+    pub fn fail_upload(&mut self, id: &str, error: String, lost: bool) {
+        if let Some(item) = self.uploading(id) {
+            item.queued = lost && item.attempts < 4;
+            item.error = Some(error);
+        }
+    }
+
+    fn uploading(&mut self, id: &str) -> Option<&mut Submission> {
+        self.submissions
+            .iter_mut()
+            .find(|p| p.id == id && p.content.waiting > 0)
     }
 
     pub fn submissions(&self) -> &[Submission] {
@@ -443,7 +549,7 @@ impl Workspace {
         let item = self
             .submissions
             .iter_mut()
-            .find(|p| p.id == id && !p.accepted && !p.sending)?;
+            .find(|p| p.id == id && !p.accepted && !p.sending && p.content.waiting == 0)?;
         item.sending = true;
         item.queued = false;
         item.attempts = item.attempts.saturating_add(1);

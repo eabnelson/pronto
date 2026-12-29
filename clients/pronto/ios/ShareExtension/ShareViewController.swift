@@ -29,6 +29,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     private var sharedURL: URL?
     private var sharedFiles: [ExtractedFile] = []
     private var isPosting = false
+    private var job: ShareJob?
     private var isExtracting = true
 
     // MARK: - UI Elements
@@ -80,6 +81,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
 
     private func showError(_ message: String) {
         statusLabel.text = message
+        statusLabel.textColor = .systemRed
         statusLabel.isHidden = false
         updatePostButtonState()
     }
@@ -419,7 +421,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         let enabled = !isPosting && !isExtracting && hasContent && !selectedSpaceId.isEmpty
         spaceChipStack.isUserInteractionEnabled = !isPosting
         noteView.isEditable = !isPosting
-        cancelButton.isEnabled = !isPosting
+        cancelButton.isEnabled = job?.isDetached != true
         isModalInPresentation = isPosting
         postButton.isEnabled = enabled
         postButton.alpha = isPosting ? 0.0 : (enabled ? 1.0 : 0.45)
@@ -446,6 +448,8 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
     }
 
     @objc private func cancelTapped() {
+        guard job?.isDetached != true else { return }
+        job?.cancel()
         extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
     }
 
@@ -455,32 +459,64 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
             showError("Your Zo Cloud changed. Close this sheet and share again.")
             return
         }
-        let gateway = ShareGateway(context: context, token: token)
-        let text = composeFinalText()
         let space = selectedSpaceId
         let spaceName = spaces.first(where: { $0.id == space })?.name ?? context.workspaceName
+        let job = ShareJob(
+            gateway: ShareGateway(context: context, token: token),
+            note: PendingShare(id: submission, origin: context.origin, workspaceId: context.workspaceId,
+                               spaceId: space, text: composeFinalText(), files: sharedFiles.count),
+            files: sharedFiles.map { ($0.name, $0.mimeType, $0.data) })
+        UserDefaults.standard.set(space, forKey: Self.lastSpaceDefaultsKey)
         isPosting = true
         statusLabel.isHidden = true
         updatePostButtonState()
         noteView.resignFirstResponder()
 
-        Task {
-            do {
-                var ids: [String] = []
-                for file in sharedFiles {
-                    ids.append(try await gateway.upload(space: space, name: file.name, mime: file.mimeType, data: file.data))
+        // The rest of a small post fits in the time iOS gives a closed sheet. A large one keeps the
+        // sheet until its files are in the Cloud, because iOS would cut the upload off.
+        let closesNow = job.noted && job.size <= ShareJob.backgroundLimit
+        self.job = job
+        job.onUploaded = { [weak self] done, total in
+            DispatchQueue.main.async {
+                guard let self, self.isPosting, !closesNow else { return }
+                if done < total || !job.noted {
+                    self.showProgress(done, total)
+                } else {
+                    self.close("Posting to \(spaceName)", job)
                 }
-                guard ShareContext.current() == context else { throw URLError(.userAuthenticationRequired) }
-                try await gateway.post(space: space, text: text, artifacts: ids, clientId: submission)
-                UserDefaults.standard.set(space, forKey: Self.lastSpaceDefaultsKey)
-                finishWithConfirmation("Posted to \(spaceName) ✓")
-            } catch {
-                isPosting = false
-                showError((error as? URLError)?.code == .userAuthenticationRequired
+            }
+        }
+        job.onEnd = { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.isPosting, !job.isDetached else { return }
+                guard let error else { return self.finishWithConfirmation("Posted to \(spaceName) ✓") }
+                self.isPosting = false
+                self.updatePostButtonState()
+                self.showError((error as? URLError)?.code == .userAuthenticationRequired
                     ? "Reopen Pronto to check your sign-in and Cloud, then share again."
                     : "Couldn't confirm the post. Check your connection and tap Post to retry.")
             }
         }
+        job.start()
+        if closesNow {
+            close("Posting to \(spaceName)", job)
+        } else {
+            showProgress(0, sharedFiles.count)
+        }
+    }
+
+    private func showProgress(_ done: Int, _ total: Int) {
+        statusLabel.text = total > 1
+            ? "Uploading \(min(done + 1, total)) of \(total). Keep this sheet open."
+            : "Uploading. Keep this sheet open."
+        statusLabel.textColor = .secondaryLabel
+        statusLabel.isHidden = false
+    }
+
+    private func close(_ message: String, _ job: ShareJob) {
+        guard job.detach() else { return }
+        cancelButton.isEnabled = false
+        finishWithConfirmation(message)
     }
 
     private func composeFinalText() -> String {
@@ -511,7 +547,7 @@ final class ShareViewController: UIViewController, UITextViewDelegate {
         UIView.animate(withDuration: 0.18) {
             self.toastView.alpha = 1
         } completion: { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
                 self?.extensionContext?.completeRequest(returningItems: nil, completionHandler: nil)
             }
         }

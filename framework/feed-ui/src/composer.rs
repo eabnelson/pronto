@@ -18,18 +18,9 @@ pub const MAX_ATTACHMENT_BYTES: usize = 50 * 1024 * 1024;
 pub enum UploadStatus {
     /// Reading local file bytes off disk / browser File handle (no network upload yet).
     Loading,
-    /// Staged locally in the draft; uploaded to Zo only when the user clicks Post.
+    /// Kept in the draft; sent to Zo only after the person selects Post.
     Staged,
-    Uploading,
-    Ready(String),
     Failed(String),
-}
-
-#[derive(Clone, Debug)]
-pub struct PendingPostSubmit {
-    pub space_id: String,
-    pub text: String,
-    pub widgets: Vec<WidgetDefinition>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,7 +52,6 @@ impl PendingAttachment {
     pub fn is_attachable(&self) -> bool {
         match &self.status {
             UploadStatus::Staged => self.source.is_some(),
-            UploadStatus::Ready(_) => true,
             _ => false,
         }
     }
@@ -197,7 +187,6 @@ pub struct ComposerState {
     pub from_share: bool,
     pub widget: Option<WidgetDraft>,
     pub attachments: Vec<PendingAttachment>,
-    pub pending_submit: Option<PendingPostSubmit>,
     pub drop_hover: bool,
     pub busy: bool,
     pub error: Option<String>,
@@ -216,7 +205,6 @@ impl ComposerState {
             from_share: false,
             widget: None,
             attachments: Vec::new(),
-            pending_submit: None,
             drop_hover: false,
             busy: false,
             error: None,
@@ -235,7 +223,6 @@ impl ComposerState {
             from_share: true,
             widget: None,
             attachments: Vec::new(),
-            pending_submit: None,
             drop_hover: false,
             busy: false,
             error: None,
@@ -254,7 +241,6 @@ impl ComposerState {
             from_share: false,
             widget: None,
             attachments: Vec::new(),
-            pending_submit: None,
             drop_hover: false,
             busy: false,
             error: None,
@@ -270,28 +256,12 @@ impl ComposerState {
             .any(|a| matches!(a.status, UploadStatus::Loading))
     }
 
-    pub fn is_uploading(&self) -> bool {
-        self.attachments
-            .iter()
-            .any(|a| matches!(a.status, UploadStatus::Uploading))
-    }
-
-    pub fn ready_artifact_ids(&self) -> Vec<String> {
-        self.attachments
-            .iter()
-            .filter_map(|a| match &a.status {
-                UploadStatus::Ready(id) => Some(id.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
     pub fn has_attachable_items(&self) -> bool {
         self.attachments.iter().any(|a| a.is_attachable())
     }
 
     pub fn can_submit(&self) -> bool {
-        if self.busy || self.is_loading_local() || self.is_uploading() {
+        if self.busy || self.is_loading_local() {
             return false;
         }
         !self.text.text.trim().is_empty()
@@ -1422,9 +1392,7 @@ pub fn parts(
     }
 
     let can = c.can_submit();
-    let submit_label = if c.is_uploading() {
-        "Uploading…"
-    } else if c.busy {
+    let submit_label = if c.busy {
         if is_edit { "Saving…" } else { "Posting…" }
     } else if c.is_loading_local() {
         "Loading…"
@@ -1579,17 +1547,12 @@ fn media_remove_overlay(att_id: u64, att_name: &str, busy: bool) -> El {
         )
 }
 
-/// Subtle bottom-left status pill shown on a photo/video preview only while uploading or on error.
+/// Subtle bottom-left status pill shown on a photo/video preview only while loading or on error.
 fn media_status_overlay(status: &UploadStatus, t: &Theme) -> Option<El> {
     let (label, bg, fg) = match status {
         UploadStatus::Loading => ("Loading…".to_owned(), Color::BLACK.alpha(0.66), Color::WHITE),
-        UploadStatus::Uploading => (
-            "Uploading…".to_owned(),
-            Color::BLACK.alpha(0.66),
-            Color::WHITE,
-        ),
         UploadStatus::Failed(err) => (err.clone(), t.danger.alpha(0.92), Color::WHITE),
-        UploadStatus::Staged | UploadStatus::Ready(_) => return None,
+        UploadStatus::Staged => return None,
     };
     Some(
         row()
@@ -1882,8 +1845,7 @@ fn composer_file_row(att: &PendingAttachment, busy: bool, t: &Theme) -> El {
     let att_id = att.id;
     let (status_text, status_color) = match &att.status {
         UploadStatus::Loading => ("Loading…".to_owned(), t.muted),
-        UploadStatus::Uploading => ("Uploading…".to_owned(), t.muted),
-        UploadStatus::Staged | UploadStatus::Ready(_) => (format_bytes(att.size), t.muted),
+        UploadStatus::Staged => (format_bytes(att.size), t.muted),
         UploadStatus::Failed(err) => (err.clone(), t.danger),
     };
     let glyph = if att.mime.starts_with("image/") {
@@ -2823,7 +2785,7 @@ pub fn cleanup_composer_attachments(s: &mut State) {
     }
 }
 
-fn cleanup_attachment_preview(s: &mut State, att: &PendingAttachment) {
+pub fn cleanup_attachment_preview(s: &mut State, att: &PendingAttachment) {
     if let Some(url) = &att.video_preview_url {
         crate::video::remove(s, url);
     }

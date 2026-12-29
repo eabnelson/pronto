@@ -108,6 +108,30 @@ fn interrupted_writes_recover_only_in_the_original_client_account_and_cloud() {
 }
 
 #[test]
+fn a_post_waits_for_its_files_before_it_can_be_sent() {
+    let mut client = Workspace::default();
+    client.reset(Some("ready".into()));
+    let id = client
+        .enqueue_uploading("Photos".into(), "home".into(), 2, &[])
+        .unwrap();
+    assert!(client.retry(&id).is_none());
+    for attempt in 1..=4 {
+        assert!(client.begin_upload(&id));
+        client.fail_upload(&id, "Offline".into(), true);
+        assert_eq!(client.submissions()[0].queued, attempt < 4);
+    }
+    // A refusal is never retried without the person asking.
+    client.fail_upload(&id, "Too large".into(), false);
+    assert!(client.queued_ids().is_empty());
+    assert!(client.finish_upload(&id, vec!["a".into(), "b".into()]));
+    assert!(!client.begin_upload(&id));
+    let body: Value =
+        serde_json::from_str(client.retry(&id).unwrap().body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["input"]["clientId"], id);
+    assert_eq!(body["input"]["artifactIds"], json!(["a", "b"]));
+}
+
+#[test]
 fn an_older_read_cannot_erase_a_newly_accepted_post() {
     let mut client = Workspace::default();
     client.reset(Some("ready".into()));

@@ -4,6 +4,7 @@
 
 #![deny(unsafe_code)]
 
+mod background;
 mod badge;
 mod display_link;
 mod retina;
@@ -11,6 +12,7 @@ mod scene;
 mod video;
 
 fn main() {
+    background::install();
     badge::install_badge_clear();
     display_link::install_common_modes_fix();
     retina::install_scale_sync();
