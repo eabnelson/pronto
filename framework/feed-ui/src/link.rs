@@ -1339,6 +1339,10 @@ fn show_preview(
     widgets: Vec<WidgetDefinition>,
     attachments: &[crate::composer::PendingAttachment],
 ) {
+    if s.net.is_some() {
+        // The clock last moved with the feed, which can be hours ago when the app was away.
+        s.now_ms = now_ms();
+    }
     let now = s.sample_timestamp();
     let replying_in = parent
         .as_deref()
