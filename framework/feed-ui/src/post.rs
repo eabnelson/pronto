@@ -630,6 +630,7 @@ fn post_text(src: &str, post: &Post, resources: &[&Reference], t: &Theme, focus:
     let targets: Vec<_> = resources.iter().map(|res| space_resource(res)).collect();
 
     Markdown::new(rendered)
+        .hard_breaks(true)
         .style(style)
         .link_style(move |url| {
             if url.starts_with("zofeed:") {
@@ -3031,5 +3032,37 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rt.presented(&format!("post/{post_id}/link/0")).is_some());
         assert!(rt.presented(&format!("post/{post_id}/link/0/quote")).is_some());
+    }
+
+    #[test]
+    fn single_newlines_in_post_text_render_on_separate_lines() {
+        let share_top = |body: &str| {
+            let mut state = crate::State::sample();
+            let feed = state.feed.as_mut().unwrap();
+            let mut post = feed.threads(None)[0].clone();
+            post.text = body.into();
+            post.references.clear();
+            post.artifacts.clear();
+            let id = post.id.clone();
+            feed.posts = vec![post];
+            let mut rt = rune::Runtime::new(
+                state,
+                crate::view,
+                (1280.0, 900.0),
+                rune::Env::new(true, 2.0),
+            );
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt.presented(&format!("post/{id}/share")).unwrap().0[1]
+        };
+
+        let single_line = share_top("New members: 1 New users: 8 Total users: 12");
+        let three_lines = share_top("New members: 1\nNew users: 8\nTotal users: 12");
+        // Two extra body lines (21 px each) push the action bar down by ~42 px.
+        assert!(
+            three_lines - single_line >= 36.0,
+            "expected three lines to push the action bar down: single={single_line}, multi={three_lines}"
+        );
     }
 }
