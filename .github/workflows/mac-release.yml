@@ -18,7 +18,7 @@ concurrency: mac-release
 jobs:
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     environment: release
     permissions:
@@ -53,6 +53,7 @@ jobs:
       - name: Build the Mac app and channel helper
         env:
           ZO_FEED_CODESIGN_IDENTITY: "-"
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           bun install --frozen-lockfile
           rustup toolchain install

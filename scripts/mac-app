@@ -44,6 +44,7 @@ fi
 CARGO_ARGS=(--manifest-path "$ROOT/Cargo.toml" -p zo-feed-mac --bin Pronto)
 [ "$PROFILE" = "release" ] && CARGO_ARGS+=(--release)
 
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 echo "Building zo-feed-mac ($PROFILE, $APP_NAME)..."
 cargo build "${CARGO_ARGS[@]}"
 
