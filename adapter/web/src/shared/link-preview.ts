@@ -4,6 +4,8 @@ export type LinkPreviewMetadata = {
   title: string;
   description?: string | undefined;
   image?: string | undefined;
+  imageWidth?: number | undefined;
+  imageHeight?: number | undefined;
   siteName?: string | undefined;
   kind?: "video" | "post" | "place" | undefined;
   author?: string | undefined;

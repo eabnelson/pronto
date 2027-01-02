@@ -2,6 +2,7 @@ import { lookup } from "node:dns/promises";
 import { createHash } from "node:crypto";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch } from "undici";
+import { sanitizeExternalText } from "@zo-feed/contracts/feed";
 import { linkPreviewFallback, youtubeVideoId, xPost, type LinkPreviewMetadata } from "../shared/link-preview";
 
 /**
@@ -135,11 +136,11 @@ function decodeEntities(value: string) {
 }
 
 function decode(value: string) {
-  return decodeEntities(value).replace(/\s+/g, " ").trim();
+  return sanitizeExternalText(decodeEntities(value)).replace(/\s+/g, " ").trim();
 }
 
 function decodeMultiline(value: string) {
-  return decodeEntities(value)
+  return sanitizeExternalText(decodeEntities(value), { multiline: true })
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => line.replace(/[ \t]+/g, " ").trim())
@@ -623,11 +624,94 @@ async function providerPreview(url: URL, signal: AbortSignal): Promise<ProviderR
   return undefined;
 }
 
-async function fetchFirstDataImage(urls: string[], signal: AbortSignal): Promise<string | undefined> {
+export function sniffImageDimensions(bytes: Uint8Array): { width: number; height: number } | undefined {
+  if (bytes.length < 10) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (
+    bytes.length >= 24 &&
+    view.getUint32(0) === 0x89504e47 &&
+    view.getUint32(4) === 0x0d0a1a0a &&
+    view.getUint32(12) === 0x49484452
+  ) {
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  }
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    const width = view.getUint16(6, true);
+    const height = view.getUint16(8, true);
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  }
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let at = 2;
+    while (at + 1 < bytes.length) {
+      if (bytes[at] !== 0xff) break;
+      let marker = bytes[at + 1]!;
+      while (marker === 0xff && at + 2 < bytes.length) {
+        at += 1;
+        marker = bytes[at + 1]!;
+      }
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+        at += 2;
+        continue;
+      }
+      if (at + 4 > bytes.length) break;
+      const length = view.getUint16(at + 2);
+      if (length < 2 || at + 2 + length > bytes.length) break;
+      if (
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        marker !== 0xc4 &&
+        marker !== 0xc8 &&
+        marker !== 0xcc &&
+        length >= 7 &&
+        at + 9 <= bytes.length
+      ) {
+        const height = view.getUint16(at + 5);
+        const width = view.getUint16(at + 7);
+        return width > 0 && height > 0 ? { width, height } : undefined;
+      }
+      at += 2 + length;
+    }
+    return undefined;
+  }
+  if (
+    bytes.length >= 30 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    const chunk = String.fromCharCode(bytes[12]!, bytes[13]!, bytes[14]!, bytes[15]!);
+    if (chunk === "VP8X") {
+      const width = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
+      const height = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
+      return { width, height };
+    }
+    if (chunk === "VP8L" && bytes[20] === 0x2f) {
+      const bits = view.getUint32(21, true);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8 " && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+      const width = view.getUint16(26, true) & 0x3fff;
+      const height = view.getUint16(28, true) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+  }
+  return undefined;
+}
+
+async function fetchFirstDataImage(
+  urls: string[],
+  signal: AbortSignal,
+): Promise<{ dataUrl: string; width?: number | undefined; height?: number | undefined } | undefined> {
   for (const imageUrl of urls) {
     try {
       const image = await readPublic(imageUrl, "image", signal);
-      return `data:${image.mime};base64,${image.bytes.toString("base64")}`;
+      const dims = sniffImageDimensions(image.bytes);
+      return {
+        dataUrl: `data:${image.mime};base64,${image.bytes.toString("base64")}`,
+        ...(dims ? { width: dims.width, height: dims.height } : {}),
+      };
     } catch {}
   }
   return undefined;
@@ -635,73 +719,84 @@ async function fetchFirstDataImage(urls: string[], signal: AbortSignal): Promise
 
 const cache = new Map<string, { expires: number; value: LinkPreview }>();
 const pending = new Map<string, Promise<LinkPreview>>();
+let activeFetches = 0;
 export async function getLinkPreview(value: string): Promise<LinkPreview> {
   const url = publicPreviewUrl(value).href,
     key = createHash("sha256").update(url).digest("hex");
   const saved = cache.get(key);
   if (saved && saved.expires > Date.now()) return saved.value;
-  if (pending.has(key)) return pending.get(key)!;
-  if (pending.size >= 12) return { ...linkPreviewFallback(url), unavailable: true };
-  const work = (async () => {
-    const signal = AbortSignal.timeout(8000);
-    let preview: LinkPreview = { ...linkPreviewFallback(url), unavailable: true };
-    let imageUrls: string[] = [];
-    let avatarUrls: string[] = [];
-    let provider: ProviderResult | undefined;
+  const inFlight = pending.get(key);
+  if (inFlight) return inFlight;
+  if (activeFetches >= 12) return { ...linkPreviewFallback(url), unavailable: true };
+  activeFetches += 1;
+  const work = (async (): Promise<LinkPreview> => {
     try {
-      provider = await providerPreview(new URL(url), signal);
-    } catch {}
-    if (provider) {
-      const { imageUrls: pImages = [], avatarUrls: pAvatars = [], ...metadata } = provider;
-      imageUrls = pImages;
-      avatarUrls = pAvatars;
-      preview = { ...preview, ...metadata, unavailable: false };
-    } else if (!xPost(new URL(url))) {
-      // X blocks HTML scraping with a JS/login shell, so skip wasting time scraping x.com HTML.
+      const signal = AbortSignal.timeout(8000);
+      let preview: LinkPreview = { ...linkPreviewFallback(url), unavailable: true };
+      let imageUrls: string[] = [];
+      let avatarUrls: string[] = [];
+      let provider: ProviderResult | undefined;
       try {
-        const page = await readPublic(url, "html", signal);
-        const {
-          imageUrl: parsedImage,
-          imageUrls: candidates,
-          ...metadata
-        } = parseOpenGraph(page.bytes.toString("utf8"), page.url);
-        const resolved = linkPreviewFallback(page.url);
-        const fallback = resolved.kind ? resolved : linkPreviewFallback(url);
-        const consentPage = fallback.kind && /^(Before you continue|Sign in|Log in)/i.test(metadata.title);
-        const genericTitle =
-          metadata.title === new URL(page.url).hostname ||
-          (fallback.kind && /^(Google Maps|Google|YouTube|X|Twitter)(?:\s*[-–|].*)?$/i.test(metadata.title));
-        preview = consentPage
-          ? { ...fallback, url, unavailable: true }
-          : {
-              ...fallback,
-              ...metadata,
-              url,
-              siteName: fallback.siteName ?? metadata.siteName,
-              unavailable: metadata.title === new URL(page.url).hostname && !metadata.description && !parsedImage,
-              title: genericTitle ? fallback.title : metadata.title,
-            };
-        imageUrls = consentPage ? [] : candidates;
+        provider = await providerPreview(new URL(url), signal);
       } catch {}
+      if (provider) {
+        const { imageUrls: pImages = [], avatarUrls: pAvatars = [], ...metadata } = provider;
+        imageUrls = pImages;
+        avatarUrls = pAvatars;
+        preview = { ...preview, ...metadata, unavailable: false };
+      } else if (!xPost(new URL(url))) {
+        // X blocks HTML scraping with a JS/login shell, so skip wasting time scraping x.com HTML.
+        try {
+          const page = await readPublic(url, "html", signal);
+          const {
+            imageUrl: parsedImage,
+            imageUrls: candidates,
+            ...metadata
+          } = parseOpenGraph(page.bytes.toString("utf8"), page.url);
+          const resolved = linkPreviewFallback(page.url);
+          const fallback = resolved.kind ? resolved : linkPreviewFallback(url);
+          const consentPage = fallback.kind && /^(Before you continue|Sign in|Log in)/i.test(metadata.title);
+          const genericTitle =
+            metadata.title === new URL(page.url).hostname ||
+            (fallback.kind && /^(Google Maps|Google|YouTube|X|Twitter)(?:\s*[-–|].*)?$/i.test(metadata.title));
+          preview = consentPage
+            ? { ...fallback, url, unavailable: true }
+            : {
+                ...fallback,
+                ...metadata,
+                url,
+                siteName: fallback.siteName ?? metadata.siteName,
+                unavailable: metadata.title === new URL(page.url).hostname && !metadata.description && !parsedImage,
+                title: genericTitle ? fallback.title : metadata.title,
+              };
+          imageUrls = consentPage ? [] : candidates;
+        } catch {}
+      }
+      const [imageData, avatarData] = await Promise.all([
+        imageUrls.length ? fetchFirstDataImage(imageUrls, signal) : Promise.resolve(undefined),
+        avatarUrls.length ? fetchFirstDataImage(avatarUrls, signal) : Promise.resolve(undefined),
+      ]);
+      if (imageData) {
+        preview.image = imageData.dataUrl;
+        if (imageData.width && imageData.height) {
+          preview.imageWidth = imageData.width;
+          preview.imageHeight = imageData.height;
+        }
+      }
+      if (avatarData) preview.authorAvatar = avatarData.dataUrl;
+      if (!preview.unavailable) {
+        if (!cache.has(key) && cache.size >= 40) cache.delete(cache.keys().next().value!);
+        cache.set(key, {
+          expires: Date.now() + (preview.description || preview.image ? 1800000 : 60000),
+          value: preview,
+        });
+      }
+      return preview;
+    } finally {
+      pending.delete(key);
+      activeFetches -= 1;
     }
-    const [imageData, avatarData] = await Promise.all([
-      imageUrls.length ? fetchFirstDataImage(imageUrls, signal) : Promise.resolve(undefined),
-      avatarUrls.length ? fetchFirstDataImage(avatarUrls, signal) : Promise.resolve(undefined),
-    ]);
-    if (imageData) preview.image = imageData;
-    if (avatarData) preview.authorAvatar = avatarData;
-    if (cache.size >= 40) cache.delete(cache.keys().next().value!);
-    if (!preview.unavailable)
-      cache.set(key, {
-        expires: Date.now() + (preview.description || preview.image ? 1800000 : 60000),
-        value: preview,
-      });
-    return preview;
   })();
   pending.set(key, work);
-  try {
-    return await work;
-  } finally {
-    pending.delete(key);
-  }
+  return work;
 }

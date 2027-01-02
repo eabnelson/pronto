@@ -479,6 +479,8 @@ pub struct Artifact {
     #[serde(default)]
     pub presentation: Option<MediaPresentation>,
     #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
     pub poster: Option<String>,
     #[serde(default)]
     pub link_url: Option<String>,
@@ -559,6 +561,25 @@ pub struct ThreadData {
     pub root: Post,
     #[serde(default)]
     pub replies: Vec<Post>,
+}
+
+/// A feed-level conversation stack for one root post.
+#[derive(Debug, Clone)]
+pub struct ConversationStack<'a> {
+    /// Consecutive oldest self-replies by the root author, rendered as continuations under one header.
+    pub run: Vec<&'a Post>,
+    /// 0–2 non-run replies previewed inline below the root/run (oldest first).
+    pub replies: Vec<&'a Post>,
+    /// Count of non-run replies collapsed behind the inline preview.
+    pub behind_count: usize,
+    /// Distinct participants from collapsed replies (newest first, up to 4) for the face pile.
+    pub behind_actors: Vec<&'a Actor>,
+}
+
+impl ConversationStack<'_> {
+    pub fn has_inline_replies(&self) -> bool {
+        !self.replies.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -862,8 +883,98 @@ impl FeedState {
             .iter()
             .filter(|p| p.root_id == root_id && p.id != root_id)
             .collect();
-        posts.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        posts.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
         posts
+    }
+
+    /// Groups a root post's visible replies into a feed conversation stack:
+    /// consecutive self-replies by the root author collapse into `run`; 1–2 other replies
+    /// display oldest-first; >2 show the newest reply (plus its immediate parent when replying
+    /// to another reply) with the remaining replies summarized in `behind_*`.
+    pub fn conversation_stack<'a>(&'a self, root: &'a Post) -> ConversationStack<'a> {
+        const MAX_RUN: usize = 20;
+        const MAX_BEHIND_ACTORS: usize = 4;
+
+        let all = self.replies(&root.id);
+        let mut run = Vec::new();
+        let mut run_ids = HashSet::new();
+        let mut tail_id = root.id.as_str();
+        let root_contributor = root.contributor(Some(self)).id.as_str();
+        while run.len() < MAX_RUN {
+            let next = all.iter().copied().find(|r| {
+                !run_ids.contains(r.id.as_str())
+                    && r.contributor(Some(self)).id == root_contributor
+                    && r.parent_id.as_deref().unwrap_or(&r.root_id) == tail_id
+            });
+            let Some(next) = next else { break };
+            run.push(next);
+            run_ids.insert(next.id.as_str());
+            tail_id = next.id.as_str();
+        }
+
+        let others: Vec<&Post> = all
+            .into_iter()
+            .filter(|r| !run_ids.contains(r.id.as_str()))
+            .collect();
+
+        let replies: Vec<&Post> = if others.len() <= 2 {
+            others.clone()
+        } else {
+            let newest = *others.last().unwrap();
+            let parent = newest
+                .parent_id
+                .as_deref()
+                .filter(|pid| *pid != root.id && !run_ids.contains(*pid))
+                .and_then(|pid| {
+                    others
+                        .iter()
+                        .copied()
+                        .find(|r| r.id == pid)
+                        .or_else(|| self.post(pid))
+                });
+            match parent {
+                Some(p) if p.id != newest.id => vec![p, newest],
+                _ => vec![newest],
+            }
+        };
+
+        let shown_ids: HashSet<&str> = replies.iter().map(|r| r.id.as_str()).collect();
+        let hidden: Vec<&Post> = others
+            .into_iter()
+            .filter(|r| !shown_ids.contains(r.id.as_str()))
+            .collect();
+        let mut behind_actors: Vec<&Actor> = Vec::new();
+        for reply in hidden.iter().rev() {
+            let actor = reply.contributor(Some(self));
+            if !behind_actors.iter().any(|a| a.id == actor.id) {
+                behind_actors.push(actor);
+                if behind_actors.len() >= MAX_BEHIND_ACTORS {
+                    break;
+                }
+            }
+        }
+        // Account for replies beyond the loaded feed slice when server count is higher.
+        let loaded_non_run = hidden.len() + replies.len();
+        let server_non_run = (root.replies as usize).saturating_sub(run.len());
+        let behind_count = hidden.len().max(server_non_run.saturating_sub(replies.len()));
+        if behind_count > 0 && behind_actors.is_empty() && loaded_non_run > 0 {
+            for reply in replies.iter().rev() {
+                let actor = reply.contributor(Some(self));
+                if !behind_actors.iter().any(|a| a.id == actor.id) {
+                    behind_actors.push(actor);
+                    if behind_actors.len() >= MAX_BEHIND_ACTORS {
+                        break;
+                    }
+                }
+            }
+        }
+
+        ConversationStack {
+            run,
+            replies,
+            behind_count,
+            behind_actors,
+        }
     }
 
     pub fn unread_notifications(&self) -> usize {
@@ -1043,5 +1154,43 @@ mod tests {
     fn initials() {
         let feed = FeedState::from_json(SAMPLE).unwrap();
         assert_eq!(feed.me.initials(), "AR");
+    }
+
+    #[test]
+    fn conversation_stack_merges_author_runs_and_keeps_parent_context() {
+        let mut feed = FeedState::from_json(SAMPLE).expect("sample");
+        let base = feed.posts[0].clone();
+        let other = feed
+            .actors
+            .iter()
+            .find(|a| a.kind == ActorKind::Person && a.id != base.author.id)
+            .cloned()
+            .unwrap_or_else(|| feed.me.clone());
+        let mk = |id: &str, parent: Option<&str>, author: &Actor, at: &str| {
+            let mut p = base.clone();
+            p.id = id.into();
+            p.root_id = "c_root".into();
+            p.parent_id = parent.map(str::to_owned);
+            p.author = author.clone();
+            p.created_at = at.into();
+            p
+        };
+        let root = mk("c_root", None, &base.author, "2026-01-01T00:00:00Z");
+        feed.posts = vec![
+            root.clone(),
+            mk("c_run", Some("c_root"), &base.author, "2026-01-01T00:01:00Z"),
+            mk("c_r1", Some("c_run"), &other, "2026-01-01T00:02:00Z"),
+            mk("c_r2", Some("c_r1"), &base.author, "2026-01-01T00:03:00Z"),
+            mk("c_r3", Some("c_r2"), &other, "2026-01-01T00:04:00Z"),
+            mk("c_r4", Some("c_r3"), &base.author, "2026-01-01T00:05:00Z"),
+        ];
+        let stack = feed.conversation_stack(&root);
+        assert_eq!(stack.run.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["c_run"]);
+        assert_eq!(
+            stack.replies.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["c_r3", "c_r4"]
+        );
+        assert_eq!(stack.behind_count, 2);
+        assert_eq!(stack.behind_actors.len(), 2);
     }
 }

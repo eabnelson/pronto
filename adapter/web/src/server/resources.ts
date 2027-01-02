@@ -100,20 +100,23 @@ type Folder = { id: string; name: string };
 const FOLDERS_TTL_MS = 60_000;
 /** How many folders are opened to look inside, past the top ones. */
 const FOLDERS_OPENED = 14;
-const folderLists = new Map<string, { at: number; folders: Promise<Folder[]> }>();
+const folderLists = new Map<string, { at: number; folders: Folder[] }>();
 
 /**
  * The Knowledge folders the person can see, two levels under each top folder.
  * Zo's search finds files, tasks and resources but no folders, so they are
  * listed and matched by name here. Remembered for a minute per person, under
- * a digest of their sign-in and never the sign-in itself.
+ * a digest of their sign-in and never the sign-in itself. Only settled,
+ * successful reads are cached so a transient error or stalled request never
+ * poisons later calls.
  */
-function knowledgeFolders(accessToken: string, workspaceId: string): Promise<Folder[]> {
+async function knowledgeFolders(accessToken: string, workspaceId: string): Promise<Folder[]> {
   const key = `${workspaceId}:${createHash("sha256").update(accessToken).digest("hex")}`;
   const now = Date.now();
   for (const [held, list] of folderLists) if (now - list.at > FOLDERS_TTL_MS) folderLists.delete(held);
   const kept = folderLists.get(key);
   if (kept) return kept.folders;
+  let failed = false;
   const inside = async (folderId: string | null): Promise<Folder[]> => {
     try {
       const page = await zoInvoke<{ entries?: ZoEntry[] }>(
@@ -127,16 +130,15 @@ function knowledgeFolders(accessToken: string, workspaceId: string): Promise<Fol
         entry.kind === "folder" && entry.folder ? [{ id: entry.folder.id, name: entry.folder.name }] : [],
       );
     } catch {
+      failed = true;
       return [];
     }
   };
-  const folders = (async () => {
-    // The top folders are Zo's own (the shared ones and the person's private one), so they are opened and not offered.
-    const first = (await Promise.all((await inside(null)).map((top) => inside(top.id)))).flat();
-    const second = (await Promise.all(first.slice(0, FOLDERS_OPENED).map((folder) => inside(folder.id)))).flat();
-    return [...new Map([...first, ...second].map((folder) => [folder.id, folder])).values()];
-  })();
-  folderLists.set(key, { at: now, folders });
+  // The top folders are Zo's own (the shared ones and the person's private one), so they are opened and not offered.
+  const first = (await Promise.all((await inside(null)).map((top) => inside(top.id)))).flat();
+  const second = (await Promise.all(first.slice(0, FOLDERS_OPENED).map((folder) => inside(folder.id)))).flat();
+  const folders = [...new Map([...first, ...second].map((folder) => [folder.id, folder])).values()];
+  if (!failed) folderLists.set(key, { at: Date.now(), folders });
   return folders;
 }
 
@@ -513,7 +515,7 @@ const SEEN_FRESH_MS = 60_000;
 const SEEN_KEPT_MS = 10 * 60_000;
 const SEEN_WAIT_MS = 6_000;
 const SEEN_HELD = 4_000;
-const seenByPerson = new Map<string, { at: number; refreshAt: number; value: Promise<Seen> }>();
+const seenByPerson = new Map<string, { at: number; refreshAt: number; value: Seen }>();
 
 /** One resource, asked for as the person. Never throws: Zo's no is `hidden`, no answer is `unknown`. */
 async function readSeen(
@@ -536,40 +538,39 @@ async function readSeen(
 
 /**
  * A resource as one person sees it, remembered for a minute. After that the
- * last answer is still given while Zo is asked again behind it, so a feed is
- * never held up by resources it has shown before.
+ * last settled answer is returned while Zo is asked again behind it, so a feed
+ * is never held up by resources it has shown before or by a stalled request.
  */
-function see(
+async function see(
   accessToken: string,
   personId: string,
   workspaceId: string,
   type: ZoResourceType,
   id: string,
   signal: AbortSignal,
-) {
+): Promise<Seen> {
   const key = `${workspaceId}:${personId}:${type}:${id}`;
   const now = Date.now();
   const held = seenByPerson.get(key);
   if (held && now - held.at < SEEN_KEPT_MS && (now < held.refreshAt || signal.aborted)) return held.value;
-  if (signal.aborted) return { state: "unknown" } as const;
-  const asked = readSeen(accessToken, workspaceId, type, id, signal);
-  const entry = { at: now, refreshAt: now + SEEN_FRESH_MS, value: asked };
+  if (signal.aborted) return { state: "unknown" };
   if (held && now - held.at < SEEN_KEPT_MS) {
     // A failed refresh must not extend the lifetime of the last known permissions.
-    held.refreshAt = entry.refreshAt;
-    void asked.then((answer) => {
-      if (answer.state !== "unknown" && seenByPerson.get(key) === held) seenByPerson.set(key, entry);
+    held.refreshAt = now + SEEN_FRESH_MS;
+    void readSeen(accessToken, workspaceId, type, id, signal).then((answer) => {
+      if (answer.state !== "unknown" && seenByPerson.get(key) === held) {
+        seenByPerson.set(key, { at: Date.now(), refreshAt: Date.now() + SEEN_FRESH_MS, value: answer });
+      }
     });
     return held.value;
   }
-  if (seenByPerson.size >= SEEN_HELD)
-    for (const old of [...seenByPerson.keys()].slice(0, 500)) seenByPerson.delete(old);
-  seenByPerson.set(key, entry);
-  // What Zo did not answer is asked again next time.
-  void asked.then((answer) => {
-    if (answer.state === "unknown" && seenByPerson.get(key) === entry) seenByPerson.delete(key);
-  });
-  return asked;
+  const answer = await readSeen(accessToken, workspaceId, type, id, signal);
+  if (answer.state !== "unknown") {
+    if (seenByPerson.size >= SEEN_HELD)
+      for (const old of [...seenByPerson.keys()].slice(0, 500)) seenByPerson.delete(old);
+    seenByPerson.set(key, { at: Date.now(), refreshAt: Date.now() + SEEN_FRESH_MS, value: answer });
+  }
+  return answer;
 }
 
 /** What the sample resources say about themselves in local mode. */

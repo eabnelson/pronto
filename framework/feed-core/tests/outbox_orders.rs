@@ -183,6 +183,7 @@ impl World {
         let ok = Reply {
             status: 200,
             token: None,
+            server_timing: None,
             body: json!({"ok":true,"value":{}}).to_string(),
         };
         let result = if answered {
@@ -263,6 +264,7 @@ impl World {
                 let reply = Reply {
                     status: 200,
                     token: None,
+                    server_timing: None,
                     body: json!({"ok":true,"digest":"one","value":{"data":data}}).to_string(),
                 };
                 self.state.apply(ticket, Ok(&reply), 0, false).unwrap();

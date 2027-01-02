@@ -6,3 +6,5 @@ export * from "./activity-notifications";
 export * from "./native-widgets";
 export * from "./actions/errors";
 export * from "./actions/input-issues";
+export * from "./text-hygiene";
+export * from "./gif";

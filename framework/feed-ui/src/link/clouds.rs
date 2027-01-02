@@ -130,6 +130,12 @@ pub(super) fn switch(s: &mut State, target: &str, now: i64, tx: &mut rune::Tx) -
             },
         });
     }
+    // Save/close any open composer modal BEFORE switching `net.client.id()` to the next Cloud
+    // so Cloud A's draft is never flushed into Cloud B's DraftStore.
+    s.close_modal();
+    let Some(net) = &mut s.net else {
+        return false;
+    };
     net.reset_workspace(Some(target.to_owned()));
     net.clouds.warming = false;
     net.clouds.confirmed = next.as_ref().map(|entry| entry.saved);

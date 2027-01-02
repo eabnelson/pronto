@@ -1712,13 +1712,24 @@ pub fn parts(
                         .map_or(&mut s.empty_edit, |c| &mut c.text)
                 })
                 .on_input_change(|s: &mut State, _| {
-                    if let Some(c) = &mut s.composer {
+                    let draft_save = if let Some(c) = &mut s.composer {
                         sync_suggestion_state(
                             &c.text,
                             &mut c.suggest_index,
                             &mut c.suggest_dismissed_start,
                             &mut c.suggest_last_query,
                         );
+                        match &c.mode {
+                            ComposerMode::New { space_id } => {
+                                Some((crate::drafts::post_key(space_id), c.text.text.clone()))
+                            }
+                            ComposerMode::Edit { .. } => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((key, body)) = draft_save {
+                        crate::drafts::set(s, key, &body);
                     }
                 })
                 .on_input_paste(handle_input_paste)
@@ -2765,13 +2776,19 @@ pub fn inline_reply_editor(
                             s.reply.as_mut().map_or(&mut s.empty_edit, |r| &mut r.text)
                         })
                         .on_input_change(|s: &mut State, _| {
-                            if let Some(r) = &mut s.reply {
+                            let draft_save = if let Some(r) = &mut s.reply {
                                 sync_suggestion_state(
                                     &r.text,
                                     &mut r.suggest_index,
                                     &mut r.suggest_dismissed_start,
                                     &mut r.suggest_last_query,
                                 );
+                                Some((crate::drafts::reply_key(&r.parent_id), r.text.text.clone()))
+                            } else {
+                                None
+                            };
+                            if let Some((key, body)) = draft_save {
+                                crate::drafts::set(s, key, &body);
                             }
                         })
                         .on_submit(|s: &mut State, _| {

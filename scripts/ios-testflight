@@ -13,7 +13,8 @@
 #   ASC_APP_ID            App Store Connect app ID (required)
 #   ASC_CONFIG            Env file with ASC_KEY_ID and ASC_ISSUER_ID
 #   PROVISIONING_PROFILE  Path to App Store Distribution .mobileprovision
-#   SHARE_PROVISIONING_PROFILE  App Store profile for the .share extension
+#   SHARE_PROVISIONING_PROFILE   App Store profile for the .share extension
+#   NOTIFY_PROVISIONING_PROFILE  App Store profile for the .notify extension
 #   SIGN_KEYCHAIN         Path to keychain containing the Apple Distribution identity
 #   SIGN_IDENTITY         Codesign identity SHA-1 or common name
 set -euo pipefail
@@ -111,6 +112,7 @@ PY
 }
 PROVISIONING_PROFILE="$(find_profile "$BUNDLE_ID" "${PROVISIONING_PROFILE:-}")"
 SHARE_PROFILE="$(find_profile "$BUNDLE_ID.share" "${SHARE_PROVISIONING_PROFILE:-}")"
+NOTIFY_PROFILE="$(find_profile "$BUNDLE_ID.notify" "${NOTIFY_PROVISIONING_PROFILE:-}")"
 
 # Query App Store Connect for the next available build number when not specified.
 if [ -z "$BUILD_NUMBER" ]; then
@@ -146,8 +148,39 @@ PROFILE_PLIST="$WORK/profile.plist"
 security cms -D -i "$PROVISIONING_PROFILE" > "$PROFILE_PLIST"
 APP_IDENTIFIER="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "$PROFILE_PLIST")"
 TEAM_IDENTIFIER="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.team-identifier" "$PROFILE_PLIST")"
+APS_ENVIRONMENT="$(/usr/libexec/PlistBuddy -c "Print :Entitlements:aps-environment" "$PROFILE_PLIST" 2>/dev/null || true)"
+APS_ENTITLEMENT_XML=""
+if [ -n "$APS_ENVIRONMENT" ]; then
+  APS_ENTITLEMENT_XML="    <key>aps-environment</key>
+    <string>${APS_ENVIRONMENT}</string>"
+fi
 ENTITLEMENTS="$WORK/entitlements.plist"
 cat >"$ENTITLEMENTS" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>application-identifier</key>
+    <string>${APP_IDENTIFIER}</string>
+${APS_ENTITLEMENT_XML}
+    <key>beta-reports-active</key>
+    <true/>
+    <key>com.apple.developer.team-identifier</key>
+    <string>${TEAM_IDENTIFIER}</string>
+    <key>get-task-allow</key>
+    <false/>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>${APP_IDENTIFIER}</string>
+    </array>
+</dict>
+</plist>
+EOF
+
+# Each extension has its own application identifier, shares the host's Keychain group,
+# and omits host-only entitlements such as `aps-environment`.
+EXT_BASE_ENTITLEMENTS="$WORK/ext-base-entitlements.plist"
+cat >"$EXT_BASE_ENTITLEMENTS" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -168,13 +201,19 @@ cat >"$ENTITLEMENTS" <<EOF
 </plist>
 EOF
 
-# The extension has its own application identifier and reads the host's Keychain group.
 security cms -D -i "$SHARE_PROFILE" > "$WORK/share-profile.plist"
 SHARE_IDENTIFIER="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$WORK/share-profile.plist")"
-[ "$SHARE_IDENTIFIER" = "$APP_IDENTIFIER.share" ] || { echo "Mismatched extension signing prefix." >&2; exit 1; }
+[ "$SHARE_IDENTIFIER" = "$APP_IDENTIFIER.share" ] || { echo "Mismatched share extension signing prefix." >&2; exit 1; }
 SHARE_ENTITLEMENTS="$WORK/share-entitlements.plist"
-cp "$ENTITLEMENTS" "$SHARE_ENTITLEMENTS"
+cp "$EXT_BASE_ENTITLEMENTS" "$SHARE_ENTITLEMENTS"
 /usr/libexec/PlistBuddy -c "Set :application-identifier $SHARE_IDENTIFIER" "$SHARE_ENTITLEMENTS"
+
+security cms -D -i "$NOTIFY_PROFILE" > "$WORK/notify-profile.plist"
+NOTIFY_IDENTIFIER="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$WORK/notify-profile.plist")"
+[ "$NOTIFY_IDENTIFIER" = "$APP_IDENTIFIER.notify" ] || { echo "Mismatched notify extension signing prefix." >&2; exit 1; }
+NOTIFY_ENTITLEMENTS="$WORK/notify-entitlements.plist"
+cp "$EXT_BASE_ENTITLEMENTS" "$NOTIFY_ENTITLEMENTS"
+/usr/libexec/PlistBuddy -c "Set :application-identifier $NOTIFY_IDENTIFIER" "$NOTIFY_ENTITLEMENTS"
 
 IPA_OUT="$ROOT/target/ios/testflight/Pronto-${MARKETING_VERSION}-${BUILD_NUMBER}.ipa"
 mkdir -p "$(dirname "$IPA_OUT")"
@@ -201,11 +240,17 @@ ZO_FEED_URL="$ORIGIN" "$ROOT/scripts/ios-app" "$ROOT/clients/pronto/ios" \
   "${KEYCHAIN_ARGS[@]}" \
   --share-profile "$SHARE_PROFILE" \
   --share-entitlements "$SHARE_ENTITLEMENTS" \
+  --notify-profile "$NOTIFY_PROFILE" \
+  --notify-entitlements "$NOTIFY_ENTITLEMENTS" \
   --ipa \
   --ipa-out "$IPA_OUT"
 
 unzip -Z1 "$IPA_OUT" | grep -Fx 'Payload/Pronto.app/PlugIns/ZoFeedShare.appex/embedded.mobileprovision' >/dev/null || {
   echo "The signed Share Extension is missing from the IPA." >&2
+  exit 1
+}
+unzip -Z1 "$IPA_OUT" | grep -Fx 'Payload/Pronto.app/PlugIns/ZoFeedNotify.appex/embedded.mobileprovision' >/dev/null || {
+  echo "The signed Notification Service Extension is missing from the IPA." >&2
   exit 1
 }
 

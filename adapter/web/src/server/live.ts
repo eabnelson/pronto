@@ -121,8 +121,8 @@ export function watch(workspaceId: string, host: string, idToken: string): () =>
 
 /** Reads change nothing, so they send no hint. The same test the workspace's server uses for a read. */
 const READ = /\.(read|list|search|get|bootstrap|people|suggest_space|target|grants)$/;
-/** Whether an action changes what others see. A draft and an upload are their author's alone until posted. */
+/** Whether an action changes what others see. Drafts, uploads, push devices, and read cursors are private. */
 export const changes = (actionId: unknown): boolean =>
   typeof actionId === "string" &&
   !READ.test(actionId) &&
-  !/^((studio|cloud)\.(draft|feed)|artifact\.upload)\./.test(actionId);
+  !/^((studio|cloud)\.(draft|feed|push|seen)|artifact\.upload)\./.test(actionId);

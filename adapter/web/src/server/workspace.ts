@@ -134,7 +134,7 @@ export type ActionRequest = {
   /** Sample mode only: which of the made-up people acts, so two of them can be tried against each other. */
   as?: unknown;
 };
-export type ActionReply = { status: number; body: unknown };
+export type ActionReply = { status: number; body: unknown; serverTiming?: string | undefined };
 
 /**
  * One action for a workspace, as the signed-in person. Most go straight to the
@@ -241,5 +241,6 @@ async function send(session: Session | null, workspaceId: string, request: Actio
   }
   const body: unknown = await response.json().catch(() => null);
   if (body === null) return refuse(502, "execution_failed", "The Cloud's server did not answer. Try again.");
-  return { status: response.status, body };
+  const serverTiming = response.headers.get("server-timing") ?? undefined;
+  return { status: response.status, body, ...(serverTiming ? { serverTiming } : {}) };
 }

@@ -26,6 +26,7 @@ mod tests {
             Reply {
                 status: 200,
                 token: None,
+                server_timing: None,
                 body: json!({"ok":true,"value":{"data":data}}).to_string(),
             }
         };
@@ -450,7 +451,128 @@ mod native {
                 writes.clear();
                 prune(&dir, 0);
                 let _ = fs::remove_file(dir.join("page-v1"));
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        if entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("zo-feed-last-v1-")
+                        {
+                            let _ = fs::remove_file(entry.path());
+                        }
+                    }
+                }
             }
+        }
+
+        fn last_cloud_locator(server: &Server) -> Option<(PathBuf, String, [u8; 32])> {
+            use sha2::{Digest, Sha256};
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let token = server.token.as_deref()?;
+            let dir = directory()?;
+            let mut h = DefaultHasher::new();
+            server.origin.hash(&mut h);
+            let path = dir.join(format!("zo-feed-last-v1-{:016x}", h.finish()));
+            let key: [u8; 32] = Sha256::new()
+                .chain_update(b"zo-feed-last-v1")
+                .chain_update(token.as_bytes())
+                .finalize()
+                .into();
+            Some((path, server.origin.clone(), key))
+        }
+
+        /// Remembers the last active `(person_id, workspace_id)` encrypted under the bearer token
+        /// so native cold launch can decrypt the startup snapshot and start `read_feed` in parallel
+        /// with `GET /api/session`. Serialized via `WRITES` so rapid switches and `Cache::clear()`
+        /// never race on the temp file or resurrect state after sign-out.
+        pub fn save_last_cloud(server: &Server, person_id: &str, workspace_id: &str) {
+            let Some((path, origin, key)) = Self::last_cloud_locator(server) else {
+                return;
+            };
+            let Ok(mut bytes) = serde_json::to_vec(&(person_id, workspace_id)) else {
+                return;
+            };
+            let version = Arc::new(());
+            let Ok(mut writes) = WRITES.lock() else {
+                return;
+            };
+            writes.insert(path.clone(), version.clone());
+            drop(writes);
+            std::thread::spawn(move || {
+                let mut nonce = [0u8; 12];
+                if getrandom::fill(&mut nonce).is_err() {
+                    return;
+                }
+                let Ok(unbound) = UnboundKey::new(&AES_256_GCM, &key) else {
+                    return;
+                };
+                let cipher = LessSafeKey::new(unbound);
+                if cipher
+                    .seal_in_place_append_tag(
+                        Nonce::assume_unique_for_key(nonce),
+                        Aad::from(origin.as_bytes()),
+                        &mut bytes,
+                    )
+                    .is_err()
+                {
+                    return;
+                }
+                let Ok(mut writes) = WRITES.lock() else {
+                    return;
+                };
+                if !writes
+                    .get(&path)
+                    .is_some_and(|current| Arc::ptr_eq(current, &version))
+                {
+                    return;
+                }
+                writes.remove(&path);
+                if let Some(dir) = path.parent()
+                    && fs::create_dir_all(dir).is_err()
+                {
+                    return;
+                }
+                let temp = path.with_extension(std::process::id().to_string());
+                if fs::write(&temp, [nonce.as_slice(), &bytes].concat()).is_ok() {
+                    let _ = fs::rename(temp, path);
+                }
+            });
+        }
+
+        /// Decrypts the last active `(person_id, workspace_id)` and (when fresh) its startup page
+        /// synchronously on the caller's background startup thread.
+        pub fn load_last_cloud_and_page(
+            server: &Server,
+            now: i64,
+        ) -> Option<(String, String, Option<FeedState>)> {
+            use sha2::{Digest, Sha256};
+            let (path, origin, key) = Self::last_cloud_locator(server)?;
+            let mut bytes = fs::read(&path).ok()?;
+            if bytes.len() <= 28 || bytes.len() > 4096 {
+                return None;
+            }
+            let (nonce, data) = bytes.split_at_mut_checked(12)?;
+            let cipher = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &key).ok()?);
+            let plain = cipher
+                .open_in_place(
+                    Nonce::try_assume_unique_for_key(nonce).ok()?,
+                    Aad::from(origin.as_bytes()),
+                    data,
+                )
+                .ok()?;
+            let (person_id, workspace_id): (String, String) = serde_json::from_slice(plain).ok()?;
+            let scope = serde_json::to_string(&(&server.origin, &person_id, &workspace_id)).ok()?;
+            let page_key: [u8; 32] = Sha256::new()
+                .chain_update(b"zo-feed-page-v1")
+                .chain_update(server.token.as_ref()?)
+                .finalize()
+                .into();
+            let cache = Cache {
+                scope,
+                key: page_key,
+            };
+            let page = cache.read(now);
+            Some((person_id, workspace_id, page))
         }
     }
 }

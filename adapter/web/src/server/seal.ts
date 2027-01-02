@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
 import { EncryptJWT, jwtDecrypt } from "jose";
 
+/** Whether the server has a valid 32+ character sealing secret configured. */
+export function hasSessionSecret(): boolean {
+  const secret = process.env.ZO_FEED_SESSION_SECRET;
+  return typeof secret === "string" && secret.length >= 32;
+}
+
 /** Values only this server can read back: the sign-in cookie, a pending sign-in, an app's sign-in. */
 function key(): Uint8Array {
   const secret = process.env.ZO_FEED_SESSION_SECRET;

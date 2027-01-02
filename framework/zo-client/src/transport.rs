@@ -26,6 +26,15 @@ static PICTURES: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
+#[cfg(not(target_arch = "wasm32"))]
+static MEDIA_DOWNLOAD: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(120)))
+        .max_redirects(3)
+        .build()
+        .into()
+});
+
 // Keep short requests independent of long-lived streams, media and uploads.
 // A stalled network must not create an unbounded number of sleeping threads.
 #[cfg(not(target_arch = "wasm32"))]
@@ -104,6 +113,11 @@ fn blocking(url: &str, request: &Request, token: Option<&str>) -> Result<Reply, 
         .get(crate::TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    let server_timing = response
+        .headers()
+        .get("server-timing")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let body = response
         .body_mut()
         .with_config()
@@ -114,6 +128,7 @@ fn blocking(url: &str, request: &Request, token: Option<&str>) -> Result<Reply, 
         status,
         body,
         token,
+        server_timing,
     })
 }
 
@@ -149,6 +164,12 @@ async fn fetch(url: &str, request: &Request) -> Result<Reply, String> {
         .dyn_into()
         .map_err(|_| "not a response".to_string())?;
     let status = response.status();
+    let server_timing = response
+        .headers()
+        .get("server-timing")
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty());
     let body = JsFuture::from(response.text().map_err(show)?)
         .await
         .map_err(show)?
@@ -158,6 +179,7 @@ async fn fetch(url: &str, request: &Request) -> Result<Reply, String> {
         status,
         body,
         token: None,
+        server_timing,
     })
 }
 
@@ -305,9 +327,78 @@ async fn fetch_put(url: &str, bytes: &[u8]) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type PictureDone = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
+
+#[cfg(not(target_arch = "wasm32"))]
+type PictureKey = (String, Option<String>);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct PictureJob {
+    key: PictureKey,
+    url: String,
+    auth: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static PICTURES_IN_FLIGHT: LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PictureKey, Vec<PictureDone>>>,
+> = LazyLock::new(Default::default);
+
+// Bounded worker pool for image downloads (matching `REQUESTS`), preventing unbounded OS thread
+// creation and TLS handshakes when scrolling quickly through media-heavy feeds.
+#[cfg(not(target_arch = "wasm32"))]
+static PICTURES_POOL: LazyLock<async_channel::Sender<PictureJob>> = LazyLock::new(|| {
+    let (tx, rx) = async_channel::bounded::<PictureJob>(128);
+    for _ in 0..6 {
+        let jobs = rx.clone();
+        if let Err(e) = std::thread::Builder::new()
+            .name("zo-feed-picture".into())
+            .spawn(move || {
+                while let Ok(job) = jobs.recv_blocking() {
+                    let result = (|| {
+                        let mut req = PICTURES.get(&job.url);
+                        if let Some(auth) = &job.auth {
+                            req = req.header("authorization", auth);
+                        }
+                        let mut response = req.call().map_err(|e| e.to_string())?;
+                        let status = response.status().as_u16();
+                        if !(200..300).contains(&status) {
+                            return Err(format!("HTTP {status}"));
+                        }
+                        response
+                            .body_mut()
+                            .with_config()
+                            .limit(12 * 1024 * 1024)
+                            .read_to_vec()
+                            .map_err(|e| e.to_string())
+                    })();
+                    let waiters = PICTURES_IN_FLIGHT
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&job.key)
+                        .unwrap_or_default();
+                    let count = waiters.len();
+                    for (idx, cb) in waiters.into_iter().enumerate() {
+                        if idx + 1 == count {
+                            cb(result);
+                            break;
+                        }
+                        cb(result.clone());
+                    }
+                }
+            })
+        {
+            eprintln!("zo-feed: couldn't start a picture worker: {e}");
+        }
+    }
+    tx
+});
+
 /// A picture's bytes (an avatar or attachment): at most 12 MB.
 /// Relative `/…` paths resolve against `server.origin` with the app's Bearer token;
-/// external `https://…` URLs never receive the app's token.
+/// external `https://…` URLs never receive the app's token. Concurrent requests for the same URL
+/// coalesce onto a single network fetch across a bounded worker pool.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_bytes(url: &str, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
     fetch_bytes_with_server(None, url, done);
@@ -338,26 +429,90 @@ pub fn fetch_bytes_with_server(
         done(Err("not https".to_string()));
         return;
     };
-    let work = move || {
-        let result = (|| {
-            let mut req = PICTURES.get(&resolved);
-            if let Some(auth) = &auth {
-                req = req.header("authorization", auth);
-            }
-            let mut response = req.call().map_err(|e| e.to_string())?;
-            response
-                .body_mut()
-                .with_config()
-                .limit(12 * 1024 * 1024)
-                .read_to_vec()
-                .map_err(|e| e.to_string())
-        })();
-        done(result);
+    let key: PictureKey = (resolved.clone(), auth.clone());
+    let enqueue = {
+        let mut inflight = PICTURES_IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiters) = inflight.get_mut(&key) {
+            waiters.push(Box::new(done));
+            false
+        } else {
+            inflight.insert(key.clone(), vec![Box::new(done)]);
+            true
+        }
     };
-    if let Err(e) = std::thread::Builder::new()
-        .name("zo-feed-picture".into())
-        .spawn(work)
+    if !enqueue {
+        return;
+    }
+    let job = PictureJob {
+        key: key.clone(),
+        url: resolved,
+        auth,
+    };
+    if PICTURES_POOL.try_send(job).is_err() {
+        let waiters = PICTURES_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key)
+            .unwrap_or_default();
+        for cb in waiters {
+            cb(Err("Picture queue unavailable.".into()));
+        }
+    }
+}
+
+/// Downloads a larger media file (e.g. animated GIF or video for clipboard copy) with a caller-
+/// supplied byte ceiling and longer timeout, running off the picture worker pool so big videos
+/// never stall feed image loads. Relative `/…` paths resolve against `server.origin` with Bearer auth.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_media_with_server(
+    server: Option<&Server>,
+    url: &str,
+    max_bytes: u64,
+    done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static,
+) {
+    let (resolved, auth) = if url.starts_with('/') {
+        let Some(server) = server else {
+            done(Err("no server for relative media".to_string()));
+            return;
+        };
+        if server.origin.is_empty() {
+            done(Err("no server origin".to_string()));
+            return;
+        }
+        (
+            format!("{}{}", server.origin, url),
+            server.token.as_ref().map(|t| format!("Bearer {t}")),
+        )
+    } else if url.starts_with("https://") {
+        (url.to_owned(), None)
+    } else {
+        done(Err("not https".to_string()));
+        return;
+    };
+    if std::thread::Builder::new()
+        .name("zo-feed-media".into())
+        .spawn(move || {
+            let result = (|| {
+                let mut req = MEDIA_DOWNLOAD.get(&resolved);
+                if let Some(auth) = &auth {
+                    req = req.header("authorization", auth);
+                }
+                let mut response = req.call().map_err(|e| e.to_string())?;
+                let status = response.status().as_u16();
+                if !(200..300).contains(&status) {
+                    return Err(format!("HTTP {status}"));
+                }
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(max_bytes)
+                    .read_to_vec()
+                    .map_err(|e| e.to_string())
+            })();
+            done(result);
+        })
+        .is_err()
     {
-        eprintln!("zo-feed: couldn't fetch a picture: {e}");
+        // Only runs if the OS refuses to spawn a thread; safe to drop.
     }
 }

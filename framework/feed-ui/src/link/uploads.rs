@@ -28,6 +28,7 @@ struct File {
     name: String,
     mime: String,
     bytes: Arc<[u8]>,
+    preview: Option<rune::Image>,
     /// The file's id once it is in the Cloud. A retry doesn't send it again.
     artifact: Option<String>,
 }
@@ -74,6 +75,7 @@ pub(crate) fn create_post(
                 name: file.name,
                 mime,
                 bytes: bytes.into(),
+                preview: file.preview,
                 artifact: None,
             })
         })
@@ -98,6 +100,10 @@ pub(crate) fn create_post(
 
 /// Sends whatever hasn't reached the Cloud yet. A no-op while the upload is running.
 pub(crate) fn start(s: &mut State, id: &str) {
+    let supports_thumbhash = s
+        .feed
+        .as_ref()
+        .is_some_and(|f| f.protocol.supports(feed_model::protocol::Feature::SealedPush));
     let Some(net) = &mut s.net else { return };
     let Some(job) = net.uploads.get_mut(id).filter(|job| !job.running) else {
         return;
@@ -115,10 +121,18 @@ pub(crate) fn start(s: &mut State, id: &str) {
         space: job.space.clone(),
         text: job.text.clone(),
         widgets: job.widgets.clone(),
+        supports_thumbhash,
         files: job
             .files
             .iter()
-            .map(|f| (f.name.clone(), f.mime.clone(), f.bytes.clone()))
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    f.mime.clone(),
+                    f.bytes.clone(),
+                    f.preview.clone(),
+                )
+            })
             .collect(),
         progress: Mutex::new(Progress {
             artifacts: job.files.iter().map(|f| f.artifact.clone()).collect(),
@@ -183,7 +197,9 @@ struct Batch {
     space: String,
     text: String,
     widgets: Vec<WidgetDefinition>,
-    files: Vec<(String, String, Arc<[u8]>)>,
+    /// Older Zo Clouds reject `th:` ThumbHash placeholders with HTTP 400; gate on protocol capability.
+    supports_thumbhash: bool,
+    files: Vec<(String, String, Arc<[u8]>, Option<rune::Image>)>,
     waiting: Vec<usize>,
     next: AtomicUsize,
     progress: Mutex<Progress>,
@@ -202,7 +218,7 @@ impl Batch {
         let Some(&index) = self.waiting.get(self.next.fetch_add(1, Ordering::Relaxed)) else {
             return;
         };
-        let (_, mime, bytes) = &self.files[index];
+        let (_, mime, bytes, _) = &self.files[index];
         if bytes.is_empty() {
             return self.landed(index, Err(Problem::Refused("That file is empty.".into())));
         }
@@ -228,11 +244,27 @@ impl Batch {
                 Ok(token) => self.renew(token),
                 Err(why) => return self.landed(index, Err(put_problem(why))),
             }
-            let request = feed_client::upload_complete_request(
+            // Compute image dimensions and (when supported by this Cloud) ThumbHash off the UI
+            // thread inside the background upload callback so submit never blocks main-thread rendering.
+            let media = self.files[index]
+                .3
+                .as_ref()
+                .filter(|p| p.is_ready())
+                .and_then(|p| p.to_rgba())
+                .map(|(width, height, rgba)| feed_client::UploadMediaMeta {
+                    width,
+                    height,
+                    placeholder: self
+                        .supports_thumbhash
+                        .then(|| crate::thumbhash::encode_rgba(width, height, &rgba))
+                        .flatten(),
+                });
+            let request = feed_client::upload_complete_request_with_media(
                 &self.workspace,
                 &self.space,
                 &intent,
                 &self.files[index].0,
+                media.as_ref(),
             );
             self.clone().send(request, move |reply| {
                 self.landed(
@@ -545,6 +577,7 @@ mod tests {
         let reply = Reply {
             status: 200,
             token: None,
+            server_timing: None,
             body: json!({"ok":true,"value":{}}).to_string(),
         };
         posted(&mut s, &id, vec!["a".into(), "b".into()], Ok(reply));
@@ -573,6 +606,7 @@ mod tests {
             name: "b.txt".into(),
             mime: "text/plain".into(),
             bytes: vec![66].into(),
+            preview: None,
             artifact: Some("file-b.txt".into()),
         });
         send_submission(&mut s, &id);

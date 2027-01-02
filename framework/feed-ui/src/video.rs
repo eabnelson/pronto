@@ -350,10 +350,11 @@ fn resolve_media_target(s: &State, raw_url: &str) -> Option<(String, Option<Stri
         let Some(net) = &s.net else {
             return Some((raw_url.to_owned(), None));
         };
+        let scoped = crate::photos::artifact_url_with_workspace(raw_url, net.client.id());
         let url = if net.server.origin.is_empty() {
-            raw_url.to_owned()
+            scoped
         } else {
-            format!("{}{}", net.server.origin, raw_url)
+            format!("{}{}", net.server.origin, scoped)
         };
         Some((url, net.server.token.clone()))
     } else {

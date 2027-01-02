@@ -45,6 +45,23 @@ pub fn post_card(
     replying_to: Option<&str>,
     in_space: bool,
 ) -> El {
+    post_card_with_run(s, post, &[], t, place, phone, rail, replying_to, in_space)
+}
+
+/// Renders a post card, optionally stacking consecutive self-replies (`run`) by the root author
+/// under the same avatar and header so multi-part updates read as one cohesive post.
+#[allow(clippy::too_many_arguments)]
+pub fn post_card_with_run(
+    s: &State,
+    post: &Post,
+    run: &[&Post],
+    t: &Theme,
+    place: Place,
+    phone: bool,
+    rail: ThreadRail,
+    replying_to: Option<&str>,
+    in_space: bool,
+) -> El {
     let posting = place == Place::Posting;
     let place = match place {
         Place::Posting if post.is_reply() => Place::Reply,
@@ -138,17 +155,7 @@ pub fn post_card(
         );
     }
     let mut body = col().grow(1.0).shrink().min_w(0.0);
-    let reply_label = replying_to.map(str::to_owned).or_else(|| {
-        if post.is_reply() && place == Place::Feed {
-            post.parent_id
-                .as_deref()
-                .and_then(|id| s.post(id))
-                .map(|p| p.byline(s.feed.as_ref()).to_owned())
-        } else {
-            None
-        }
-    });
-    if let Some(whom) = reply_label {
+    if let Some(whom) = replying_to {
         body = body.child(
             text(format!("Replying to {whom}"))
                 .font(t.ty.small)
@@ -159,6 +166,15 @@ pub fn post_card(
     body = body.child(heading.mb(3.0));
 
     body = body.child(post_content(s, post, t, place, phone));
+    for step in run {
+        body = body.child(
+            col()
+                .key(format!("post/{}/run/{}", post.id, step.id))
+                .w_full()
+                .mt(10.0)
+                .child(post_content(s, step, t, place, phone)),
+        );
+    }
     body = body.child(if posting {
         row()
             .key(format!("posting/{}", post.id))
@@ -365,13 +381,22 @@ pub fn post_content(s: &State, post: &Post, t: &Theme, place: Place, phone: bool
         .filter(|url| !s.photos_asked.contains(*url))
         .cloned()
         .collect();
-    if !images.is_empty() || (s.net.is_some() && !preview_links.is_empty()) {
+    let post_id_for_lookahead = post.id.clone();
+    let do_lookahead = place == Place::Feed && !post.is_reply();
+    let should_mount_media =
+        !images.is_empty() || (s.net.is_some() && !preview_links.is_empty()) || do_lookahead;
+    if should_mount_media {
+        // Including `images.len()` in the key ensures an image evicted from a still-mounted card
+        // transitions `0 -> N` and immediately re-fires `on_mount` to reload it.
         body = body.child(
-            el().key(format!("media/{}/{}", post.id, post.revision))
+            el().key(format!("media/{}/{}/{}", post.id, post.revision, images.len()))
                 .size(0.0, 0.0)
                 .on_mount(move |s: &mut State, _| {
                     for url in &images {
                         crate::photos::request(s, url);
+                    }
+                    if do_lookahead {
+                        crate::photos::prefetch_lookahead(s, &post_id_for_lookahead);
                     }
                     s.queue_link_previews(&preview_links);
                 }),
@@ -858,6 +883,7 @@ fn attachment_gallery(s: &State, items: &[&Artifact], t: &Theme) -> El {
                 url: a.url.clone(),
                 name: a.name.clone(),
                 is_video: false,
+                mime_type: a.mime_type.clone(),
                 poster: None,
             });
         } else if a.is_video() {
@@ -866,6 +892,7 @@ fn attachment_gallery(s: &State, items: &[&Artifact], t: &Theme) -> El {
                 url: a.url.clone(),
                 name: a.name.clone(),
                 is_video: true,
+                mime_type: a.mime_type.clone(),
                 poster: a.poster.clone(),
             });
         } else {
@@ -1054,6 +1081,7 @@ fn single_image_attachment(
     let ratio = image_aspect_ratio(s, a);
     let max_h = (440.0_f32 / ratio).clamp(180.0, 440.0);
     let items_clone = gallery_items.to_vec();
+    let copy_target = crate::media_copy::CopyTarget::from_artifact(a);
     let frame = row()
         .key(format!("att/{}", a.id))
         .w_full()
@@ -1072,6 +1100,9 @@ fn single_image_attachment(
                 items: items_clone.clone(),
                 index,
             });
+        })
+        .on_secondary_press(move |s: &mut State, press, tx| {
+            crate::media_copy::open_menu(s, copy_target.clone(), press, tx);
         });
     if let Some(photo) = s.photos.get(&a.url).filter(|p| p.size().is_some()) {
         frame.child(
@@ -1079,6 +1110,10 @@ fn single_image_attachment(
                 .h_full()
                 .pixels_fit(photo.pixels(), SurfaceFit::Fill),
         )
+    } else if let Some(ph) = a.placeholder.as_deref()
+        && let Some(pixels) = s.thumbhash_pixels(ph)
+    {
+        frame.child(el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fill))
     } else {
         frame.child(
             row()
@@ -1108,6 +1143,7 @@ fn image_tile(
     t: &Theme,
 ) -> El {
     let items_clone = gallery_items.to_vec();
+    let copy_target = crate::media_copy::CopyTarget::from_artifact(a);
     let mut tile = row()
         .key(format!("att/{}", a.id))
         .grow(1.0)
@@ -1125,6 +1161,9 @@ fn image_tile(
                 items: items_clone.clone(),
                 index,
             });
+        })
+        .on_secondary_press(move |s: &mut State, press, tx| {
+            crate::media_copy::open_menu(s, copy_target.clone(), press, tx);
         });
     if let Some(photo) = s.photos.get(&a.url).filter(|p| p.size().is_some()) {
         tile = tile.child(
@@ -1132,6 +1171,10 @@ fn image_tile(
                 .h_full()
                 .pixels_fit(photo.pixels(), SurfaceFit::Fill),
         );
+    } else if let Some(ph) = a.placeholder.as_deref()
+        && let Some(pixels) = s.thumbhash_pixels(ph)
+    {
+        tile = tile.child(el().w_full().h_full().pixels_fit(&pixels, SurfaceFit::Fill));
     } else {
         tile = tile.child(icon(&glyphs::IMAGE, 20.0).color(t.muted));
     }
@@ -1188,6 +1231,7 @@ fn video_attachment(
     let url = a.url.clone();
     let toggle_url = a.url.clone();
     let expand_items = gallery_items.to_vec();
+    let copy_target = crate::media_copy::CopyTarget::from_artifact(a);
 
     let mut frame = row()
         .key(format!("att/video/{}", a.id))
@@ -1208,6 +1252,9 @@ fn video_attachment(
         .focusable(true)
         .on_press(move |s: &mut State| {
             video::toggle_play(s, &toggle_url);
+        })
+        .on_secondary_press(move |s: &mut State, press, tx| {
+            crate::media_copy::open_menu(s, copy_target.clone(), press, tx);
         });
 
     if clip.is_none()
@@ -2269,6 +2316,8 @@ fn link_preview_card(
                 },
                 description: p.description.clone().filter(|d| !d.is_empty()),
                 image: p.image.clone().filter(|i| !i.is_empty()),
+                image_width: p.image_width,
+                image_height: p.image_height,
                 site_name: p
                     .site_name
                     .clone()
@@ -2369,34 +2418,66 @@ fn link_preview_card(
         .continuous_corners()
         .clip_rounded(13.0);
 
-    if let Some(img_url) = &meta.image
-        && let Some(photo) = s.photos.get(img_url).filter(|p| p.size().is_some())
-    {
-        let cover_h = if phone { 184.0 } else { 224.0 };
-        let mut cover = col()
-            .w_full()
-            .h(cover_h)
-            .fill(t.raised)
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-            .child(
-                el().w_full()
-                    .h_full()
-                    .pixels_fit(photo.pixels(), SurfaceFit::Fill),
-            );
-        if meta.kind.as_deref() == Some("video") {
-            cover = cover.child(
-                row().absolute(0.0, 0.0).w_full().h_full().center().child(
-                    row()
-                        .size(48.0, 48.0)
-                        .radius(24.0)
-                        .center()
-                        .fill(Color::BLACK.alpha(0.62))
-                        .border(1.0, Color::WHITE.alpha(0.22))
-                        .child(icon(&glyphs::PLAY, 20.0).color(Color::WHITE).ml(2.0)),
-                ),
+    if let Some(img_url) = &meta.image {
+        if !s.photos_asked.contains(img_url) {
+            let reload_url = img_url.clone();
+            inner = inner.child(
+                el().key(format!("lp-reload/{post_id}/{idx}"))
+                    .size(0.0, 0.0)
+                    .on_mount(move |s: &mut State, _| {
+                        crate::photos::request(s, &reload_url);
+                    }),
             );
         }
-        inner = inner.child(cover);
+        let cached = s.photos.get(img_url);
+        let photo = cached.filter(|p| p.size().is_some());
+        let failed = cached.is_some_and(|p| p.error().is_some());
+        let valid_dims = meta
+            .image_width
+            .zip(meta.image_height)
+            .filter(|(w, h)| *w > 0 && *h > 0);
+        let cover_h = if let Some((pw, ph)) =
+            valid_dims.or_else(|| photo.and_then(|p| p.size()).map(|[w, h]| (w, h)))
+        {
+            let card_w: f32 = if phone { 320.0 } else { 520.0 };
+            (card_w * (ph as f32 / pw as f32)).clamp(150.0, if phone { 210.0 } else { 260.0 })
+        } else if phone {
+            184.0
+        } else {
+            224.0
+        };
+        if photo.is_some() || (valid_dims.is_some() && !failed) {
+            let copy_target = crate::media_copy::CopyTarget::from_image_url(img_url, &meta.title);
+            let mut cover = col()
+                .w_full()
+                .h(cover_h)
+                .fill(t.raised)
+                .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+                .on_secondary_press(move |s: &mut State, press, tx| {
+                    crate::media_copy::open_menu(s, copy_target.clone(), press, tx);
+                });
+            if let Some(photo) = photo {
+                cover = cover.child(
+                    el().w_full()
+                        .h_full()
+                        .pixels_fit(photo.pixels(), SurfaceFit::Fill),
+                );
+            }
+            if meta.kind.as_deref() == Some("video") {
+                cover = cover.child(
+                    row().absolute(0.0, 0.0).w_full().h_full().center().child(
+                        row()
+                            .size(48.0, 48.0)
+                            .radius(24.0)
+                            .center()
+                            .fill(Color::BLACK.alpha(0.62))
+                            .border(1.0, Color::WHITE.alpha(0.22))
+                            .child(icon(&glyphs::PLAY, 20.0).color(Color::WHITE).ml(2.0)),
+                    ),
+                );
+            }
+            inner = inner.child(cover);
+        }
     }
 
     let site = meta.site_name.clone().unwrap_or_else(|| short.clone());
@@ -2553,6 +2634,23 @@ fn x_post_preview_card(
         .child(x_badge);
 
     let mut body = col().w_full().px(14.0).py(12.0).gap(9.0).child(header);
+    let reload_x_urls: Vec<String> = [meta.image.as_deref(), meta.author_avatar.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|u| !u.is_empty() && !s.photos_asked.contains(*u))
+        .map(str::to_owned)
+        .collect();
+    if !reload_x_urls.is_empty() {
+        body = body.child(
+            el().key(format!("xp-reload/{post_id}/{idx}/{}", reload_x_urls.len()))
+                .size(0.0, 0.0)
+                .on_mount(move |s: &mut State, _| {
+                    for url in &reload_x_urls {
+                        crate::photos::request(s, url);
+                    }
+                }),
+        );
+    }
 
     // Show a dedicated heading for X Articles (when title isn't the generic "Post by ...").
     let is_generic_title = meta.title.is_empty()
@@ -2612,8 +2710,13 @@ fn x_post_preview_card(
     {
         let inner_w: f32 = if phone { 300.0 } else { 490.0 };
         let max_h: f32 = if phone { 260.0 } else { 340.0 };
-        let media_h: f32 = match photo.size() {
-            Some([pw, ph]) if pw > 0 && ph > 0 => {
+        let media_h: f32 = match meta
+            .image_width
+            .zip(meta.image_height)
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .or_else(|| photo.size().map(|[w, h]| (w, h)))
+        {
+            Some((pw, ph)) if pw > 0 && ph > 0 => {
                 (inner_w * (ph as f32 / pw as f32)).clamp(150.0, max_h)
             }
             _ => {
@@ -2624,6 +2727,7 @@ fn x_post_preview_card(
                 }
             }
         };
+        let copy_target = crate::media_copy::CopyTarget::from_image_url(img_url, display_name);
         let mut media = col()
             .key(format!("post/{post_id}/link/{idx}/media"))
             .w_full()
@@ -2633,6 +2737,9 @@ fn x_post_preview_card(
             .clip_rounded(10.0)
             .fill(t.raised)
             .border(1.0, t.line)
+            .on_secondary_press(move |s: &mut State, press, tx| {
+                crate::media_copy::open_menu(s, copy_target.clone(), press, tx);
+            })
             .child(
                 el().w_full()
                     .h_full()

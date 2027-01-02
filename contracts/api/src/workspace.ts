@@ -12,6 +12,7 @@ export const workspaceProtocol = {
     "directoryDelta",
     "historyWindow",
     "typing",
+    "sealedPush",
   ],
 } as const;
 

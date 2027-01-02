@@ -48,6 +48,16 @@ pub enum Link {
 use feed_core::{Scope, Ticket, Workspace};
 use live::{AGENT_MS, BURST_MS, FALLBACK_MS};
 
+#[cfg(not(target_arch = "wasm32"))]
+struct PreflightFeed {
+    person_id: String,
+    workspace_id: String,
+    /// Set once `on_session` confirms `(person_id, workspace_id)` matches and claims the response.
+    ticket: Option<Ticket>,
+    /// Buffered if the speculative feed HTTP reply wins the race against `GET /api/session`.
+    reply: Option<Result<Reply, String>>,
+}
+
 /// Talking to the Zo Feed web app.
 pub struct Net {
     pub client: Workspace,
@@ -63,12 +73,15 @@ pub struct Net {
     pub handle: AppHandle<State>,
     pub server: Server,
     pub session: Option<Session>,
+    #[cfg(not(target_arch = "wasm32"))]
+    preflight: Option<PreflightFeed>,
     /// Invalidates callbacks from an earlier workspace or sign-in.
     pub(crate) generation: u64,
     /// Bumped by each server search.
     search_seq: u64,
     idle: Idle,
     stream_epoch: u64,
+    skip_open_refresh: bool,
     /// Optimistic actions in flight; local overrides stay until a read after them completes.
     pending_actions: usize,
     typing_sent: i64,
@@ -95,10 +108,13 @@ impl Net {
                 token: None,
             },
             session: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            preflight: None,
             generation: 0,
             search_seq: 0,
             idle: Idle::default(),
             stream_epoch: 0,
+            skip_open_refresh: false,
             pending_actions: 0,
             typing_sent: 0,
             typing_epoch: 0,
@@ -110,6 +126,10 @@ impl Net {
 
     fn reset_workspace(&mut self, id: Option<String>) {
         self.recovery = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.preflight = None;
+        }
         if let (Some(session), Some(id)) = (&self.session, &id) {
             self.client.connect(session, Some(id));
         } else {
@@ -119,10 +139,17 @@ impl Net {
         self.pages.clear();
         self.generation += 1;
         self.search_seq += 1;
+        self.idle.last_feed_read_ms = 0;
+        self.skip_open_refresh = false;
         self.pending_actions = 0;
         self.typing_sent = 0;
         self.refresh_after_page = false;
         self.typing_epoch += 1;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn preflight_workspace_id(&self) -> Option<&str> {
+        self.preflight.as_ref().map(|pf| pf.workspace_id.as_str())
     }
 
     fn cloud_handle(&self) -> CloudHandle {
@@ -173,19 +200,44 @@ pub fn start(s: &mut State) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let handle = net.handle.clone();
-        let service = keychain_service(&net.server.origin);
+        let origin = net.server.origin.clone();
+        let service = keychain_service(&origin);
+        let want_snapshot = s.layout.page == crate::HomePage::Latest;
         std::thread::spawn(move || {
             let token = rune::credentials::Credentials::system()
                 .read(&service)
                 .ok()
                 .flatten()
                 .and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
-            handle.update(move |s, _| {
+            let hinted = token.as_ref().and_then(|tok| {
+                let server = Server {
+                    origin: origin.clone(),
+                    token: Some(tok.clone()),
+                };
+                Cache::load_last_cloud_and_page(&server, now_ms())
+            });
+            handle.update(move |s, tx| {
                 let Some(net) = &mut s.net else { return };
                 match token {
                     Some(token) => {
                         net.server.token = Some(token);
                         read_session(s);
+                        if let Some((person_id, workspace_id, cached_feed)) = hinted {
+                            if want_snapshot
+                                && s.feed.is_none()
+                                && s.active_topic.is_none()
+                                && let Some(mut feed) = cached_feed
+                            {
+                                feed.infer_space_activity(None);
+                                s.feed = Some(feed);
+                                s.diagnostics.note_snapshot_painted(now_ms());
+                                crate::photos::want(s);
+                                tx.instant();
+                            }
+                            if want_snapshot && s.active_topic.is_none() {
+                                start_preflight_feed(s, person_id, workspace_id);
+                            }
+                        }
                     }
                     None => s.link = Link::SignedOut { problem: None },
                 }
@@ -224,6 +276,7 @@ pub(crate) fn select_workspace(s: &mut State, workspace_id: &str, tx: &mut Tx) -
     if !clouds::switch(s, workspace_id, now_ms(), tx) {
         return false;
     }
+    s.diagnostics.note_cloud_switch_start(now_ms());
     #[cfg(target_os = "ios")]
     s.services.sync_destinations(None);
     open_workspace(s);
@@ -239,6 +292,49 @@ pub fn recheck_setup(s: &mut State) {
 
 fn read_session(s: &mut State) {
     request_session(s, feed_client::session_request());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_preflight_feed(s: &mut State, person_id: String, workspace_id: String) {
+    let Some(net) = &mut s.net else { return };
+    let server = net.server.clone();
+    let handle = net.handle.clone();
+    let request = feed_client::feed_first(feed_client::feed_request(&workspace_id, None), false);
+    net.preflight = Some(PreflightFeed {
+        person_id,
+        workspace_id: workspace_id.clone(),
+        ticket: None,
+        reply: None,
+    });
+    s.diagnostics.note_feed_read_start(now_ms());
+    feed_client::send(&server, request, move |reply| {
+        handle.update_if(move |s, tx| {
+            let claimed = {
+                let Some(net) = &mut s.net else { return false };
+                let Some(pf) = net.preflight.as_mut() else {
+                    return false;
+                };
+                if pf.workspace_id != workspace_id {
+                    return false;
+                }
+                if let Some(ticket) = pf.ticket {
+                    net.preflight = None;
+                    Some(ticket)
+                } else {
+                    pf.reply = Some(reply);
+                    return false;
+                }
+            };
+            if let Some(ticket) = claimed {
+                if !s.net.as_ref().is_some_and(|n| n.client.is_current(ticket)) {
+                    return false;
+                }
+                on_feed(s, reply, ticket, tx);
+                return true;
+            }
+            false
+        });
+    });
 }
 
 fn request_session(s: &mut State, request: feed_client::Request) {
@@ -279,7 +375,8 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     if !session.signed_in {
         return signed_out(s, None);
     }
-    if net.session.is_some() {
+    let was_initial = net.session.is_none();
+    if !was_initial {
         // Re-authorizing can change the reader or remove a previously ready Cloud.
         net.clouds = Default::default();
         s.feed = None;
@@ -287,15 +384,52 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     }
     let Some(net) = &mut s.net else { return };
     let preferred = net.client.id().map(str::to_owned);
+    #[cfg(not(target_arch = "wasm32"))]
+    let preferred = preferred.or_else(|| {
+        let pf = net.preflight.as_ref()?;
+        let same_person = session
+            .person
+            .as_ref()
+            .is_some_and(|p| p.id == pf.person_id);
+        let ready = session
+            .workspaces
+            .iter()
+            .any(|w| w.ready && w.id == pf.workspace_id);
+        (same_person && ready).then(|| pf.workspace_id.clone())
+    });
     let chosen = net
         .client
         .connect(&session, preferred.as_deref())
         .map(str::to_owned);
+    #[cfg(not(target_arch = "wasm32"))]
+    let matched_preflight = {
+        let matched = net.preflight.as_ref().is_some_and(|pf| {
+            chosen.as_deref() == Some(pf.workspace_id.as_str())
+                && session
+                    .person
+                    .as_ref()
+                    .is_some_and(|p| p.id == pf.person_id)
+        });
+        if !matched {
+            net.preflight = None;
+            if s.link == Link::Connecting {
+                s.feed = None;
+            }
+        }
+        matched
+    };
+    #[cfg(target_arch = "wasm32")]
+    let matched_preflight = false;
     net.session = Some(session);
     net.pages.clear();
-    net.generation += 1;
+    if !(was_initial && matched_preflight) {
+        net.generation += 1;
+    }
     net.search_seq += 1;
     net.pending_actions = 0;
+    if !(was_initial && matched_preflight) {
+        clear_media(s);
+    }
     if chosen.is_none() {
         crate::desktop_notify::disconnect(s);
         #[cfg(target_os = "ios")]
@@ -306,11 +440,48 @@ fn on_session(s: &mut State, reply: Result<Reply, String>, tx: &mut Tx) {
     }
     tx.instant();
     open_workspace(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    finish_preflight_feed(s, tx);
     crate::desktop_notify::resume_click(s, tx);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn finish_preflight_feed(s: &mut State, tx: &mut Tx) {
+    let ready = {
+        let Some(net) = &mut s.net else { return };
+        let Some(pf) = net.preflight.as_mut() else {
+            return;
+        };
+        if pf.ticket.is_none() {
+            // `open_workspace -> read_feed` did not claim this preflight (e.g. a Topic was
+            // selected before session arrived). Drop it now so a stale preflight can never stall
+            // a later `read_feed`.
+            net.preflight = None;
+            None
+        } else if let (Some(ticket), Some(reply)) = (pf.ticket, pf.reply.take()) {
+            net.preflight = None;
+            Some((ticket, reply))
+        } else {
+            None
+        }
+    };
+    if let Some((ticket, reply)) = ready
+        && s.net.as_ref().is_some_and(|n| n.client.is_current(ticket))
+    {
+        on_feed(s, reply, ticket, tx);
+    }
+}
+
 fn open_workspace(s: &mut State) {
+    crate::drafts::open_workspace(s);
     let Some(net) = &mut s.net else { return };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let (Some(session), Some(workspace_id)) = (&net.session, net.client.id())
+        && let Some(person) = &session.person
+    {
+        Cache::save_last_cloud(&net.server, &person.id, workspace_id);
+    }
+    net.idle.last_interaction_ms = now_ms();
     crate::outbox::open(net, s.layout.name());
     if let Some(active) = crate::desktop_notify::is_active() {
         net.idle.blurred = !active;
@@ -337,6 +508,7 @@ fn open_workspace(s: &mut State) {
                 let mut feed = feed;
                 feed.infer_space_activity(None);
                 s.feed = Some(feed);
+                s.diagnostics.note_snapshot_painted(now_ms());
                 tx.instant();
                 notify_web_ready();
                 true
@@ -379,13 +551,26 @@ pub fn read_feed(s: &mut State) {
     let Some((ticket, request)) = net.client.read(scope, s.feed.as_ref(), now_ms()) else {
         return;
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.active_topic.is_none()
+        && s.layout.page == crate::HomePage::Latest
+        && let Some(pf) = net.preflight.as_mut()
+        && net.client.id() == Some(pf.workspace_id.as_str())
+        && pf.ticket.is_none()
+    {
+        // Attach this read ticket to the speculative feed fetch already in flight from cold start.
+        pf.ticket = Some(ticket);
+        return;
+    }
     let request = if s.feed.is_none() {
         feed_client::feed_first(request, false)
     } else {
         request
     };
     let handle = net.handle.clone();
-    feed_client::send(&net.server, request, move |reply| {
+    let server = net.server.clone();
+    s.diagnostics.note_feed_read_start(now_ms());
+    feed_client::send(&server, request, move |reply| {
         handle.update_if(move |s, tx| {
             if !s.net.as_ref().is_some_and(|n| n.client.is_current(ticket)) {
                 return false;
@@ -424,6 +609,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
             }
         }
     }
+    let server_timing = reply.as_ref().ok().and_then(|r| r.server_timing.clone());
     let Some(net) = &mut s.net else { return };
     let result = net.client.apply(
         ticket,
@@ -434,9 +620,13 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
     s.prune_previews();
     match result {
         Ok(state) => {
+            let now = now_ms();
+            s.diagnostics
+                .note_feed_read_done(now, server_timing.as_deref());
             let first = s.feed.is_none() || s.link != Link::Live;
             if let Some(net) = &mut s.net {
-                net.clouds.confirmed = Some(now_ms());
+                net.clouds.confirmed = Some(now);
+                net.idle.last_feed_read_ms = now;
             }
             if let Some(mut state) = state {
                 state.infer_space_activity(s.feed.as_ref());
@@ -461,6 +651,7 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
             s.now_ms = now_ms();
             s.link = Link::Live;
             crate::desktop_notify::sync(s);
+            crate::push::sync(s);
             if let Some(net) = &s.net {
                 for id in net.client.queued_ids() {
                     send_submission(s, &id);
@@ -484,10 +675,16 @@ fn on_feed(s: &mut State, reply: Result<Reply, String>, ticket: Ticket, tx: &mut
         Err(problem) => offline(s, &problem),
     }
     let Some(net) = &s.net else { return };
-    let delay = net
+    let mut delay = net
         .client
         .updates
         .delay(s.link == Link::Live, waiting_for_agent(s));
+    if net.idle.is_touch_idle(now_ms())
+        && !waiting_for_agent(s)
+        && !net.client.submissions().iter().any(|item| item.queued)
+    {
+        delay = delay.max(TOUCH_IDLE_POLL_MS);
+    }
     let delay = if net.client.submissions().iter().any(|item| item.queued) {
         delay.min(2_000)
     } else {
@@ -617,22 +814,51 @@ pub(crate) fn until_next_hour(now: i64) -> i64 {
     3_600_000 - now.rem_euclid(3_600_000)
 }
 
+/// How long the foreground window can go untouched before polling backs off.
+const TOUCH_IDLE_MS: i64 = 5 * 60 * 1000;
+/// Foreground polling interval while untouched beyond `TOUCH_IDLE_MS`.
+const TOUCH_IDLE_POLL_MS: i64 = 120_000;
+/// Focus flicks shorter than this skip an immediate redundant refresh when the feed is fresh.
+const TRANSIENT_BLUR_MS: i64 = 3_000;
+const FRESH_FEED_MS: i64 = 10_000;
+
 #[derive(Default)]
 struct Idle {
     blurred: bool,
     hidden: bool,
     next_check: Option<i64>,
+    blurred_at: Option<i64>,
+    last_interaction_ms: i64,
+    last_feed_read_ms: i64,
 }
 
 impl Idle {
     // Focus and visibility can arrive in either order.
-    fn transition(&mut self, now: i64) -> bool {
+    fn transition(&mut self, now: i64) -> Option<bool> {
         let idle = self.blurred || self.hidden;
         if idle == self.next_check.is_some() {
-            return false;
+            return None;
         }
-        self.next_check = idle.then(|| now + until_next_hour(now));
-        true
+        if idle {
+            self.blurred_at = Some(now);
+            self.next_check = Some(now + until_next_hour(now));
+            Some(false)
+        } else {
+            let transient = self
+                .blurred_at
+                .take()
+                .is_some_and(|at| (0..TRANSIENT_BLUR_MS).contains(&now.saturating_sub(at)))
+                && self.last_feed_read_ms > 0
+                && now.saturating_sub(self.last_feed_read_ms) < FRESH_FEED_MS;
+            self.next_check = None;
+            Some(!transient)
+        }
+    }
+
+    fn is_touch_idle(&self, now: i64) -> bool {
+        self.next_check.is_none()
+            && self.last_interaction_ms > 0
+            && now.saturating_sub(self.last_interaction_ms) >= TOUCH_IDLE_MS
     }
 
     fn defer(&mut self, now: i64) -> Option<i64> {
@@ -646,9 +872,28 @@ impl Idle {
     }
 }
 
+/// Records a real user interaction (navigation, keystroke, like, compose) and immediately wakes
+/// touch-idle polling if the window had been sitting untouched.
+pub(crate) fn note_interaction(s: &mut State) {
+    let now = now_ms();
+    let was_touch_idle = if let Some(net) = &mut s.net {
+        let idle = net.idle.is_touch_idle(now);
+        net.idle.last_interaction_ms = now;
+        idle
+    } else {
+        false
+    };
+    if was_touch_idle && matches!(s.link, Link::Live | Link::Offline(_)) {
+        schedule_refresh(s, BURST_MS);
+    }
+}
+
 pub(crate) fn focus(s: &mut State, focused: bool, _: &mut Tx) {
     if let Some(net) = &mut s.net {
         net.idle.blurred = !focused;
+        if focused {
+            net.idle.last_interaction_ms = now_ms();
+        }
         sync_activity(s);
     }
 }
@@ -656,13 +901,19 @@ pub(crate) fn focus(s: &mut State, focused: bool, _: &mut Tx) {
 pub(crate) fn visibility(s: &mut State, visible: bool, _: &mut Tx) {
     if let Some(net) = &mut s.net {
         net.idle.hidden = !visible;
+        if visible {
+            net.idle.last_interaction_ms = now_ms();
+        }
         sync_activity(s);
     }
 }
 
 fn sync_activity(s: &mut State) {
     let Some(net) = &mut s.net else { return };
-    if !net.idle.transition(now_ms()) || net.client.id().is_none() {
+    let Some(should_refresh) = net.idle.transition(now_ms()) else {
+        return;
+    };
+    if net.client.id().is_none() {
         return;
     }
     if net.idle.next_check.is_some() {
@@ -671,8 +922,11 @@ fn sync_activity(s: &mut State) {
         net.client.updates.connected = false;
         schedule_refresh(s, live::RECONCILE_MS);
     } else {
+        net.skip_open_refresh = !should_refresh;
         listen(net);
-        schedule_refresh(s, BURST_MS);
+        if should_refresh {
+            schedule_refresh(s, BURST_MS);
+        }
         #[cfg(target_os = "ios")]
         crate::shares::check(s);
     }
@@ -698,9 +952,12 @@ fn listen(net: &mut Net) {
                         net.server.token = Some(token);
                         save_token(net);
                     }
-                    // A write can land after the initial query starts and before
-                    // the stream is attached, even on a first connection.
-                    schedule_refresh(s, BURST_MS);
+                    // A write can land after the initial query starts and before the stream is
+                    // attached, unless we just returned from a brief (<3s) transient blur.
+                    let skip = std::mem::take(&mut net.skip_open_refresh);
+                    if !skip {
+                        schedule_refresh(s, BURST_MS);
+                    }
                 }
                 live::Event::Changed => schedule_refresh(s, BURST_MS),
                 live::Event::Typing => {
@@ -783,6 +1040,7 @@ fn offline(s: &mut State, problem: &Problem) {
     match problem {
         Problem::SignedOut => signed_out(s, Some("Your Zo sign-in ended. Sign in again.".into())),
         other => {
+            s.diagnostics.note_error(&other.to_string());
             s.link = Link::Offline(other.to_string());
             notify_web_ready();
         }
@@ -791,13 +1049,25 @@ fn offline(s: &mut State, problem: &Problem) {
 
 fn signed_out(s: &mut State, problem: Option<String>) {
     crate::desktop_notify::disconnect(s);
+    // Unregister push targets while `net.server.token` is still present, then clear Keychain.
+    crate::push::clear_on_sign_out(s);
+    // Drop open composer before `clouds::reset_view -> close_modal` so signed-out drafts are
+    // never saved back into memory or disk.
+    s.composer = None;
+    clouds::reset_view(s);
+    crate::drafts::clear_all(s);
     #[cfg(target_os = "ios")]
     {
         s.services.sync_destinations(None);
         crate::shares::clear();
     }
     Cache::clear();
+    feed_client::media_cache::clear_all();
     if let Some(net) = &mut s.net {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            net.preflight = None;
+        }
         crate::outbox::clear(net, s.layout.name());
         net.session = None;
         net.uploads.clear();
@@ -813,7 +1083,7 @@ fn signed_out(s: &mut State, problem: Option<String>) {
             });
         }
     }
-    clouds::reset_view(s);
+    clear_media(s);
     s.feed = None;
     s.link = Link::SignedOut { problem };
     notify_web_ready();
@@ -823,6 +1093,8 @@ fn clear_media(s: &mut State) {
     s.videos.clear();
     s.photos.clear();
     s.photos_asked.clear();
+    s.photo_lru.clear();
+    s.thumbhashes.borrow_mut().clear();
     s.decoding_photos.clear();
     s.link_previews.clear();
     s.link_preview_queue.clear();
@@ -887,6 +1159,14 @@ fn save_token(net: &Net) {
     let Some(token) = net.server.token.clone() else {
         return;
     };
+    // Keep the iOS lock-screen push token mirror and encrypted cold-start last-cloud hint
+    // re-keyed under the renewed token so hourly rotation never breaks cold starts or push media.
+    crate::push::sync_bearer_token(&net.server.origin, Some(&token));
+    if let (Some(session), Some(workspace_id)) = (&net.session, net.client.id())
+        && let Some(person) = &session.person
+    {
+        Cache::save_last_cloud(&net.server, &person.id, workspace_id);
+    }
     let service = keychain_service(&net.server.origin);
     std::thread::spawn(move || {
         if let Err(e) =
@@ -2278,15 +2558,15 @@ pub fn connect_channel_on_this_mac(s: &mut State, channel_id: &str, kind: &str) 
 #[test]
 fn idle_checks_align_and_resume_only_when_visible_and_focused() {
     let mut idle = Idle { blurred: true, ..Idle::default() };
-    assert!(idle.transition(3_599_000));
+    assert_eq!(idle.transition(3_599_000), Some(false));
     assert_eq!(idle.defer(3_599_500), Some(500));
     assert_eq!(idle.defer(3_600_000), None);
     assert_eq!(idle.next_check, Some(7_200_000));
     idle.hidden = true;
     idle.blurred = false;
-    assert!(!idle.transition(3_600_100));
+    assert_eq!(idle.transition(3_600_100), None);
     idle.hidden = false;
-    assert!(idle.transition(3_600_200));
+    assert_eq!(idle.transition(3_600_200), Some(true));
     assert_eq!(idle.defer(3_600_200), None);
 }
 
@@ -2385,6 +2665,7 @@ mod tests {
         let reply = Reply {
             status: 200,
             token: None,
+            server_timing: None,
             body: serde_json::json!({"ok":true,"value":{}}).to_string(),
         };
         client.complete(&id, Ok(&reply)).unwrap().unwrap();
@@ -2439,6 +2720,7 @@ mod tests {
         let reply = Reply {
             status: 200,
             token: None,
+            server_timing: None,
             body: serde_json::json!({"ok":true,"value":{"data":data}}).to_string(),
         };
         rt.update(move |s, tx| on_feed(s, Ok(reply), ticket, tx));

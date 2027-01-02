@@ -32,18 +32,11 @@ export interface GroupAdmin {
 
 const TTL_MS = 60_000;
 function cached<T>(read: () => Promise<T>): () => Promise<T> {
-  let at = 0;
-  let value: Promise<T> | null = null;
-  return () => {
-    if (!value || Date.now() - at > TTL_MS) {
-      at = Date.now();
-      const next = read();
-      value = next;
-      // A failed read is not kept, so the next call asks again.
-      next.catch(() => {
-        if (value === next) value = null;
-      });
-    }
+  let held: { at: number; value: T } | null = null;
+  return async () => {
+    if (held && Date.now() - held.at <= TTL_MS) return held.value;
+    const value = await read();
+    held = { at: Date.now(), value };
     return value;
   };
 }

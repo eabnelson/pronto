@@ -7,6 +7,7 @@ fn page() -> Reply {
     Reply {
         status: 200,
         token: None,
+        server_timing: None,
         body: json!({"ok":true,"digest":"one","value":{"data":data}}).to_string(),
     }
 }
@@ -99,6 +100,7 @@ fn interrupted_writes_recover_only_in_the_original_client_account_and_cloud() {
     let ack = Reply {
         status: 200,
         token: None,
+        server_timing: None,
         body: json!({"ok":true,"value":{}}).to_string(),
     };
     state.complete(&id, Ok(&ack)).unwrap().unwrap();
@@ -141,6 +143,7 @@ fn an_older_read_cannot_erase_a_newly_accepted_post() {
     let ack = Reply {
         status: 200,
         token: None,
+        server_timing: None,
         body: json!({"ok":true,"value":{}}).to_string(),
     };
     client.complete(&id, Ok(&ack)).unwrap().unwrap();

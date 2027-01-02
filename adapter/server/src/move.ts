@@ -234,7 +234,9 @@ export async function untouchedSinceCopy(from: Db, to: Db, sourceId: string): Pr
       sql: `select to_json(exists(select 1 from external_agent)
               or exists(select 1 from channel) or exists(select 1 from channel_contact)
               or exists(select 1 from space_site) or exists(select 1 from mcp_event)
-              or exists(select 1 from mcp_event_subscription))::text as data`,
+              or exists(select 1 from mcp_event_subscription)
+              or exists(select 1 from push_target)
+              or exists(select 1 from actor_seen))::text as data`,
     },
   ]);
   return now === recorded && extra === false;

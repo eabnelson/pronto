@@ -199,6 +199,9 @@ pub fn app(s: &State, cx: &mut Cx<State>, t: &Theme) -> El {
         }
         frame = frame.child(modals::overlay(s, feed, t, vp, composer_caret));
     }
+    if s.media_menu.is_some() {
+        frame = frame.child(crate::media_copy::overlay(s, t, vp));
+    }
     if let Some(notice) = &s.notice {
         frame = frame.child(toast(notice, t, width, top));
     }
@@ -4370,7 +4373,12 @@ fn status(
 
 /// Global keyboard shortcuts (window-wide capture, plus mirrored in macOS native menus).
 pub fn handle_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    crate::link::note_interaction(s);
     if ev.key == Key::Escape {
+        if s.media_menu.is_some() {
+            s.media_menu = None;
+            return true;
+        }
         if crate::composer::dismiss_active_suggestions(s) {
             return true;
         }

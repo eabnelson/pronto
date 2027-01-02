@@ -29,6 +29,9 @@
 #   --entitlements <path>         Entitlements plist passed to codesign
 #   --share-profile <path>        Profile for the .share extension
 #   --share-entitlements <path>   Signing entitlements for the .share extension
+#   --notify-profile <path>       Profile for the .notify Notification Service Extension
+#   --notify-entitlements <path>  Signing entitlements for the .notify extension
+#   --no-notify-extension         Skip bundling the Notification Service Extension
 #   --ipa                         Package Payload/<Name>.app into <out>/<Name>.ipa
 #   --ipa-out <path>              Package .ipa at explicit path (implies --ipa)
 #   --out <dir>                   Output directory (default: target/ios/<pkg>/<target>/<profile>)
@@ -64,6 +67,9 @@ SIGN_KEYCHAIN=""
 NO_SHARE_EXTENSION=0
 SHARE_PROFILE=""
 SHARE_ENTITLEMENTS=""
+NO_NOTIFY_EXTENSION=0
+NOTIFY_PROFILE=""
+NOTIFY_ENTITLEMENTS=""
 MAKE_IPA=0
 IPA_OUT=""
 OUT_DIR=""
@@ -81,7 +87,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -199,6 +205,11 @@ while [ "$#" -gt 0 ]; do
     --share-entitlements) shift; SHARE_ENTITLEMENTS="${1:?missing extension entitlements}" ;;
     --no-share-extension)
       NO_SHARE_EXTENSION=1
+      ;;
+    --notify-profile) shift; NOTIFY_PROFILE="${1:?missing notify extension profile}" ;;
+    --notify-entitlements) shift; NOTIFY_ENTITLEMENTS="${1:?missing notify extension entitlements}" ;;
+    --no-notify-extension)
+      NO_NOTIFY_EXTENSION=1
       ;;
     --ipa)
       MAKE_IPA=1
@@ -414,6 +425,7 @@ else
         <string>metal</string>'
   fi
 
+  APP_DEVICE_PLIST_FRAGMENT=""
   SDK_PLIST_FRAGMENT=""
   if [ "$IS_SIM" -eq 0 ] && command -v xcrun >/dev/null 2>&1; then
     SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)"
@@ -425,13 +437,13 @@ else
     XCODE_MIN="$(printf '%s' "$XCODE_VER_RAW" | cut -d. -f2)"
     [ -n "$XCODE_MIN" ] || XCODE_MIN="0"
     DT_XCODE="$(printf '%02d%d0' "${XCODE_MAJ:-0}" "${XCODE_MIN:-0}" 2>/dev/null || printf '1600')"
-    SDK_PLIST_FRAGMENT="    <key>ITSAppUsesNonExemptEncryption</key>
+    APP_DEVICE_PLIST_FRAGMENT="    <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
     <key>NSCameraUsageDescription</key>
     <string>Take a photo or video to attach to a Post.</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>Choose photos or videos to attach to a Post.</string>
-    <key>CFBundleSupportedPlatforms</key>
+    <string>Choose photos or videos to attach to a Post.</string>"
+    SDK_PLIST_FRAGMENT="    <key>CFBundleSupportedPlatforms</key>
     <array>
         <string>iPhoneOS</string>
     </array>
@@ -539,7 +551,16 @@ ${REQ_CAPS}
             </array>
         </dict>
     </array>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>remote-notification</string>
+    </array>
+    <key>NSUserActivityTypes</key>
+    <array>
+        <string>INSendMessageIntent</string>
+    </array>
 ${ICON_PLIST_FRAGMENT}
+${APP_DEVICE_PLIST_FRAGMENT}
 ${SDK_PLIST_FRAGMENT}
 </dict>
 </plist>
@@ -646,7 +667,9 @@ if [ "$NO_SHARE_EXTENSION" -eq 0 ] && [ -n "$CRATE_DIR" ] && [ -f "$CRATE_DIR/Sh
     <key>MinimumOSVersion</key>
     <string>${ESC_SHARE_MIN_OS}</string>
     <key>UIRequiredDeviceCapabilities</key>
-    <array><string>arm64</string></array>
+    <array>
+${REQ_CAPS}
+    </array>
     <key>UIDeviceFamily</key>
     <array><integer>1</integer><integer>2</integer></array>
 ${SDK_PLIST_FRAGMENT:-}
@@ -686,6 +709,118 @@ EOF
   fi
 fi
 
+NOTIFY_EXT_APPEX=""
+# Bundle NotificationServiceExtension on simulator builds automatically, or on device builds when
+# `--notify-profile` & `--notify-entitlements` (or `--no-sign`) are supplied.
+BUILD_NOTIFY=0
+if [ "$NO_NOTIFY_EXTENSION" -eq 0 ] && [ -n "$CRATE_DIR" ] && [ -f "$CRATE_DIR/NotifyExtension/NotificationService.swift" ]; then
+  if [ -n "$NOTIFY_PROFILE" ]; then
+    [ -f "$NOTIFY_PROFILE" ] || die "notify extension profile not found: $NOTIFY_PROFILE"
+  fi
+  if [ -n "$NOTIFY_ENTITLEMENTS" ]; then
+    [ -f "$NOTIFY_ENTITLEMENTS" ] || die "notify extension entitlements not found: $NOTIFY_ENTITLEMENTS"
+  fi
+  if [ "$IS_SIM" -eq 0 ] && [ "$NO_SIGN" -eq 0 ]; then
+    if [ -n "$NOTIFY_PROFILE" ] && [ -z "$NOTIFY_ENTITLEMENTS" ]; then
+      die "--notify-profile requires --notify-entitlements on device builds (or pass --no-notify-extension)"
+    fi
+    if [ -z "$NOTIFY_PROFILE" ] && [ -n "$NOTIFY_ENTITLEMENTS" ]; then
+      die "--notify-entitlements requires --notify-profile on device builds (or pass --no-notify-extension)"
+    fi
+  fi
+  if [ "$IS_SIM" -eq 1 ] || [ "$NO_SIGN" -eq 1 ] || { [ -n "$NOTIFY_PROFILE" ] && [ -n "$NOTIFY_ENTITLEMENTS" ]; }; then
+    BUILD_NOTIFY=1
+  fi
+fi
+if [ "$BUILD_NOTIFY" -eq 1 ]; then
+  NOTIFY_EXT_APPEX="$APP_DIR/PlugIns/ZoFeedNotify.appex"
+  mkdir -p "$NOTIFY_EXT_APPEX"
+  if [ "$IS_SIM" -eq 1 ]; then
+    NOTIFY_SDK_NAME="iphonesimulator"
+    NOTIFY_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+    if [ "$RUST_TARGET" = "x86_64-apple-ios-sim" ]; then
+      NOTIFY_TRIPLE="x86_64-apple-ios${DEPLOYMENT_TARGET}-simulator"
+    else
+      NOTIFY_TRIPLE="arm64-apple-ios${DEPLOYMENT_TARGET}-simulator"
+    fi
+  else
+    NOTIFY_SDK_NAME="iphoneos"
+    NOTIFY_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+    NOTIFY_TRIPLE="arm64-apple-ios${DEPLOYMENT_TARGET}"
+  fi
+  echo "Building Notification Service Extension ($NOTIFY_TRIPLE)..."
+  xcrun --sdk "$NOTIFY_SDK_NAME" swiftc \
+    -sdk "$NOTIFY_SDK" \
+    -target "$NOTIFY_TRIPLE" \
+    -application-extension \
+    -parse-as-library \
+    -module-name ZoFeedNotify \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -framework Foundation \
+    -framework UserNotifications \
+    -framework CryptoKit \
+    -framework Intents \
+    -framework Security \
+    "$CRATE_DIR"/NotifyExtension/*.swift \
+    -o "$NOTIFY_EXT_APPEX/ZoFeedNotify"
+  chmod +x "$NOTIFY_EXT_APPEX/ZoFeedNotify"
+
+  ESC_NOTIFY_BUNDLE_ID="$(xml_escape "${BUNDLE_ID}.notify")"
+  ESC_NOTIFY_DISPLAY="$(xml_escape "$DISPLAY_NAME")"
+  ESC_NOTIFY_VERSION="$(xml_escape "$APP_VERSION")"
+  ESC_NOTIFY_BUILD="$(xml_escape "$BUILD_NUMBER")"
+  ESC_NOTIFY_MIN_OS="$(xml_escape "$DEPLOYMENT_TARGET")"
+
+  cat >"$NOTIFY_EXT_APPEX/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>${ESC_NOTIFY_DISPLAY}</string>
+    <key>CFBundleExecutable</key>
+    <string>ZoFeedNotify</string>
+    <key>CFBundleIdentifier</key>
+    <string>${ESC_NOTIFY_BUNDLE_ID}</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>ZoFeedNotify</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${ESC_NOTIFY_VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${ESC_NOTIFY_BUILD}</string>
+    <key>MinimumOSVersion</key>
+    <string>${ESC_NOTIFY_MIN_OS}</string>
+    <key>UIRequiredDeviceCapabilities</key>
+    <array>
+${REQ_CAPS}
+    </array>
+    <key>UIDeviceFamily</key>
+    <array><integer>1</integer><integer>2</integer></array>
+${SDK_PLIST_FRAGMENT:-}
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.usernotifications.service</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>NotificationService</string>
+    </dict>
+</dict>
+</plist>
+EOF
+  if [ -n "$NOTIFY_PROFILE" ]; then
+    cp "$NOTIFY_PROFILE" "$NOTIFY_EXT_APPEX/embedded.mobileprovision"
+  fi
+  if command -v plutil >/dev/null 2>&1; then
+    plutil -lint "$NOTIFY_EXT_APPEX/Info.plist" >/dev/null
+  fi
+fi
+
 if [ "$NO_SIGN" -eq 0 ]; then
   if [ "$SIGN_SET" -eq 0 ] && [ "$IS_SIM" -eq 1 ]; then
     SIGN_IDENTITY="-"
@@ -702,7 +837,11 @@ if [ "$NO_SIGN" -eq 0 ]; then
     if [ -n "$ENTITLEMENTS" ]; then
       [ -f "$ENTITLEMENTS" ] || die "entitlements plist not found: $ENTITLEMENTS"
       SIGN_ARGS+=(--entitlements "$ENTITLEMENTS")
-    elif [ -n "$SHARE_EXT_APPEX" ] && [ "$IS_SIM" -eq 1 ]; then
+      if [ "$IS_SIM" -eq 1 ]; then
+        [ -n "$SHARE_ENTITLEMENTS" ] || SHARE_ENTITLEMENTS="$ENTITLEMENTS"
+        [ -n "$NOTIFY_ENTITLEMENTS" ] || NOTIFY_ENTITLEMENTS="$ENTITLEMENTS"
+      fi
+    elif { [ -n "$SHARE_EXT_APPEX" ] || [ -n "$NOTIFY_EXT_APPEX" ]; } && [ "$IS_SIM" -eq 1 ]; then
       AUTO_ENTITLEMENTS="$(mktemp "${TMPDIR:-/tmp}/rune-ios-entitlements.XXXXXX.plist")"
       CLEANUP_PATHS+=("$AUTO_ENTITLEMENTS")
       ESC_GROUP_ID="$(xml_escape "simulator.${BUNDLE_ID}")"
@@ -720,14 +859,22 @@ if [ "$NO_SIGN" -eq 0 ]; then
 EOF
       SIGN_ARGS+=(--entitlements "$AUTO_ENTITLEMENTS")
       SHARE_ENTITLEMENTS="$AUTO_ENTITLEMENTS"
+      NOTIFY_ENTITLEMENTS="$AUTO_ENTITLEMENTS"
     fi
     if [ -n "$SHARE_EXT_APPEX" ]; then
       if [ "$IS_SIM" -eq 0 ] && { [ -z "$SHARE_PROFILE" ] || [ -z "$SHARE_ENTITLEMENTS" ]; }; then
         die "Sign the extension with --share-profile and --share-entitlements, or use --no-share-extension"
       fi
-      if [ -n "$SHARE_ENTITLEMENTS" ]; then EXT_SIGN_ARGS+=(--entitlements "$SHARE_ENTITLEMENTS"); fi
-      codesign "${EXT_SIGN_ARGS[@]}" "$SHARE_EXT_APPEX"
+      SHARE_SIGN_ARGS=("${EXT_SIGN_ARGS[@]}")
+      if [ -n "$SHARE_ENTITLEMENTS" ]; then SHARE_SIGN_ARGS+=(--entitlements "$SHARE_ENTITLEMENTS"); fi
+      codesign "${SHARE_SIGN_ARGS[@]}" "$SHARE_EXT_APPEX"
       codesign --verify --strict "$SHARE_EXT_APPEX"
+    fi
+    if [ -n "$NOTIFY_EXT_APPEX" ]; then
+      NOTIFY_SIGN_ARGS=("${EXT_SIGN_ARGS[@]}")
+      if [ -n "$NOTIFY_ENTITLEMENTS" ]; then NOTIFY_SIGN_ARGS+=(--entitlements "$NOTIFY_ENTITLEMENTS"); fi
+      codesign "${NOTIFY_SIGN_ARGS[@]}" "$NOTIFY_EXT_APPEX"
+      codesign --verify --strict "$NOTIFY_EXT_APPEX"
     fi
     echo "Signing $APP_DIR..."
     codesign "${SIGN_ARGS[@]}" "$APP_DIR"

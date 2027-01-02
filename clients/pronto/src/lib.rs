@@ -3,7 +3,7 @@
 
 #[cfg(any(target_os = "macos", test))]
 mod app_icon;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 mod app_update;
 mod demo_live;
 mod loader;
@@ -31,6 +31,8 @@ struct Product {
     available_update: Option<app_update::AvailableUpdate>,
     #[cfg(any(target_os = "macos", test))]
     update_install: app_update::UpdateInstallState,
+    #[cfg(any(target_os = "ios", test))]
+    ios_update: Option<app_update::IosUpdate>,
     #[cfg(target_os = "macos")]
     tray: std::cell::OnceCell<Option<std::cell::RefCell<mac_tray::MacTray>>>,
 }
@@ -48,13 +50,15 @@ impl Default for Product {
             available_update: None,
             #[cfg(any(target_os = "macos", test))]
             update_install: Default::default(),
+            #[cfg(any(target_os = "ios", test))]
+            ios_update: None,
             #[cfg(target_os = "macos")]
             tray: Default::default(),
         }
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn product(state: &mut State) -> &mut Product {
     state
         .services_mut()
@@ -95,6 +99,10 @@ impl ClientServices for Product {
         #[cfg(target_os = "macos")]
         if state.origin().is_some() {
             app_update::check_for_updates(state);
+        }
+        #[cfg(target_os = "ios")]
+        if state.origin().is_some() {
+            app_update::check_for_ios_updates(state);
         }
     }
 

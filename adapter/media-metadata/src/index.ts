@@ -9,6 +9,7 @@
  * parts (see Part), so a caller can write a large file without holding it.
  */
 import { MediaMetadataError, startsWithText, text } from "./error";
+import { gifBudgetProblem, gifParts, MAX_GIF_PIXELS, MAX_GIF_SIDE } from "./gif";
 import { isoBmffPatches } from "./iso-bmff";
 import { jpegParts } from "./jpeg";
 import { isWholeFile, materialize, merged, partsFromPatches, partsLength, type Part, type Patch } from "./parts";
@@ -18,15 +19,16 @@ import { tiffPatches } from "./tiff";
 import { webpParts } from "./webp";
 
 export { MediaMetadataError } from "./error";
+export { gifBudgetProblem, MAX_GIF_PIXELS, MAX_GIF_SIDE } from "./gif";
 export { isRange, materialize, partsFromPatches, partsLength, type Part, type Patch } from "./parts";
 export { BufferedSource, bytesSource, type ByteSource, type ReadLimits } from "./source";
 
 /**
- * The formats whose metadata this removes. JPEG, PNG and WebP are rebuilt
+ * The formats whose metadata this removes. JPEG, PNG, GIF and WebP are rebuilt
  * without their metadata; TIFF and `iso-bmff` (MP4, QuickTime, M4A, HEIF
  * and AVIF) are edited in place, so they keep their length.
  */
-export type MediaFormat = "jpeg" | "png" | "webp" | "tiff" | "iso-bmff";
+export type MediaFormat = "jpeg" | "png" | "gif" | "webp" | "tiff" | "iso-bmff";
 
 /** How many leading bytes mediaFormat needs. */
 export const MEDIA_FORMAT_HEAD_BYTES = 16;
@@ -38,6 +40,7 @@ const QUICKTIME_FIRST_BOXES = new Set(["moov", "mdat", "wide", "free", "skip", "
 export function mediaFormat(head: Uint8Array): MediaFormat | undefined {
   if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return "jpeg";
   if (PNG_SIGNATURE.every((byte, index) => head[index] === byte)) return "png";
+  if (startsWithText(head, "GIF87a") || startsWithText(head, "GIF89a")) return "gif";
   if (startsWithText(head, "RIFF") && startsWithText(head, "WEBP", 8)) return "webp";
   if (startsWithText(head, "II") && (head[2] === 42 || head[2] === 43) && head[3] === 0) return "tiff";
   if (startsWithText(head, "MM") && head[2] === 0 && (head[3] === 42 || head[3] === 43)) return "tiff";
@@ -106,6 +109,8 @@ async function formatParts(
       return await jpegParts(source, jpegImageData);
     case "png":
       return await pngParts(source);
+    case "gif":
+      return await gifParts(source);
     case "webp":
       return await webpParts(source);
     case "tiff":

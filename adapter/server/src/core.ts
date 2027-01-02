@@ -2,6 +2,16 @@ import { ZO_TEXT_BLOCK_LIMIT } from "@zo-feed/contracts/zo";
 import { replyGuide, parseAgentReply } from "./agent-reply";
 import { liveList } from "./live-list";
 import {
+  allowedPushRelay,
+  deliverToRelay,
+  parseSealKey,
+  pushCollapseId,
+  sealPushNote,
+  type PushLevel,
+  type PushTargetRow,
+  type SealedPushNote,
+} from "./push";
+import {
   ACTIVITY_NOTIFICATIONS,
   STUDIO_AVATAR_PATH,
   workspaceProtocol,
@@ -9,10 +19,13 @@ import {
   actionNotFound,
   actionRefused,
   cloudActionSchemas,
+  gifBudgetProblem,
   nativeDefinitionChangeAllowed,
   nativeWidgetClosed,
   postBodyProjection,
   postRevisionConflict,
+  sanitizeExternalText,
+  sanitizePostText,
   spaceLevelAllows,
   strongestKind,
   type CloudActor,
@@ -355,11 +368,11 @@ const fileMediaSchema = z
       .min(0)
       .max(24 * 3_600_000)
       .optional(),
-    // A few hundred bytes: a blurred stand-in shown while the photo loads.
+    // Compact ThumbHash (`th:<base64url>`) or legacy tiny data URI shown while the photo loads.
     placeholder: z
       .string()
       .max(4000)
-      .regex(/^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/u)
+      .regex(/^(?:th:[A-Za-z0-9_-]{7,64}|data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+)$/u)
       .optional(),
   })
   .strict();
@@ -494,6 +507,8 @@ const contextSql = (channels: boolean, scoped: boolean) => `select json_build_ob
         from chat_presence where space_id = $1 and expires_at > now())`
     : "'[]'::json"},
   'turnsPending', exists(select 1 from agent_turn where status = 'running'),
+  'hasPushTargets', exists(select 1 from push_target),
+  'hasMcpSubs', exists(select 1 from mcp_event_subscription where expires_at > now()),
   'access', ${ACCESS_JSON},
   'spaces', (${SPACES_SQL}),
   'agents', (${EXTERNAL_AGENTS_SQL})
@@ -577,11 +592,14 @@ export function createServer(deps: {
   tags?: TagSource;
   /** Optional fetch implementation for MCP webhook delivery (injectable in tests). */
   webhookFetch?: typeof fetch;
+  /** Optional fetch implementation for sealed push relay delivery (injectable in tests). */
+  pushFetch?: typeof fetch;
   /** Allow http://localhost webhook URLs in tests only. */
   allowInsecureWebhookLocal?: boolean;
 }) {
   const { directory, config, agents, groups, files } = deps;
   const webhookFetch = deps.webhookFetch ?? fetch;
+  const pushFetch = deps.pushFetch ?? webhookFetch;
   const allowInsecureWebhookLocal = deps.allowInsecureWebhookLocal === true;
   const listeners = new Map<(mark: string) => void, string>();
   let localMark: string | undefined;
@@ -599,25 +617,29 @@ export function createServer(deps: {
   const tagsTtlMs = config.tagsTtlMs ?? TAGS_TTL_MS;
 
   type TagRead = { vocabulary: Vocabulary; read: boolean };
-  let tagCache: { at: number; value: Promise<TagRead> } | null = null;
+  let tagCache: { at: number; value: TagRead } | null = null;
   /**
    * The workspace's tags, remembered for a minute. `maxAgeMs` asks Zo sooner.
-   * A Zo that does not answer reads as no tags, with `read` false: Posts still
-   * show, each tag under the name it was kept with.
+   * Only settled results are cached so a stalled request never wedges later callers.
    */
-  const readTags = (maxAgeMs = tagsTtlMs): Promise<TagRead> => {
-    if (!tagCache || Date.now() - tagCache.at >= maxAgeMs) {
-      const value: Promise<TagRead> = (tagSource ? tagSource.list() : Promise.resolve([])).then(
-        (tags) => ({ vocabulary: vocabularyOf(tags), read: true }),
-        (error: unknown) => {
-          console.error("workspace tags not read", error instanceof Error ? error.message : error);
-          if (tagCache?.value === value) tagCache.at = Date.now() - tagsTtlMs + Math.min(TAGS_RETRY_MS, tagsTtlMs);
-          return { vocabulary: NO_TAGS, read: false };
-        },
-      );
-      tagCache = { at: Date.now(), value };
+  const readTags = async (maxAgeMs = tagsTtlMs): Promise<TagRead> => {
+    if (tagCache && Date.now() - tagCache.at < maxAgeMs) return tagCache.value;
+    const startedAt = Date.now();
+    try {
+      const tags = tagSource ? await tagSource.list() : [];
+      const result: TagRead = { vocabulary: vocabularyOf(tags), read: true };
+      if (!tagCache || startedAt >= tagCache.at || !tagCache.value.read) {
+        tagCache = { at: Date.now(), value: result };
+      }
+      return result;
+    } catch (error) {
+      console.error("workspace tags not read", error instanceof Error ? error.message : error);
+      const fallback: TagRead = { vocabulary: NO_TAGS, read: false };
+      if (!tagCache || (!tagCache.value.read && startedAt >= tagCache.at)) {
+        tagCache = { at: Date.now() - tagsTtlMs + Math.min(TAGS_RETRY_MS, tagsTtlMs), value: fallback };
+      }
+      return tagCache?.value.read ? tagCache.value : fallback;
     }
-    return tagCache.value;
   };
   /** The tags, asked for again when `words` holds one that is not among them yet. */
   const tagsKnowing = async (words: readonly string[]): Promise<TagRead> => {
@@ -640,7 +662,7 @@ export function createServer(deps: {
         { sql: contextSql(includeChannels, !!scopeId), params: scopeId ? [scopeId] : [] },
         ...(cached ? [] : [{ sql: REFERENCES_SQL }]),
       ]);
-    const [{ revision, typing, turnsPending, relays, access, spaces, agents }, refs] = (await query(channels).catch((error) => {
+    const [{ revision, typing, turnsPending, hasPushTargets, hasMcpSubs, relays, access, spaces, agents }, refs] = (await query(channels).catch((error) => {
       if (!channels || !(error instanceof SqlError)) throw error;
       return query(false); // Optional relay data should never block the feed.
     })) as [
@@ -648,6 +670,8 @@ export function createServer(deps: {
         revision: string;
         typing: Typing;
         turnsPending: boolean;
+        hasPushTargets: boolean;
+        hasMcpSubs: boolean;
         relays?: RelayState;
         access: Access;
         spaces: SpaceSnapshot[];
@@ -661,6 +685,8 @@ export function createServer(deps: {
       revision: channels && !relays ? null : revision,
       typing,
       turnsPending,
+      hasPushTargets,
+      hasMcpSubs,
       relays,
       spaces: spaces.map(({ picture, ...space }) =>
         withReferenced({
@@ -690,6 +716,8 @@ export function createServer(deps: {
     revision: string | null;
     typing: Typing;
     turnsPending: boolean;
+    hasPushTargets: boolean;
+    hasMcpSubs: boolean;
     relays: RelayState | undefined;
     caller: Caller;
     dir: DirectoryState;
@@ -889,6 +917,8 @@ export function createServer(deps: {
       revision: initialSpaces.revision,
       typing: initialSpaces.typing.filter(({ id }) => id !== caller.id),
       turnsPending: initialSpaces.turnsPending,
+      hasPushTargets: initialSpaces.hasPushTargets,
+      hasMcpSubs: initialSpaces.hasMcpSubs,
       relays: initialSpaces.relays,
       tags: tags.vocabulary,
       caller,
@@ -1288,9 +1318,289 @@ export function createServer(deps: {
           params: [JSON.stringify(rows), event.actorId, event.spaceId, event.postId],
         },
       ]);
+      if (ctx.hasPushTargets) {
+        await withPushTimeout(dispatchPushNotifications(ctx, event, rows));
+      }
     } catch (error) {
       console.error("people not notified", error instanceof Error ? error.message : error);
     }
+  }
+
+  async function withPushTimeout(work: Promise<unknown>, ms = 2_500): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ms);
+    });
+    try {
+      await Promise.race([work.catch(() => undefined), timeout]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function pruneGonePushHandles(gone: readonly string[]) {
+    if (!gone.length) return;
+    await deps.db
+      .run([
+        {
+          sql: `delete from push_target where handle = any($1::text[])`,
+          params: [gone],
+        },
+      ])
+      .catch(() => undefined);
+  }
+
+  async function dispatchPushNotifications(
+    ctx: Context,
+    event: { actorId: string; spaceId: string; postId: string | null },
+    rows: readonly { id: string; recipient: string; kind: FeedNotificationKind }[],
+  ) {
+    const recipientIds = [...new Set(rows.map((r) => r.recipient))];
+    if (!recipientIds.length) return;
+    const [targets, postRow] = (await deps.db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object(
+                'device_id', device_id, 'actor_id', actor_id, 'relay_url', relay_url,
+                'handle', handle, 'seal_key', seal_key, 'timezone', timezone, 'level', level
+              )), '[]')::text as data
+              from push_target where actor_id = any($1::text[]) and level <> 'off'`,
+        params: [recipientIds],
+      },
+      event.postId
+        ? {
+            sql: `select json_build_object('root_id', coalesce(root_id, id), 'text', text, 'refs', refs)::text as data
+                  from post where id = $1`,
+            params: [event.postId],
+          }
+        : { sql: `select null::text as data` },
+    ])) as [PushTargetRow[], { root_id: string; text: string; refs: StoredRef[] | null } | null];
+    if (!targets.length) return;
+    const kindByRecipient = new Map(rows.map((r) => [r.recipient, r.kind]));
+    const actor = ctx.actors.get(event.actorId) ?? ctx.unseen.get(event.actorId);
+    const space = ctx.spaces.find((s) => s.id === event.spaceId);
+    const excerpt = postRow ? excerptOf(ctx, postRow.text, postRow.refs ?? []) : null;
+    const byRelay = new Map<string, Array<{ handle: string; sealed: string; collapse?: string }>>();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hourBucket = String(Math.floor(nowSec / 3600));
+    for (const target of targets) {
+      const nKind = kindByRecipient.get(target.actor_id);
+      if (!nKind) continue;
+      if (target.level === "mentions" && nKind === "post.created") continue;
+      const validRelay = allowedPushRelay(target.relay_url, {
+        allowInsecureLocal: allowInsecureWebhookLocal,
+      });
+      if (!validRelay) continue;
+      const pushKind: SealedPushNote["kind"] =
+        nKind === "post.mention"
+          ? "mention"
+          : nKind === "post.reply"
+            ? actor?.kind === "agent"
+              ? "agent"
+              : "reply"
+            : nKind === "space.added"
+              ? "space"
+              : nKind === "post.decided"
+                ? "decision"
+                : "post";
+      const fallbackText =
+        nKind === "space.added"
+          ? space
+            ? `Added you to ${space.name}.`
+            : "Added you to a Space."
+          : nKind === "post.decided"
+            ? "Updated a decision."
+            : null;
+      const note: SealedPushNote = {
+        v: 1,
+        kind: pushKind,
+        workspaceId: config.workspaceId,
+        spaceId: event.spaceId,
+        spaceName: space?.name ?? null,
+        postId: event.postId,
+        threadId: postRow?.root_id ?? event.postId,
+        actorName: actor?.name ?? null,
+        text: excerpt ? excerpt.body.slice(0, 280) : fallbackText,
+        time: nowSec,
+      };
+      const sealed = sealPushNote(note, target.seal_key);
+      const entry = {
+        handle: target.handle,
+        sealed,
+        ...(nKind === "post.created" ? { collapse: pushCollapseId(target.handle, hourBucket) } : {}),
+      };
+      const bucket = byRelay.get(validRelay) ?? [];
+      bucket.push(entry);
+      byRelay.set(validRelay, bucket);
+    }
+    for (const [relayUrl, notes] of byRelay) {
+      const result = await deliverToRelay(relayUrl, "/api/push/send", notes, pushFetch, 2_500);
+      await pruneGonePushHandles(result.gone);
+    }
+  }
+
+  async function dispatchQuietSeen(actorId: string, seenTimeSec: number, excludeDeviceId?: string) {
+    const [targets] = (await deps.db.run([
+      {
+        sql: `select coalesce(json_agg(json_build_object(
+                'device_id', device_id, 'actor_id', actor_id, 'relay_url', relay_url,
+                'handle', handle, 'seal_key', seal_key, 'timezone', timezone, 'level', level
+              )), '[]')::text as data
+              from push_target where actor_id = $1 and ($2::text is null or device_id <> $2)`,
+        params: [actorId, excludeDeviceId ?? null],
+      },
+    ])) as [PushTargetRow[]];
+    if (!targets.length) return;
+    const byRelay = new Map<string, Array<{ handle: string; sealed: string }>>();
+    for (const target of targets) {
+      const validRelay = allowedPushRelay(target.relay_url, {
+        allowInsecureLocal: allowInsecureWebhookLocal,
+      });
+      if (!validRelay) continue;
+      const sealed = sealPushNote(
+        { v: 1, kind: "seen", workspaceId: config.workspaceId, time: seenTimeSec },
+        target.seal_key,
+      );
+      const list = byRelay.get(validRelay) ?? [];
+      list.push({ handle: target.handle, sealed });
+      byRelay.set(validRelay, list);
+    }
+    for (const [relayUrl, notes] of byRelay) {
+      const result = await deliverToRelay(relayUrl, "/api/push/quiet", notes, pushFetch, 2_500);
+      await pruneGonePushHandles(result.gone);
+    }
+  }
+
+  const MAX_PUSH_DEVICES_PER_ACTOR = 16;
+
+  async function registerPushTarget(ctx: Context, raw: Record<string, unknown>) {
+    if (ctx.caller.kind !== "person") throw actionRefused("Push notifications are for people.");
+    const deviceId = typeof raw.deviceId === "string" ? raw.deviceId.trim() : "";
+    const handle = typeof raw.handle === "string" ? raw.handle.trim() : "";
+    const sealKey = typeof raw.sealKey === "string" ? raw.sealKey.trim() : "";
+    const rawRelay = typeof raw.relayUrl === "string" ? raw.relayUrl.trim() : "";
+    const timezone = typeof raw.timezone === "string" && raw.timezone.trim().length <= 64 ? raw.timezone.trim() : "UTC";
+    const level: PushLevel = raw.level === "all" || raw.level === "off" ? raw.level : "mentions";
+    if (!deviceId || deviceId.length > 128) throw actionRefused("Missing device identifier.");
+    if (!handle || handle.length < 16 || handle.length > 2048) throw actionRefused("Invalid push handle.");
+    if (!parseSealKey(sealKey)) throw actionRefused("Invalid push seal key.");
+    const relayUrl = allowedPushRelay(rawRelay, {
+      allowInsecureLocal: allowInsecureWebhookLocal,
+    });
+    if (!relayUrl) throw actionRefused("That push relay is not allowed by this Cloud.");
+    await deps.db.run([
+      {
+        sql: `delete from push_target where handle = $1 and actor_id = $2 and device_id <> $3`,
+        params: [handle, ctx.caller.id, deviceId],
+      },
+      {
+        sql: `insert into push_target (actor_id, device_id, relay_url, handle, seal_key, timezone, level, updated_at)
+              values ($1, $2, $3, $4, $5, $6, $7, now())
+              on conflict (actor_id, device_id) do update set
+                relay_url = excluded.relay_url,
+                handle = excluded.handle,
+                seal_key = excluded.seal_key,
+                timezone = excluded.timezone,
+                level = excluded.level,
+                updated_at = now()`,
+        params: [ctx.caller.id, deviceId, relayUrl, handle, sealKey.replace(/^0x/i, "").toLowerCase(), timezone, level],
+      },
+      {
+        sql: `delete from push_target
+              where actor_id = $1
+                and device_id not in (
+                  select device_id from push_target
+                  where actor_id = $1
+                  order by updated_at desc, device_id desc
+                  limit $2
+                )`,
+        params: [ctx.caller.id, MAX_PUSH_DEVICES_PER_ACTOR],
+      },
+    ]);
+    return { registered: true, deviceId, level };
+  }
+
+  async function unregisterPushTarget(ctx: Context, raw: Record<string, unknown>) {
+    const deviceId = typeof raw.deviceId === "string" ? raw.deviceId.trim() : "";
+    if (!deviceId) throw actionRefused("Missing device identifier.");
+    await deps.db.run([
+      {
+        sql: `delete from push_target where device_id = $1 and actor_id = $2`,
+        params: [deviceId, ctx.caller.id],
+      },
+    ]);
+    return { unregistered: true };
+  }
+
+  async function testPushTarget(ctx: Context, raw: Record<string, unknown>) {
+    const deviceId = typeof raw.deviceId === "string" ? raw.deviceId.trim() : "";
+    if (!deviceId) throw actionRefused("Missing device identifier.");
+    const [target] = (await deps.db.run([
+      {
+        sql: `select json_build_object(
+                'device_id', device_id, 'actor_id', actor_id, 'relay_url', relay_url,
+                'handle', handle, 'seal_key', seal_key, 'timezone', timezone, 'level', level
+              )::text as data from push_target where device_id = $1 and actor_id = $2`,
+        params: [deviceId, ctx.caller.id],
+      },
+    ])) as [PushTargetRow | null];
+    if (!target) throw actionNotFound("No push registration for this device.");
+    const validRelay = allowedPushRelay(target.relay_url, {
+      allowInsecureLocal: allowInsecureWebhookLocal,
+    });
+    if (!validRelay) throw actionRefused("That push relay is not allowed by this Cloud.");
+    const sealed = sealPushNote(
+      {
+        v: 1,
+        kind: "test",
+        workspaceId: config.workspaceId,
+        actorName: ctx.me.name,
+        text: "Push notifications are working.",
+        time: Math.floor(Date.now() / 1000),
+      },
+      target.seal_key,
+    );
+    const outcome = await deliverToRelay(validRelay, "/api/push/send", [{ handle: target.handle, sealed }], pushFetch);
+    await pruneGonePushHandles(outcome.gone);
+    if (outcome.gone.includes(target.handle)) {
+      const reason = outcome.failed.find((f) => f.handle === target.handle)?.reason ?? "unknown-handle";
+      return { result: "gone", reason };
+    }
+    const failure = outcome.failed.find((f) => f.handle === target.handle);
+    if (failure) return { result: "failed", reason: failure.reason };
+    return { result: "sent" };
+  }
+
+  async function updateSeenCursor(ctx: Context, raw: Record<string, unknown>) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const clampSec = (v: unknown) => {
+      if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
+      const secs = v > 1_000_000_000_000 ? Math.floor(v / 1000) : Math.floor(v);
+      return Math.min(secs, nowSec);
+    };
+    const seenPostSec = clampSec(raw.seenPostAt);
+    const seenActivitySec = clampSec(raw.seenActivityAt);
+    const deviceId = typeof raw.deviceId === "string" ? raw.deviceId.trim() : undefined;
+    if (seenPostSec === null && seenActivitySec === null) return { updated: false };
+    await deps.db.run([
+      {
+        sql: `insert into actor_seen (actor_id, seen_post_at, seen_activity_at, updated_at)
+              values (
+                $1,
+                case when $2::bigint is not null then to_timestamp($2::bigint) else null end,
+                case when $3::bigint is not null then to_timestamp($3::bigint) else null end,
+                now()
+              )
+              on conflict (actor_id) do update set
+                seen_post_at = greatest(actor_seen.seen_post_at, excluded.seen_post_at),
+                seen_activity_at = greatest(actor_seen.seen_activity_at, excluded.seen_activity_at),
+                updated_at = now()`,
+        params: [ctx.caller.id, seenPostSec, seenActivitySec],
+      },
+    ]);
+    if (seenActivitySec !== null && ctx.hasPushTargets) {
+      await withPushTimeout(dispatchQuietSeen(ctx.caller.id, seenActivitySec, deviceId));
+    }
+    return { updated: true };
   }
 
   /**
@@ -1430,6 +1740,9 @@ export function createServer(deps: {
         params: [ctx.caller.id, input.notificationId ?? null],
       },
     ]);
+    if (ctx.hasPushTargets) {
+      await withPushTimeout(dispatchQuietSeen(ctx.caller.id, Math.floor(Date.now() / 1000)));
+    }
     return { read: true };
   }
 
@@ -1618,12 +1931,20 @@ export function createServer(deps: {
     artifactIds?: string[] | undefined;
     widgets?: NativeWidgetDefinition[] | undefined;
   }) {
-    let given = input.body ?? null;
+    const rawText = sanitizePostText(input.text);
+    let given = input.body
+      ? {
+          ...input.body,
+          parts: input.body.parts.map((part) =>
+            part.kind === "text" ? { ...part, text: sanitizePostText(part.text) } : part,
+          ),
+        }
+      : null;
     if (given?.parts.some((part) => part.kind === "custom_widget")) throw unavailable("Apps in a Post");
     const extra = input.widgets ?? [];
     // The short form: the text, then the widgets under it.
-    if (!given && extra.length && input.text.trim())
-      given = { version: 1, parts: [{ id: "text", kind: "text", text: input.text }] };
+    if (!given && extra.length && rawText.trim())
+      given = { version: 1, parts: [{ id: "text", kind: "text", text: rawText }] };
     const placed = placeWidgets(given, extra);
     const body = placed.body;
     const widgetIds = new Set([...placed.kept, ...placed.made.map((widget) => widget.id)]);
@@ -1632,7 +1953,7 @@ export function createServer(deps: {
       ...new Set((projection ? projection.artifactIds : (input.artifactIds ?? [])).filter((id) => !widgetIds.has(id))),
     ];
     if (fileIds.length && !files) throw unavailable("Attaching files");
-    const text = projection ? projection.text : input.text;
+    const text = sanitizePostText(projection ? projection.text : rawText);
     if (!text.trim() && !fileIds.length && !widgetIds.size) throw actionRefused("Write something to post.");
     return { text, body, fileIds, made: placed.made, kept: placed.kept };
   }
@@ -1687,6 +2008,7 @@ export function createServer(deps: {
     attach?: { postId: string; position: number },
   ): Promise<{ artifactId: string; name: string; mimeType: string; size: number } | null> {
     if (!files || att.bytes.length === 0 || att.bytes.length > MAX_FILE_BYTES) return null;
+    if (gifBudgetProblem(att.bytes) !== null) return null;
     const id = crypto.randomUUID();
     const mimeType =
       (att.mimeType ?? "application/octet-stream").split(";")[0]?.trim().toLowerCase() || "application/octet-stream";
@@ -1933,48 +2255,67 @@ export function createServer(deps: {
       throw input.parentId
         ? actionNotFound("That Post is unavailable, or you can't reply in its Space.")
         : actionRefused("Choose a Space you can post to.");
-    // Only a person's new Post asks agents to answer, so two agents can never keep each other talking.
-    if (created && ctx.caller.kind === "person") {
-      const asked = new Set(tagged.filter((tag) => tag.actorKind === "agent").map((tag) => tag.id));
-      // A reply to an agent's Post is for that agent, tagged or not.
-      if (created.parent_author && ctx.actors.get(created.parent_author)?.kind === "agent")
-        asked.add(created.parent_author);
-      // Only an Editor can post in a Space, an agent like anyone else. An agent that is an Editor
-      // there is asked; a Viewer or one with no place is left alone, and the Post keeps why for
-      // whoever tagged it.
-      const editor = (agentId: string) => ctx.roleOf(created.space_id, agentId) === "editor";
-      const named = new Set(tagged.map((tag) => tag.id));
-      await Promise.all([
-        askAgents(ctx, created, [...asked].filter(editor).slice(0, 3)),
-        notAsked(ctx, created, [...asked].filter((agentId) => !editor(agentId) && named.has(agentId)).slice(0, 3)),
-      ]);
-    }
     if (created && refs.some((ref) => ref.kind === "resource")) forgetReferences();
-    // Whoever it tags is told, and so is whoever wrote the Post it answers and the one the thread began with.
+    // Run post-write side effects (agent turns, notifications/push, MCP events) in parallel
+    // so slow notifications or webhooks never serially stall the createPost response.
     if (created) {
-      await notify(
-        ctx,
-        { actorId: ctx.caller.id, spaceId: created.space_id, postId: created.id, newPost: !input.parentId },
-        {
-          "post.mention": tagged.filter((tag) => tag.actorKind === "person").map((tag) => tag.id),
-          "post.reply": [created.parent_author, created.root_author],
-        },
+      const sideEffects: Promise<unknown>[] = [];
+      // Only a person's new Post asks agents to answer, so two agents can never keep each other talking.
+      if (ctx.caller.kind === "person") {
+        const asked = new Set(tagged.filter((tag) => tag.actorKind === "agent").map((tag) => tag.id));
+        // A reply to an agent's Post is for that agent, tagged or not.
+        if (created.parent_author && ctx.actors.get(created.parent_author)?.kind === "agent")
+          asked.add(created.parent_author);
+        // Only an Editor can post in a Space, an agent like anyone else. An agent that is an Editor
+        // there is asked; a Viewer or one with no place is left alone, and the Post keeps why for
+        // whoever tagged it.
+        const editor = (agentId: string) => ctx.roleOf(created.space_id, agentId) === "editor";
+        const named = new Set(tagged.map((tag) => tag.id));
+        const toAsk = [...asked].filter(editor).slice(0, 3);
+        const refused = [...asked].filter((agentId) => !editor(agentId) && named.has(agentId)).slice(0, 3);
+        if (toAsk.length > 0) sideEffects.push(askAgents(ctx, created, toAsk));
+        if (refused.length > 0) sideEffects.push(notAsked(ctx, created, refused));
+      }
+      // Whoever it tags is told, and so is whoever wrote the Post it answers and the one the thread began with.
+      sideEffects.push(
+        notify(
+          ctx,
+          { actorId: ctx.caller.id, spaceId: created.space_id, postId: created.id, newPost: !input.parentId },
+          {
+            "post.mention": tagged.filter((tag) => tag.actorKind === "person").map((tag) => tag.id),
+            "post.reply": [created.parent_author, created.root_author],
+          },
+        ),
       );
-      await emitMcpEvent({
-        name: "pronto.post.created",
-        spaceId: created.space_id,
-        topicTags: tags,
-        data: {
-          postId: created.id,
-          rootId: created.root_id,
-          parentId: input.parentId ?? null,
-          spaceId: created.space_id,
-          authorId: ctx.caller.id,
-          authorKind: ctx.caller.kind,
-          text,
-          tags,
-        },
-      });
+      sideEffects.push(
+        emitMcpEvent(
+          {
+            name: "pronto.post.created",
+            spaceId: created.space_id,
+            topicTags: tags,
+            data: {
+              postId: created.id,
+              rootId: created.root_id,
+              parentId: input.parentId ?? null,
+              spaceId: created.space_id,
+              authorId: ctx.caller.id,
+              authorKind: ctx.caller.kind,
+              text,
+              tags,
+            },
+          },
+          ctx.hasMcpSubs,
+        ),
+      );
+      const settled = await Promise.allSettled(sideEffects);
+      for (const outcome of settled) {
+        if (outcome.status === "rejected") {
+          console.error(
+            "post side effect failed",
+            outcome.reason instanceof Error ? outcome.reason.message : outcome.reason,
+          );
+        }
+      }
     }
     return { id: post.id };
   }
@@ -2315,22 +2656,25 @@ export function createServer(deps: {
             },
           ]);
           if (!paused) {
-            await emitMcpEvent({
-              name: "pronto.mention",
-              spaceId: post.space_id,
-              targetActorId: agentId,
-              data: {
-                turnId,
-                postId: post.id,
-                rootId: post.root_id,
+            await emitMcpEvent(
+              {
+                name: "pronto.mention",
                 spaceId: post.space_id,
-                spaceName: space.name,
-                askedBy: ctx.caller.id,
-                prompt: message,
-                guestMode: false,
-                channelKind: null,
+                targetActorId: agentId,
+                data: {
+                  turnId,
+                  postId: post.id,
+                  rootId: post.root_id,
+                  spaceId: post.space_id,
+                  spaceName: space.name,
+                  askedBy: ctx.caller.id,
+                  prompt: message,
+                  guestMode: false,
+                  channelKind: null,
+                },
               },
-            });
+              ctx.hasMcpSubs,
+            );
           }
           return;
         }
@@ -2976,21 +3320,24 @@ export function createServer(deps: {
     const after = await oneWidget(ctx, row.id);
     if (mutation.operation === "decide" && mutation.decision && mutation.decision !== before?.value)
       await decided(ctx, after, mutation.decision, mutation.note);
-    await emitMcpEvent({
-      name: "pronto.widget.responded",
-      spaceId: after.space_id,
-      data: {
-        widgetId: after.id,
-        postId: after.post_id,
-        rootId: after.root_id,
+    await emitMcpEvent(
+      {
+        name: "pronto.widget.responded",
         spaceId: after.space_id,
-        widgetType: after.definition.type,
-        operation: mutation.operation,
-        actorId: ctx.caller.id,
-        decision: mutation.operation === "decide" ? (mutation.decision ?? null) : null,
-        note: mutation.operation === "decide" ? (mutation.note ?? null) : null,
+        data: {
+          widgetId: after.id,
+          postId: after.post_id,
+          rootId: after.root_id,
+          spaceId: after.space_id,
+          widgetType: after.definition.type,
+          operation: mutation.operation,
+          actorId: ctx.caller.id,
+          decision: mutation.operation === "decide" ? (mutation.decision ?? null) : null,
+          note: mutation.operation === "decide" ? (mutation.note ?? null) : null,
+        },
       },
-    });
+      ctx.hasMcpSubs,
+    );
     return widgetSnapshot(ctx, after, after.refs);
   }
 
@@ -3400,6 +3747,21 @@ export function createServer(deps: {
           throw actionRefused("The upload didn't finish.", "Attach the file again, then post.");
         throw error;
       }
+      // Enforce GIF pixel/frame budget server-side too so chunked (`x-upload-range`) or direct
+      // uploads cannot bypass the gateway check.
+      if (file.mime_type === "image/gif" || name.toLowerCase().endsWith(".gif")) {
+        const storedBytes = await files.read(saved.fileId).catch(() => null);
+        const gifProblem = storedBytes ? gifBudgetProblem(storedBytes) : null;
+        if (gifProblem) {
+          await files.remove(saved.fileId).catch(() => undefined);
+          await deps.db.run([{ sql: `delete from file where id = $1`, params: [file.id] }]).catch(() => undefined);
+          throw actionRefused(
+            gifProblem === "gif_too_wide"
+              ? "Choose a GIF up to 1,280 pixels wide."
+              : "That GIF has too many frames to play safely.",
+          );
+        }
+      }
       await db.run([
         {
           sql: `update file set store_file_id = $2, name = $3, upload_url = null, store_folder_id = $4
@@ -3556,7 +3918,8 @@ export function createServer(deps: {
 
   async function createSpace(ctx: Context, raw: Record<string, unknown>) {
     const input = cloudActionSchemas["cloud.space.create"].parse(raw);
-    const name = input.name.trim() || "New space";
+    const name = sanitizeExternalText(input.name).trim() || "New space";
+    const description = sanitizeExternalText(input.description, { multiline: true });
     const handle = await uniqueSpaceHandle(ctx, slug(input.handle?.replace(/^@/, "") ?? name, "space"));
     const id = `spc_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
     const emoji = EMOJI[[...name].reduce((sum, char) => sum + char.codePointAt(0)!, 0) % EMOJI.length]!;
@@ -3569,7 +3932,7 @@ export function createServer(deps: {
             id,
             name,
             handle,
-            input.description,
+            description,
             input.avatarUrl ?? null,
             emoji,
             JSON.stringify(input.links ?? []),
@@ -3633,9 +3996,9 @@ export function createServer(deps: {
               where id = $1`,
         params: [
           space.id,
-          space.home ? space.name : input.name,
+          space.home ? space.name : sanitizeExternalText(input.name).trim() || space.name,
           handle,
-          input.description ?? null,
+          input.description !== undefined ? sanitizeExternalText(input.description, { multiline: true }) : null,
           input.avatarUrl ?? null,
           input.links ? JSON.stringify(input.links) : null,
           space.home ? null : (input.archived ?? null),
@@ -4234,6 +4597,14 @@ export function createServer(deps: {
         return readNotifications(ctx, input);
       case "cloud.notification.settings.update":
         return updateNotificationSettings(ctx, input);
+      case "cloud.push.register":
+        return registerPushTarget(ctx, input);
+      case "cloud.push.unregister":
+        return unregisterPushTarget(ctx, input);
+      case "cloud.push.test":
+        return testPushTarget(ctx, input);
+      case "cloud.seen.update":
+        return updateSeenCursor(ctx, input);
       case "cloud.widget.read":
         return readWidgets(ctx, input);
       case "cloud.widget.mutate":
@@ -5461,8 +5832,9 @@ export function createServer(deps: {
 
     const rawParticipants = payload.participants ?? [];
     const isGroupHint = payload.isGroup ?? rawParticipants.length > 1;
+    const cleanPayloadText = sanitizePostText(payload.text);
     const trigger = matchChannelTrigger(
-      payload.text,
+      cleanPayloadText,
       channel.trigger_tag,
       isGroupHint,
       channel.dm_without_tag,
@@ -6293,15 +6665,20 @@ export function createServer(deps: {
   };
 
   /** Records an MCP SEP-3415 event in the workspace log and dispatches active matching webhooks. */
-  async function emitMcpEvent(event: {
-    name: McpEventName;
-    spaceId?: string | null;
-    targetActorId?: string | null;
-    topicTags?: string[];
-    data: Record<string, unknown>;
-  }): Promise<void> {
+  async function emitMcpEvent(
+    event: {
+      name: McpEventName;
+      spaceId?: string | null;
+      targetActorId?: string | null;
+      topicTags?: string[];
+      data: Record<string, unknown>;
+    },
+    hasMcpSubs?: boolean,
+  ): Promise<void> {
     const eventId = `evt_${crypto.randomUUID()}`;
-    const [inserted] = (await deps.db.run([
+    // Combine event insertion and matching subscription lookup into a single DB transaction,
+    // skipping the subscription scan whenever the caller's live context snapshot says none exist.
+    const statements: Statement[] = [
       {
         sql: `insert into mcp_event (id, name, space_id, target_actor_id, topic_tags, data)
               values ($1, $2, $3, $4, $5::text[], $6::jsonb)
@@ -6324,31 +6701,38 @@ export function createServer(deps: {
           JSON.stringify(event.data),
         ],
       },
-    ])) as [StoredMcpEvent | null];
+    ];
+    if (hasMcpSubs !== false) {
+      statements.push({
+        sql: `select coalesce((
+                select json_agg(json_build_object(
+                  'id', id,
+                  'actor_id', actor_id,
+                  'actor_kind', actor_kind,
+                  'event_name', event_name,
+                  'arguments', arguments,
+                  'callback_url', callback_url,
+                  'secret', secret,
+                  'bound_space_id', bound_space_id
+                ))
+                from mcp_event_subscription
+                where event_name = $1 and expires_at > now()
+              ), '[]'::json)::text as data`,
+        params: [event.name],
+      });
+    }
+    const [inserted, subRows] = (await deps.db.run(statements)) as [
+      StoredMcpEvent | null,
+      StoredMcpSubRow[] | undefined,
+    ];
     if (!inserted) return;
     if (inserted.seq % 200 === 0 && inserted.seq > MAX_EVENT_LOG_RETENTION) {
       await deps.db
         .run([{ sql: `delete from mcp_event where seq <= $1`, params: [inserted.seq - MAX_EVENT_LOG_RETENTION] }])
         .catch(() => undefined);
     }
-    const [subs] = (await deps.db.run([
-      {
-        sql: `select coalesce(json_agg(json_build_object(
-                'id', id,
-                'actor_id', actor_id,
-                'actor_kind', actor_kind,
-                'event_name', event_name,
-                'arguments', arguments,
-                'callback_url', callback_url,
-                'secret', secret,
-                'bound_space_id', bound_space_id
-              )), '[]'::json)::text as data
-              from mcp_event_subscription
-              where event_name = $1 and expires_at > now()`,
-        params: [event.name],
-      },
-    ])) as [StoredMcpSubRow[]];
-    if (!subs?.length) return;
+    const subs = subRows ?? [];
+    if (!subs.length) return;
     const cursor = encodeEventCursor(inserted.seq);
     const occurrence: McpEventOccurrence = {
       eventId: inserted.id,

@@ -26,17 +26,22 @@ mod avatar;
 pub mod background;
 mod composer;
 pub mod desktop_notify;
+pub mod diagnostics;
 pub mod download;
+mod drafts;
 pub use ui_kit::glyphs;
 mod link;
 mod mac_channels;
+pub mod media_copy;
 mod modals;
 mod outbox;
 mod photos;
 mod post;
+pub mod push;
 mod qr;
 mod screens;
 mod services;
+mod thumbhash;
 pub use services::{ClientServices, Dialog, SidebarAction};
 pub use mac_channels::stop_all_relays;
 pub mod share;
@@ -221,6 +226,10 @@ pub mod components {
 pub struct State {
     layout: Layout,
     drafts: BTreeMap<String, TextEdit>,
+    pub(crate) persisted_drafts: BTreeMap<String, String>,
+    pub(crate) drafts_loaded_gen: Option<u64>,
+    pub(crate) drafts_dirty: BTreeSet<String>,
+    pub diagnostics: diagnostics::Diagnostics,
     pub selected_space: Option<String>,
     pub quick_message: TextEdit,
     pub feed: Option<FeedState>,
@@ -266,6 +275,7 @@ pub struct State {
     pub brand_hovered: bool,
     pub hovered_nav: Option<String>,
     pub post_menu: Option<String>,
+    pub media_menu: Option<media_copy::MediaContextMenu>,
     /// Extra side-by-side feeds open on web and desktop.
     pub extra_columns: Vec<DeckColumn>,
     /// Active composer, inline reply, and modal overlay.
@@ -316,6 +326,8 @@ pub struct State {
     /// Pictures by address, once they arrive.
     pub photos: BTreeMap<String, Image>,
     photos_asked: BTreeSet<String>,
+    pub(crate) photo_lru: photos::PhotoLru,
+    thumbhashes: std::cell::RefCell<thumbhash::ThumbHashCache>,
     decoding_photos: Vec<Image>,
     composer_photos_ready: usize,
     /// Inline video playback handles keyed by attachment URL.
@@ -387,6 +399,10 @@ impl State {
             feed: None,
             layout,
             drafts: BTreeMap::new(),
+            persisted_drafts: BTreeMap::new(),
+            drafts_loaded_gen: None,
+            drafts_dirty: BTreeSet::new(),
+            diagnostics: diagnostics::Diagnostics::default(),
             selected_space: None,
             quick_message: TextEdit::new(""),
             route: Route::Feed,
@@ -420,6 +436,7 @@ impl State {
             brand_hovered: false,
             hovered_nav: None,
             post_menu: None,
+            media_menu: None,
             extra_columns: Vec::new(),
             composer: None,
             reply: None,
@@ -456,6 +473,8 @@ impl State {
             images: None,
             photos: BTreeMap::new(),
             photos_asked: BTreeSet::new(),
+            photo_lru: photos::PhotoLru::default(),
+            thumbhashes: std::cell::RefCell::new(thumbhash::ThumbHashCache::default()),
             decoding_photos: Vec::new(),
             composer_photos_ready: 0,
             videos: video::VideoPool::default(),
@@ -475,7 +494,9 @@ impl State {
     /// A live session starts without parsing or caching anything from the sample Cloud.
     fn live(layout: Layout, net: link::Net) -> State {
         let mut state = Self::empty(layout);
-        state.now_ms = link::now_ms();
+        let now = link::now_ms();
+        state.now_ms = now;
+        state.diagnostics = diagnostics::Diagnostics::new(now);
         state.handle = Some(net.handle.clone());
         state.net = Some(net);
         state
@@ -542,6 +563,13 @@ impl State {
             }
             false
         });
+    }
+
+    pub(crate) fn thumbhash_pixels(&self, placeholder: &str) -> Option<rune::Pixels> {
+        self.thumbhashes
+            .borrow_mut()
+            .get_or_decode(placeholder)
+            .cloned()
     }
 
     pub fn pending_in<'a>(
@@ -671,6 +699,7 @@ impl State {
             || self.workspace_menu_open
             || self.add_column_menu.is_some()
             || self.post_menu.is_some()
+            || self.media_menu.is_some()
     }
 
     pub fn close_popovers(&mut self) {
@@ -681,9 +710,17 @@ impl State {
         self.workspace_menu_open = false;
         self.add_column_menu = None;
         self.post_menu = None;
+        self.media_menu = None;
     }
 
     pub fn close_modal(&mut self) {
+        if let Some(c) = &self.composer
+            && let ComposerMode::New { space_id } = &c.mode
+        {
+            let key = drafts::post_key(space_id);
+            let body = c.text.text.clone();
+            drafts::set(self, key, &body);
+        }
         composer::cleanup_composer_attachments(self);
         self.modal = None;
         self.composer = None;
@@ -822,6 +859,7 @@ impl State {
     }
 
     pub fn go(&mut self, route: Route) {
+        link::note_interaction(self);
         self.flush_pending_new_posts(None, None);
         self.set_feed_scroll_y(0.0);
         self.sidebar_open = false;
@@ -1050,6 +1088,7 @@ impl State {
     }
 
     pub fn open_new_composer(&mut self, space_id: Option<String>) {
+        link::note_interaction(self);
         self.close_popovers();
         self.sidebar_open = false;
         self.sidebar_drag = None;
@@ -1073,7 +1112,11 @@ impl State {
                     .map(|s| s.id.clone())
             })
             .unwrap_or_else(|| writable[0].id.clone());
+        let restored = drafts::get(self, &drafts::post_key(&chosen)).map(str::to_owned);
         let mut comp = ComposerState::new_post(chosen);
+        if let Some(saved) = restored {
+            comp.text = TextEdit::new(&saved);
+        }
         comp.space_order = writable.iter().map(|s| s.id.clone()).collect();
         self.composer = Some(comp);
         self.modal = Some(Modal::Composer);
@@ -1166,7 +1209,32 @@ impl State {
     }
 
     pub fn switch_composer_space(&mut self, space_id: String) {
+        let prev = self.composer.as_ref().and_then(|c| match &c.mode {
+            ComposerMode::New { space_id: old } if old != &space_id => {
+                Some((old.clone(), c.text.text.clone()))
+            }
+            _ => None,
+        });
+        let carrying_text = prev
+            .as_ref()
+            .is_some_and(|(_, text)| !text.trim().is_empty());
+        if let Some((old_id, old_text)) = prev {
+            if carrying_text {
+                // Moving an in-progress post to a different Space relocates its draft rather than
+                // leaving a ghost copy behind in the previous Space.
+                drafts::clear(self, &drafts::post_key(&old_id));
+                drafts::set(self, drafts::post_key(&space_id), &old_text);
+            } else {
+                drafts::set(self, drafts::post_key(&old_id), &old_text);
+            }
+        }
+        let next_draft = drafts::get(self, &drafts::post_key(&space_id)).map(str::to_owned);
         if let Some(c) = &mut self.composer {
+            if c.text.text.trim().is_empty()
+                && let Some(saved) = next_draft
+            {
+                c.text = TextEdit::new(&saved);
+            }
             c.mode = ComposerMode::New { space_id };
             c.space_picker_open = false;
             c.space_filter = rune::TextEdit::new("");
@@ -1231,9 +1299,11 @@ impl State {
                     // Files leave the device only now. The composer closes at once and the
                     // timeline shows the rest.
                     let files = std::mem::take(&mut c.attachments);
+                    c.text = TextEdit::new("");
                     for file in &files {
                         composer::cleanup_attachment_preview(self, file);
                     }
+                    drafts::clear(self, &drafts::post_key(&space_id));
                     self.close_modal();
                     if files.is_empty() {
                         link::create_post(
@@ -1276,6 +1346,10 @@ impl State {
             match mode {
                 ComposerMode::New { space_id } => {
                     self.sample_create_post(text, &space_id, None, widgets);
+                    drafts::clear(self, &drafts::post_key(&space_id));
+                    if let Some(c) = &mut self.composer {
+                        c.text = TextEdit::new("");
+                    }
                     if !sample_attachments.is_empty() {
                         if let Some(feed) = &mut self.feed
                             && let Some(post) = feed.posts.first_mut()
@@ -1311,6 +1385,7 @@ impl State {
                                     size: Some(size as u64),
                                     width: None,
                                     height: None,
+                                    placeholder: None,
                                     presentation: None,
                                     poster: None,
                                     link_url: None,
@@ -1352,10 +1427,15 @@ impl State {
     }
 
     pub fn open_inline_reply(&mut self, parent_id: &str) {
+        link::note_interaction(self);
+        let saved = drafts::get(self, &drafts::reply_key(parent_id)).map(str::to_owned);
         match &mut self.reply {
             Some(r) if r.parent_id == parent_id => r.open = true,
             _ => {
                 let mut r = InlineReplyState::closed(parent_id.to_owned());
+                if let Some(text) = saved {
+                    r.text = TextEdit::new(&text);
+                }
                 r.open = true;
                 self.reply = Some(r);
             }
@@ -1373,8 +1453,10 @@ impl State {
         }
         let parent_id = r.parent_id.clone();
         r.error = None;
+        let draft_key = drafts::reply_key(&parent_id);
         if self.net.is_some() {
             r.busy = true;
+            drafts::clear(self, &draft_key);
             link::create_post(
                 self,
                 text,
@@ -1392,6 +1474,7 @@ impl State {
                 .map(|p| p.destination.id.clone())
                 .unwrap_or_else(|| "home".into());
             self.sample_create_post(text, &space_id, Some(parent_id), Vec::new());
+            drafts::clear(self, &draft_key);
             if let Some(r) = &mut self.reply {
                 r.open = false;
                 r.text = TextEdit::new("");
@@ -1546,6 +1629,7 @@ impl State {
                 size: Some(file.bytes.len() as u64),
                 width: None,
                 height: None,
+                placeholder: None,
                 presentation: None,
                 poster: None,
                 link_url: None,
@@ -1566,6 +1650,7 @@ impl State {
             size: None,
             width: None,
             height: None,
+            placeholder: None,
             presentation: None,
             poster: None,
             link_url: None,
@@ -1713,6 +1798,7 @@ impl State {
     }
 
     pub fn toggle_like(&mut self, post_id: &str) {
+        link::note_interaction(self);
         let post = self
             .loaded_thread
             .as_ref()
@@ -1753,6 +1839,7 @@ impl State {
                 self.read_notifications.insert(n.id.clone());
             }
         }
+        // `cloud.notification.read` already dispatches a quiet seen push to other devices.
         link::mark_notification_read(self, notification_id);
     }
 
@@ -2968,7 +3055,212 @@ pub const SCENES: &[Scene] = &[
         seed_channels_showcase(s);
         s.modal = s.services.downloads().map(Modal::Client);
     }),
+    ("worst", seed_worst_showcase),
 ];
+
+/// Adversarial stress scene: widest names, 5-digit counts, long unbreakable tokens, author run,
+/// deep collapsed reply stack, and a missing image backed by a ThumbHash placeholder.
+fn seed_worst_showcase(s: &mut State) {
+    let Some(feed) = &mut s.feed else { return };
+    let home = feed
+        .actor(&feed.home_id)
+        .cloned()
+        .unwrap_or_else(|| feed.me.clone());
+    let wide_author = Actor {
+        id: "usr_worst_wide".into(),
+        kind: ActorKind::Person,
+        name: "🚀 Maximilian-Bartholomew Kensington".into(),
+        handle: "max_kensington_super_long_handle".into(),
+        bio: "Synthetic stress-test profile for layout verification.".into(),
+        avatar_url: None,
+        emoji: Some("🚀".into()),
+        home: false,
+        archived: false,
+        parent_id: None,
+        can_post: true,
+        can_manage: false,
+        owner_id: None,
+        verified: true,
+        links: Vec::new(),
+        resources: Vec::new(),
+        agent_runtime: None,
+        agent_location: None,
+        connected_now: false,
+    };
+    feed.actors.push(wide_author.clone());
+
+    // Build a real compact ThumbHash placeholder (`th:...`) from a warm gradient swatch.
+    let mut swatch = vec![0u8; 16 * 16 * 4];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let i = (y * 16 + x) * 4;
+            swatch[i] = (40 + x * 12) as u8;
+            swatch[i + 1] = (90 + y * 9) as u8;
+            swatch[i + 2] = 190;
+            swatch[i + 3] = 255;
+        }
+    }
+    let placeholder = thumbhash::encode_rgba(16, 16, &swatch);
+
+    let unbreakable = format!(
+        "https://example.test/{}",
+        "segment0123456789".repeat(7)
+    );
+    let long_body = format!(
+        "Worst-case layout stress post verifying typography, line wrapping, 5-digit metrics, and \
+         unbreakable tokens.\n\n{}\n\n{}",
+        unbreakable,
+        "Repeated prose paragraph testing multi-line truncation and vertical rhythm across narrow phone widths and wide desktop columns. "
+            .repeat(6)
+    );
+
+    let make_post = |id: &str,
+                     root: &str,
+                     parent: Option<&str>,
+                     author: &Actor,
+                     text: String,
+                     created_at: &str,
+                     likes: u32,
+                     replies: u32,
+                     artifacts: Vec<Artifact>| Post {
+        id: id.into(),
+        client_id: None,
+        author: author.clone(),
+        destination: home.clone(),
+        text,
+        created_at: created_at.into(),
+        edited_at: Some(created_at.into()),
+        root_id: root.into(),
+        parent_id: parent.map(str::to_owned),
+        revision: 2,
+        liked: true,
+        likes,
+        replies,
+        artifacts,
+        references: Vec::new(),
+        tags: Vec::new(),
+        workspace_tags: Vec::new(),
+        work_state: None,
+        agent_replies: Vec::new(),
+        via: None,
+        can: PostCan {
+            edit: false,
+            delete: false,
+            r#move: false,
+        },
+    };
+
+    // 1. Wide author + 5-digit counts + unbreakable token + ThumbHash fallback on missing image + author run + collapsed stack.
+    let missing_img = Artifact {
+        id: "att_worst_missing".into(),
+        name: "missing-preview-with-thumbhash.png".into(),
+        kind: "file".into(),
+        url: "/artifacts/nonexistent-worst-case.png".into(),
+        mime_type: Some("image/png".into()),
+        size: Some(420_000),
+        width: Some(1600.0),
+        height: Some(900.0),
+        placeholder,
+        presentation: None,
+        poster: None,
+        link_url: None,
+        native_widget: None,
+    };
+    let root = make_post(
+        "post_worst_root",
+        "post_worst_root",
+        None,
+        &wide_author,
+        long_body,
+        "2026-01-12T15:50:00.000Z",
+        12345,
+        9876,
+        vec![missing_img],
+    );
+    let run_1 = make_post(
+        "post_worst_run_1",
+        "post_worst_root",
+        Some("post_worst_root"),
+        &wide_author,
+        "Second beat in an author run — merges under one header without repeating the avatar.".into(),
+        "2026-01-12T15:51:00.000Z",
+        42,
+        0,
+        Vec::new(),
+    );
+    let run_2 = make_post(
+        "post_worst_run_2",
+        "post_worst_root",
+        Some("post_worst_run_1"),
+        &wide_author,
+        "Third beat in the same author run.".into(),
+        "2026-01-12T15:52:00.000Z",
+        18,
+        0,
+        Vec::new(),
+    );
+
+    let others: Vec<Actor> = feed
+        .actors
+        .iter()
+        .filter(|a| a.kind == ActorKind::Person && a.id != wide_author.id)
+        .take(3)
+        .cloned()
+        .collect();
+    let actor_at = |i: usize| -> Actor {
+        others
+            .get(i % others.len().max(1))
+            .cloned()
+            .unwrap_or_else(|| feed.me.clone())
+    };
+    let r1 = make_post(
+        "post_worst_r1",
+        "post_worst_root",
+        Some("post_worst_run_2"),
+        &actor_at(0),
+        "First reply in the deep stack.".into(),
+        "2026-01-12T15:53:00.000Z",
+        5,
+        1,
+        Vec::new(),
+    );
+    let r2 = make_post(
+        "post_worst_r2",
+        "post_worst_root",
+        Some("post_worst_r1"),
+        &actor_at(1),
+        "Second reply (gets collapsed behind the face pile).".into(),
+        "2026-01-12T15:54:00.000Z",
+        3,
+        1,
+        Vec::new(),
+    );
+    let r3 = make_post(
+        "post_worst_r3",
+        "post_worst_root",
+        Some("post_worst_r2"),
+        &actor_at(2),
+        "Immediate parent of the newest reply — stays visible for context.".into(),
+        "2026-01-12T15:55:00.000Z",
+        11,
+        1,
+        Vec::new(),
+    );
+    let r4 = make_post(
+        "post_worst_r4",
+        "post_worst_root",
+        Some("post_worst_r3"),
+        &actor_at(0),
+        "Newest reply at the bottom of the collapsed conversation stack.".into(),
+        "2026-01-12T15:56:00.000Z",
+        19,
+        0,
+        Vec::new(),
+    );
+
+    let batch = vec![root, run_1, run_2, r1, r2, r3, r4];
+    feed.posts.splice(0..0, batch);
+}
 
 fn seed_channels_showcase(s: &mut State) {
     let space_id = first_space_named(s, "Draft")
@@ -4338,6 +4630,7 @@ mod tests {
                 size: Some(120_000),
                 width: Some(1200.0),
                 height: Some(900.0),
+                placeholder: None,
                 presentation: None,
                 poster: None,
                 link_url: None,
@@ -4352,6 +4645,7 @@ mod tests {
                 size: Some(95_000),
                 width: Some(800.0),
                 height: Some(1000.0),
+                placeholder: None,
                 presentation: None,
                 poster: None,
                 link_url: None,
@@ -4366,6 +4660,7 @@ mod tests {
                 size: Some(88_000),
                 width: Some(1000.0),
                 height: Some(1000.0),
+                placeholder: None,
                 presentation: None,
                 poster: None,
                 link_url: None,
@@ -4380,6 +4675,7 @@ mod tests {
                 size: Some(2_400_000),
                 width: Some(1920.0),
                 height: Some(1080.0),
+                placeholder: None,
                 presentation: None,
                 poster: None,
                 link_url: None,
@@ -4394,6 +4690,7 @@ mod tests {
                 size: Some(1_800_000),
                 width: Some(1080.0),
                 height: Some(1920.0),
+                placeholder: None,
                 presentation: None,
                 poster: None,
                 link_url: None,

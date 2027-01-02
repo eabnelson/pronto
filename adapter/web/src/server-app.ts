@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { waitUntil } from "@vercel/functions";
+import { gifBudgetProblem } from "@zo-feed/media-metadata";
 import { scheduleUpdate, shouldCheckAdapter, updateAdapter } from "./server/auto-update";
 import { renderAgentsHtml } from "./pages/agents";
 import { renderCanvasHtml, type CanvasBootstrapSession } from "./pages/canvas";
@@ -13,6 +14,7 @@ import { knowledgeBytes, previewKnowledge } from "./server/knowledge";
 import { getLinkPreview } from "./server/link-preview";
 import { subscribe, watch, type LiveHint } from "./server/live";
 import { macUpdateFeed } from "./server/mac-updates";
+import { issuePushHandle, parseRelayBatch, relayPushNotes } from "./server/push-relay";
 import {
   bearer,
   copyCodeResponse,
@@ -538,13 +540,52 @@ app.post("/api/studio/actions", async (c) => {
       if (task) waitUntil(task);
     }
   }
-  return jar.apply(
-    json(
-      reply.body,
-      reply.status,
-      "token" in found && found.token ? { [NATIVE_TOKEN_HEADER]: found.token } : undefined,
-    ),
-  );
+  const responseHeaders: Record<string, string> = {
+    "server-timing": [reply.serverTiming, `gw;dur=${Math.max(0, Date.now() - started)}`].filter(Boolean).join(", "),
+  };
+  if ("token" in found && found.token) responseHeaders[NATIVE_TOKEN_HEADER] = found.token;
+  return jar.apply(json(reply.body, reply.status, responseHeaders));
+});
+
+// Stateless zero-knowledge push relay (no central DB: handles are sealed APNs targets).
+app.post("/api/push/handles", async (c) => {
+  const jar = new CookieJar(c.req.raw);
+  const found = LOCAL ? { session: null, token: undefined } : await requestSession(c.req.raw, jar);
+  if (!LOCAL && !found.session) return jar.apply(json({ ok: false, message: "Sign in with Zo." }, 401));
+  const body = (await c.req.raw.json().catch(() => null)) as {
+    token?: unknown;
+    env?: unknown;
+    app?: unknown;
+  } | null;
+  if (!body) return jar.apply(json({ ok: false, message: "Invalid JSON." }, 400));
+  const issued = await issuePushHandle(body);
+  const headers: Record<string, string> = "token" in found && found.token ? { [NATIVE_TOKEN_HEADER]: found.token } : {};
+  if (!issued.ok) return jar.apply(json({ ok: false, message: issued.message }, issued.status, headers));
+  return jar.apply(json({ ok: true, handle: issued.handle }, 201, headers));
+});
+
+for (const [route, mode] of [
+  ["/api/push/send", "alert"],
+  ["/api/push/quiet", "quiet"],
+] as const) {
+  app.post(route, async (c) => {
+    const body = await c.req.raw.json().catch(() => null);
+    const parsed = parseRelayBatch(body);
+    if (!Array.isArray(parsed)) return json({ message: parsed.error }, 400);
+    const outcome = await relayPushNotes(parsed, mode);
+    return json(outcome, 200);
+  });
+}
+
+// Optional TestFlight build feed for iOS beta update nudges.
+app.get("/download/ios.json", () => {
+  const build = Number(process.env.PRONTO_IOS_BUILD ?? "");
+  const version = (process.env.PRONTO_IOS_VERSION ?? "").trim() || String(build);
+  const url = process.env.PRONTO_IOS_TESTFLIGHT_URL?.trim() ?? "";
+  if (!Number.isInteger(build) || build <= 0 || !url.startsWith("https://testflight.apple.com/")) {
+    return new Response("Not found", { status: 404, headers: { "cache-control": "public, max-age=300" } });
+  }
+  return json({ version, build, url, link: url }, 200, { "cache-control": "public, max-age=300" });
 });
 
 app.post("/api/studio/link-preview", async (c) => {
@@ -592,6 +633,15 @@ app.put("/api/studio/uploads/:id", async (c) => {
       (last! + 1 !== total! && bytes.length % block !== 0)
     )
       return jar.apply(refuse(400, "That request was not understood."));
+    if (first === 0) {
+      const gifProblem = gifBudgetProblem(bytes);
+      if (gifProblem === "gif_too_wide") {
+        return jar.apply(refuse(400, "Choose a GIF up to 1,280 pixels wide."));
+      }
+      if (gifProblem === "gif_too_long") {
+        return jar.apply(refuse(400, "That GIF has too many frames to play safely."));
+      }
+    }
     const stored = await storeUploadPiece(session, workspaceId, id, bytes, {
       first: first!,
       last: last!,
@@ -601,6 +651,13 @@ app.put("/api/studio/uploads/:id", async (c) => {
     return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
   }
   if (bytes.length > MAX_UPLOAD_BYTES) return jar.apply(refuse(413, "Choose files smaller than 50 MB."));
+  const gifProblem = gifBudgetProblem(bytes);
+  if (gifProblem === "gif_too_wide") {
+    return jar.apply(refuse(400, "Choose a GIF up to 1,280 pixels wide."));
+  }
+  if (gifProblem === "gif_too_long") {
+    return jar.apply(refuse(400, "That GIF has too many frames to play safely."));
+  }
   const stored = await storeUpload(session, workspaceId, id, bytes);
   if ("status" in stored) return jar.apply(refuse(stored.status, stored.message));
   return jar.apply(new Response(null, { status: 204, headers: tokenHeaders }));
@@ -626,7 +683,8 @@ app.get("/api/studio/artifacts/:id", async (c) => {
   const foundSession = LOCAL ? { session: null } : await requestSession(c.req.raw, jar);
   const session = foundSession.session;
   if (!LOCAL && !session) return jar.apply(json({ ok: false, message: "Sign in with Zo again." }, 401));
-  const found = await findFile(session, id, undefined, undefined, { appUrl: true });
+  const workspaceId = new URL(c.req.url).searchParams.get("w")?.trim() || undefined;
+  const found = await findFile(session, id, undefined, undefined, { appUrl: true, workspaceId });
   if (!found) return jar.apply(json({ ok: false, message: "This file is unavailable." }, 404));
   return jar.apply(
     json({ ...found.details, avatarUrl: null }, 200, {
@@ -643,15 +701,16 @@ app.get("/artifacts/:id", async (c) => {
   const session = foundSession.session;
   if (!LOCAL && !session) return jar.apply(new Response("Sign in with Zo again.", { status: 401 }));
   const asked = new URL(c.req.url).searchParams;
+  const workspaceId = asked.get("w")?.trim() || undefined;
   if (asked.get("open") === "1") {
-    const meta = await findFile(session, id, undefined, undefined, { appUrl: true });
+    const meta = await findFile(session, id, undefined, undefined, { appUrl: true, workspaceId });
     const appUrl = meta?.details.appUrl;
     if (typeof appUrl === "string" && appUrl.startsWith("https://")) {
       return jar.apply(Response.redirect(appUrl, 307));
     }
   }
   const variant = asked.get("v") === "preview" ? "preview" : undefined;
-  const found = await findFile(session, id, { range: c.req.header("range") ?? null }, variant);
+  const found = await findFile(session, id, { range: c.req.header("range") ?? null }, variant, { workspaceId });
   if (!found?.content) return jar.apply(new Response("This file is unavailable.", { status: 404 }));
   const headers = fileHeaders(found.details, asked.get("download") === "1");
   if ("token" in foundSession && foundSession.token) headers.set(NATIVE_TOKEN_HEADER, foundSession.token);

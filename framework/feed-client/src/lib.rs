@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 
 pub use zo_client::*;
 pub use zo_sync as live;
+pub mod drafts;
+pub mod media_cache;
 pub mod snapshot;
 
 /// What the feed screens read: everything, newest first, as the web app's Latest feed asks.
@@ -271,22 +273,51 @@ pub fn parse_upload_prepare(reply: &Reply) -> Result<PreparedUpload, Problem> {
 }
 
 /// Finalize a file upload after PUTting its bytes.
+/// Optional client-measured media dimensions and compact ThumbHash placeholder sent on upload completion.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UploadMediaMeta {
+    pub width: u32,
+    pub height: u32,
+    pub placeholder: Option<String>,
+}
+
 pub fn upload_complete_request(
     workspace: &str,
     space_id: &str,
     upload_intent_id: &str,
     name: &str,
 ) -> Request {
+    upload_complete_request_with_media(workspace, space_id, upload_intent_id, name, None)
+}
+
+pub fn upload_complete_request_with_media(
+    workspace: &str,
+    space_id: &str,
+    upload_intent_id: &str,
+    name: &str,
+    media: Option<&UploadMediaMeta>,
+) -> Request {
+    let mut payload = json!({
+        "uploadIntentId": upload_intent_id,
+        "name": name,
+        "kind": "uploaded_file"
+    });
+    if let Some(m) = media
+        && m.width > 0
+        && m.height > 0
+    {
+        let mut meta = json!({ "width": m.width, "height": m.height });
+        if let Some(ph) = m.placeholder.as_deref().filter(|s| !s.is_empty()) {
+            meta["placeholder"] = json!(ph);
+        }
+        payload["media"] = meta;
+    }
     action_request(
         workspace,
         "artifact.upload.complete",
         json!({
             "resourceId": space_id,
-            "payload": {
-                "uploadIntentId": upload_intent_id,
-                "name": name,
-                "kind": "uploaded_file"
-            }
+            "payload": payload
         }),
         None,
     )
@@ -984,6 +1015,10 @@ pub struct LinkPreview {
     #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
+    pub image_width: Option<u32>,
+    #[serde(default)]
+    pub image_height: Option<u32>,
+    #[serde(default)]
     pub site_name: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
@@ -1005,6 +1040,71 @@ pub struct LinkPreview {
     pub action_label: Option<String>,
     #[serde(default)]
     pub unavailable: bool,
+}
+
+/// Register a device's sealed push handle + per-Cloud AES-256-GCM key with the Cloud.
+pub fn push_register_request(
+    workspace: &str,
+    device_id: &str,
+    relay_url: &str,
+    handle: &str,
+    seal_key_hex: &str,
+    timezone: &str,
+    level: &str,
+) -> Request {
+    action_request(
+        workspace,
+        "cloud.push.register",
+        json!({
+            "deviceId": device_id,
+            "relayUrl": relay_url,
+            "handle": handle,
+            "sealKey": seal_key_hex,
+            "timezone": timezone,
+            "level": level,
+        }),
+        None,
+    )
+}
+
+/// Unregister a device from sealed push notifications on this Cloud.
+pub fn push_unregister_request(workspace: &str, device_id: &str) -> Request {
+    action_request(
+        workspace,
+        "cloud.push.unregister",
+        json!({ "deviceId": device_id }),
+        None,
+    )
+}
+
+/// Ask the Cloud to send a sealed test notification to this device and report the relay outcome.
+pub fn push_test_request(workspace: &str, device_id: &str) -> Request {
+    action_request(
+        workspace,
+        "cloud.push.test",
+        json!({ "deviceId": device_id }),
+        None,
+    )
+}
+
+/// Report the newest post/activity timestamp seen on this device so other devices clear stale alerts.
+pub fn seen_update_request(
+    workspace: &str,
+    seen_post_at: Option<i64>,
+    seen_activity_at: Option<i64>,
+    device_id: Option<&str>,
+) -> Request {
+    let mut input = json!({});
+    if let Some(t) = seen_post_at {
+        input["seenPostAt"] = json!(t);
+    }
+    if let Some(t) = seen_activity_at {
+        input["seenActivityAt"] = json!(t);
+    }
+    if let Some(d) = device_id {
+        input["deviceId"] = json!(d);
+    }
+    action_request(workspace, "cloud.seen.update", input, None)
 }
 
 /// Request Open Graph metadata for a public link shown in a Post.
@@ -1060,6 +1160,7 @@ mod tests {
             status,
             body: body.into(),
             token: None,
+            server_timing: None,
         }
     }
 

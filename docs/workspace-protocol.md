@@ -47,6 +47,7 @@ The [contract](../contracts/api/src/workspace.ts) declares the adapter protocol 
 | `directoryDelta` | Reuse the authorized actors, agents and topics when the directory version matches |
 | `threadDelta` | Request only changed reply bodies using held post versions |
 | `historyWindow` | Revalidate loaded history in the same query, up to 240 entries |
+| `sealedPush` | Register a per-device sealed push handle and AES-256-GCM key (`cloud.push.*`) and sync read watermarks (`cloud.seen.update`) |
 
 Missing or unfamiliar protocol versions disable version-specific features. Legacy installations still handle ordinary reads, posts and replies. A legacy adapter may return a full page and reset older history on refresh. A rejected history request drops the expanded window for the next read.
 

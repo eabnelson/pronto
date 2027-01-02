@@ -8,6 +8,7 @@ pub use mac::apply_on_launch;
 
 use crate::{State, product};
 
+#[cfg(any(target_os = "macos", test))]
 /// Metadata for a newer Pronto release available to download.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AvailableUpdate {
@@ -16,6 +17,7 @@ pub struct AvailableUpdate {
     pub download_url: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// Progress state for an in-place desktop app update.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UpdateInstallState {
@@ -27,12 +29,14 @@ pub enum UpdateInstallState {
     Failed(String),
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl UpdateInstallState {
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Downloading | Self::Installing)
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// Parses the newest `<item>` from a Sparkle `appcast.xml` document.
 pub fn parse_appcast(xml: &str) -> Option<AvailableUpdate> {
     let mut best: Option<AvailableUpdate> = None;
@@ -78,6 +82,7 @@ pub fn parse_appcast(xml: &str) -> Option<AvailableUpdate> {
     best
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn extract_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -86,6 +91,7 @@ fn extract_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(&xml[start..start + end])
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn extract_enclosure_url(item: &str) -> Option<String> {
     let idx = item.find("<enclosure")?;
     let rest = &item[idx..];
@@ -97,6 +103,7 @@ fn extract_enclosure_url(item: &str) -> Option<String> {
     Some(after[..quote_end].replace("&amp;", "&"))
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_version_tuple(raw: &str) -> Vec<u64> {
     raw.trim()
         .trim_start_matches(['v', 'V'])
@@ -112,6 +119,7 @@ fn parse_version_tuple(raw: &str) -> Vec<u64> {
         .collect()
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// Returns `true` when `(remote_version, remote_build)` is strictly newer than
 /// `(local_version, local_build)`.
 pub fn is_newer(
@@ -135,7 +143,47 @@ pub fn is_newer(
     local_build > 0 && remote_build > local_build
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "ios", test))]
+/// Metadata for a newer TestFlight build available on iOS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IosUpdate {
+    pub version: String,
+    pub build: u64,
+    pub url: String,
+}
+
+#[cfg(any(target_os = "ios", test))]
+/// Parses `https://pronto.ooo/download/ios.json` (`{"version":"0.1.2010","build":201001,"url":"https://testflight.apple.com/join/..."}`).
+/// Strictly requires a `https://testflight.apple.com/` URL and `build > current_build`.
+pub fn parse_ios_build_feed(json_str: &str, current_build: u64) -> Option<IosUpdate> {
+    let value: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    let build = value.get("build")?.as_u64()?;
+    if build <= current_build {
+        return None;
+    }
+    let version = value
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("build {build}"));
+    let url = value
+        .get("url")
+        .or_else(|| value.get("link"))?
+        .as_str()?
+        .trim();
+    if !url.starts_with("https://testflight.apple.com/") {
+        return None;
+    }
+    Some(IosUpdate {
+        version,
+        build,
+        url: url.to_owned(),
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn plist_string(plist: &str, key: &str) -> Option<String> {
     let needle = format!("<key>{key}</key>");
     let start = plist.find(&needle)? + needle.len();
@@ -145,6 +193,48 @@ fn plist_string(plist: &str, key: &str) -> Option<String> {
     Some(rest[s_open..s_open + s_end].trim().to_owned())
 }
 
+#[cfg(target_os = "ios")]
+fn installed_ios_build() -> Option<u64> {
+    if let Some(build) = feed_ui::push::app_build_number() {
+        return Some(build);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let plist_path = exe.parent()?.join("Info.plist");
+    let plist = std::fs::read_to_string(plist_path).ok()?;
+    plist_string(&plist, "CFBundleVersion")?.parse().ok()
+}
+
+#[cfg(target_os = "ios")]
+pub fn check_for_ios_updates(s: &State) {
+    use std::{sync::Once, time::Duration};
+    static START: Once = Once::new();
+    let (Some(handle), Some(current_build)) = (s.handle.clone(), installed_ios_build()) else {
+        return;
+    };
+    START.call_once(|| {
+        std::thread::spawn(move || {
+            loop {
+                let ui = handle.clone();
+                // Never derive update links from a workspace or custom gateway.
+                feed_client::fetch_bytes("https://pronto.ooo/download/ios.json", move |res| {
+                    let Ok(bytes) = res else { return };
+                    let Some(update) = std::str::from_utf8(&bytes)
+                        .ok()
+                        .and_then(|txt| parse_ios_build_feed(txt, current_build))
+                    else {
+                        return;
+                    };
+                    ui.update(move |s, _| {
+                        product(s).ios_update = Some(update);
+                    });
+                });
+                std::thread::sleep(Duration::from_secs(4 * 60 * 60));
+            }
+        });
+    });
+}
+
+#[cfg(any(target_os = "macos", test))]
 impl AvailableUpdate {
     fn stable(&self) -> bool {
         let Some(patch) = self
@@ -213,6 +303,7 @@ pub fn check_for_updates(s: &State) {
     });
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn install_update(s: &mut State) {
     let app = product(s);
     let Some(update) = app.available_update.clone() else {
@@ -305,5 +396,17 @@ mod tests {
             update.download_url = url.into();
             assert!(!update.stable());
         }
+    }
+
+    #[test]
+    fn parses_ios_build_feed_strictly() {
+        let valid = r#"{"version":"0.1.2400","build":240001,"url":"https://testflight.apple.com/join/MqxUvxr3"}"#;
+        let parsed = parse_ios_build_feed(valid, 239901).expect("newer TestFlight build");
+        assert_eq!(parsed.version, "0.1.2400");
+        assert_eq!(parsed.build, 240001);
+        assert!(parse_ios_build_feed(valid, 240001).is_none());
+        assert!(parse_ios_build_feed(valid, 250000).is_none());
+        let bad_host = r#"{"version":"0.1.2400","build":240001,"url":"https://evil.example.test/install"}"#;
+        assert!(parse_ios_build_feed(bad_host, 1).is_none());
     }
 }

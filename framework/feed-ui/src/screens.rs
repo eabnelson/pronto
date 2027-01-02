@@ -14,7 +14,7 @@ use crate::composer;
 use crate::link::{self, pages, pages::End};
 use crate::modals::SpaceEditorState;
 use feed_core::Scope;
-use crate::post::{Place, ThreadRail, post_card, zo_resource_meta};
+use crate::post::{Place, ThreadRail, post_card, post_card_with_run, zo_resource_meta};
 use crate::shell::rule;
 use crate::{
     ActivityFilter, Appearance, FeedColumn, Modal, ProfileTab, Route, State, Theme, glyphs,
@@ -553,23 +553,143 @@ fn row_post(s: &State, (page, index): (Option<usize>, usize)) -> Option<&Post> {
 
 fn feed_row(s: &State, post: &Post, t: &Theme, phone: bool, space_id: Option<&str>) -> El {
     let in_space = space_id.is_some_and(|id| id == post.destination.id);
-    col()
+    // Look up conversation stacks in whichever loaded feed (main feed or Space/Profile page)
+    // carries replies to this post.
+    let stack = (!post.is_reply()).then(|| {
+        let mut best = s.feed.as_ref().map(|feed| feed.conversation_stack(post));
+        if best.as_ref().is_none_or(|st| st.run.is_empty() && st.replies.is_empty())
+            && let Some(net) = &s.net
+        {
+            for page in &net.pages {
+                if let Some(pfeed) = page.feed.as_ref()
+                    && pfeed.posts.iter().any(|p| p.root_id == post.id && p.id != post.id)
+                {
+                    best = Some(pfeed.conversation_stack(post));
+                    break;
+                }
+            }
+        }
+        best
+    }).flatten();
+    let has_inline = stack.as_ref().is_some_and(|st| st.has_inline_replies());
+    let run = stack.as_ref().map_or(&[][..], |st| st.run.as_slice());
+    let standalone_replying_to = if post.is_reply() {
+        post.parent_id
+            .as_deref()
+            .and_then(|id| s.post(id))
+            .map(|p| p.byline(s.feed.as_ref()))
+    } else {
+        None
+    };
+
+    let mut card = col()
         .key(format!("feed-row/{}", post.id))
         .w_full()
         .arrives_whole()
         .transition(Transition::offset(0.0, -14.0).combined(Transition::opacity()))
         .transition_motion(Spring::new(0.44, 0.04), Curve::tween(0.18, Easing::EASE_IN))
-        .child(post_card(
+        .child(post_card_with_run(
             s,
             post,
+            run,
             t,
             Place::Feed,
             phone,
-            ThreadRail::default(),
-            None,
+            ThreadRail {
+                incoming: false,
+                continues: has_inline,
+            },
+            standalone_replying_to,
             in_space,
-        ))
-        .child(rule(t))
+        ));
+
+    if let Some(stack) = &stack
+        && !stack.replies.is_empty()
+    {
+        let gutter_px = if phone { 16.0 } else { t.size.gutter };
+        if stack.behind_count > 0 {
+            let root_id = post.id.clone();
+            let dot_color = if t.dark {
+                Color::WHITE.alpha(0.24)
+            } else {
+                Color::BLACK.alpha(0.18)
+            };
+            let mut dots = col().w(t.size.avatar).items_center().gap(3.0).py(2.0);
+            for _ in 0..3 {
+                dots = dots.child(el().size(2.0, 3.0).radius(1.0).fill(dot_color));
+            }
+            let mut faces = row().center_y().gap(4.0);
+            for actor in &stack.behind_actors {
+                faces = faces.child(avatar(s, actor, 18.0, t));
+            }
+            let label = if stack.behind_count == 1 {
+                "1 earlier reply".to_owned()
+            } else {
+                format!("{} earlier replies", stack.behind_count)
+            };
+            card = card.child(
+                row()
+                    .key(format!("feed-row/{}/behind", post.id))
+                    .w_full()
+                    .px(gutter_px)
+                    .py(4.0)
+                    .gap(12.0)
+                    .center_y()
+                    .role("button")
+                    .label(label.clone())
+                    .focusable(true)
+                    .on_press(move |s: &mut State| {
+                        s.post_menu = None;
+                        s.open_thread(&root_id);
+                    })
+                    .child(dots)
+                    .child(
+                        row()
+                            .gap(8.0)
+                            .center_y()
+                            .child(faces)
+                            .child(text(label).font(t.ty.small).color(t.muted)),
+                    ),
+            );
+        }
+        let len = stack.replies.len();
+        for (idx, reply) in stack.replies.iter().enumerate() {
+            let next_answers_this = stack
+                .replies
+                .get(idx + 1)
+                .is_some_and(|next| next.parent_id.as_deref() == Some(reply.id.as_str()));
+            let prev_id = idx.checked_sub(1).and_then(|i| stack.replies.get(i)).map(|p| p.id.as_str());
+            let answers_prev = prev_id.is_some() && reply.parent_id.as_deref() == prev_id;
+            let replying_to = if !answers_prev
+                && let Some(pid) = reply.parent_id.as_deref()
+                && pid != post.id
+                && !run.iter().any(|r| r.id == pid)
+            {
+                s.post(pid).map(|p| p.byline(s.feed.as_ref()))
+            } else {
+                None
+            };
+            card = card.child(post_card(
+                s,
+                reply,
+                t,
+                Place::Feed,
+                phone,
+                ThreadRail {
+                    incoming: if idx == 0 {
+                        stack.behind_count == 0
+                    } else {
+                        answers_prev
+                    },
+                    continues: idx + 1 < len && next_answers_this,
+                },
+                replying_to,
+                true,
+            ));
+        }
+    }
+
+    card.child(rule(t))
 }
 
 fn empty_note(message: &str, t: &Theme) -> El {
@@ -910,19 +1030,44 @@ fn profile(s: &State, feed: &FeedState, t: &Theme, phone: bool, id: &str) -> El 
                     media,
                     320.,
                     move |s, post| {
-                        // Keep the original Post intact when opening a mixed-media thread.
-                        if post
+                        // Keep the original Post intact when opening a mixed-media thread, and
+                        // render standalone media cards without attaching full text reply stacks.
+                        let card = if post
                             .artifacts
                             .iter()
                             .all(|a| media_matches(a, filter.as_deref()))
                         {
-                            return feed_row(s, post, &theme, phone, Some(&post.destination.id));
-                        }
-                        let mut preview = post.clone();
-                        preview
-                            .artifacts
-                            .retain(|a| media_matches(a, filter.as_deref()));
-                        feed_row(s, &preview, &theme, phone, Some(&post.destination.id))
+                            post_card(
+                                s,
+                                post,
+                                &theme,
+                                Place::Feed,
+                                phone,
+                                ThreadRail::default(),
+                                None,
+                                true,
+                            )
+                        } else {
+                            let mut preview = post.clone();
+                            preview
+                                .artifacts
+                                .retain(|a| media_matches(a, filter.as_deref()));
+                            post_card(
+                                s,
+                                &preview,
+                                &theme,
+                                Place::Feed,
+                                phone,
+                                ThreadRail::default(),
+                                None,
+                                true,
+                            )
+                        };
+                        col()
+                            .key(format!("media-row/{}", post.id))
+                            .w_full()
+                            .child(card)
+                            .child(rule(&theme))
                     },
                 ));
             }
@@ -3007,6 +3152,9 @@ fn settings(s: &State, feed: &FeedState, t: &Theme, phone: bool) -> El {
     page = page.child(appearance_section).child(rule(t));
 
     let page = s.services.settings(page, s, t, g);
+    let page = page
+        .child(crate::diagnostics::settings_section(s, t, g))
+        .child(rule(t));
     let mut about = col().w_full().px(g).py(18.0).gap(12.0);
     if let Some(docs_url) = s.origin().and_then(|origin| s.services.docs_url(origin)) {
         about = about.child(

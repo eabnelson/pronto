@@ -49,9 +49,10 @@ const ISSUER = "https://auth.zo.computer";
 
 type Context = { runId: string; zo: ZoClient };
 
-let ready: Promise<Server> | null = null;
-// Concurrent runs share the server and its caches, but each API call must
-// use the credential of the run that started it, including health checks.
+let readyServer: Server | null = null;
+// Bounded single-flight cold-start migration: concurrent cold requests share one
+// migrate(db) run, while a stalled start times out and clears so it never wedges the isolate.
+let startingServer: Promise<Server> | null = null;
 const runZo = new AsyncLocalStorage<ZoClient>();
 const zo: ZoClient = { request: (method, path, body) => runZo.getStore()!.request(method, path, body) };
 const db = zoDb(zo, CONFIG.databaseId);
@@ -63,8 +64,13 @@ let live = false;
 let publicOrigin: string | undefined;
 function serverFor(origin?: string): Promise<Server> {
   if (origin && !publicOrigin) publicOrigin = origin;
-  if (!ready) {
-    const starting = migrate(db)
+  if (readyServer) return Promise.resolve(readyServer);
+  if (!startingServer) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Server startup timed out.")), 30_000);
+    });
+    const work = migrate(db)
       // An earlier install's rows come over before anyone is served, so nobody sees an empty feed.
       .then(() => (CONFIG.movingFrom ? copyFeed(zoDb(zo, CONFIG.movingFrom), db, CONFIG.movingFrom) : false))
       .then(() =>
@@ -87,14 +93,21 @@ function serverFor(origin?: string): Promise<Server> {
       )
       .then((server) => {
         live = true;
+        readyServer = server;
         return server;
       });
-    ready = starting;
-    starting.catch(() => {
-      if (ready === starting) ready = null;
-    });
+    // Prevent an unhandled rejection if `timeout` settles before `work` rejects.
+    void work.catch(() => undefined);
+    const raced = Promise.race([work, timeout]);
+    startingServer = raced;
+    void raced
+      .catch(() => undefined)
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        if (startingServer === raced) startingServer = null;
+      });
   }
-  return ready;
+  return startingServer;
 }
 
 const bytes = (value: string) =>
@@ -200,7 +213,14 @@ const reply = (status: number, body: unknown) =>
 
 /** HTTP: the apps' and external/local agents' way in. */
 export default function handler(request: Request, ctx: Context): Promise<Response> {
-  return runZo.run(ctx.zo, handleRequest, request, ctx);
+  const started = Date.now();
+  return runZo.run(ctx.zo, handleRequest, request, ctx).then((response) => {
+    const headers = new Headers(response.headers);
+    if (!headers.has("server-timing")) {
+      headers.set("server-timing", `app;dur=${Math.max(0, Date.now() - started)}`);
+    }
+    return new Response(response.body, { status: response.status, headers });
+  });
 }
 
 async function handleRequest(request: Request, ctx: Context): Promise<Response> {

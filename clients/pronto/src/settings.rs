@@ -318,6 +318,55 @@ pub fn sections(product: &Product, mut page: El, s: &State, t: &Theme, g: f32) -
         page = page.child(apps_section).child(rule(t));
     }
 
+    #[cfg(any(target_os = "ios", test))]
+    if let Some(update) = &product.ios_update {
+        let ver = update.version.clone();
+        let tf_url = update.url.clone();
+        page = page
+            .child(
+                col().w_full().px(g).py(16.0).child(
+                    row()
+                        .key("settings/ios-update")
+                        .w_full()
+                        .px(14.0)
+                        .py(12.0)
+                        .gap(12.0)
+                        .center_y()
+                        .radius(14.0)
+                        .continuous_corners()
+                        .fill(t.raised)
+                        .hover_fill(t.hover)
+                        .border(1.0, t.line)
+                        .role("button")
+                        .label(format!("Update to Pronto {ver} in TestFlight"))
+                        .focusable(true)
+                        .on_press_tx(move |_: &mut State, tx| {
+                            tx.open_url(&tf_url).ok();
+                        })
+                        .child(icon(&glyphs::UPDATE, 18.0).color(t.text))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(
+                                    text("Update in TestFlight")
+                                        .font(t.ty.small_strong)
+                                        .color(t.text),
+                                )
+                                .child(
+                                    text(format!("Pronto {ver} is available"))
+                                        .font(t.ty.tiny)
+                                        .color(t.muted),
+                                ),
+                        )
+                        .child(icon(&glyphs::EXTERNAL, 15.0).color(t.muted)),
+                ),
+            )
+            .child(rule(t));
+    }
+
     #[cfg(any(target_os = "macos", test))]
     if let Some(update) = &product.available_update {
         let ver = update.version.clone();

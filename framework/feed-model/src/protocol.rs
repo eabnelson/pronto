@@ -17,6 +17,7 @@ pub enum Feature {
     DirectoryDelta,
     HistoryWindow,
     Typing,
+    SealedPush,
     #[serde(other)]
     Unknown,
 }

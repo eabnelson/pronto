@@ -19,7 +19,7 @@ pub mod sign_in;
 mod transport;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use transport::{fetch_bytes, fetch_bytes_with_server};
+pub use transport::{fetch_bytes, fetch_bytes_with_server, fetch_media_with_server};
 pub use transport::{put_bytes, send};
 
 /// The header the web app answers with when it renewed the app's token.
@@ -47,6 +47,8 @@ pub struct Reply {
     pub body: String,
     /// A renewed token, to keep in place of the one sent.
     pub token: Option<String>,
+    /// Optional HTTP `Server-Timing` header forwarded from the gateway and Zo server.
+    pub server_timing: Option<String>,
 }
 
 /// Why a request got no usable answer.

@@ -547,6 +547,29 @@ export const MIGRATIONS: readonly { name: string; statements: readonly string[] 
       "create unique index post_channel_message on post (channel_message_key) where channel_message_key is not null",
     ],
   },
+  {
+    name: "0022-sealed-push",
+    statements: [
+      `create table push_target (
+        actor_id text not null,
+        device_id text not null,
+        relay_url text not null,
+        handle text not null,
+        seal_key text not null,
+        timezone text not null default 'UTC',
+        level text not null default 'mentions' check (level in ('all', 'mentions', 'off')),
+        updated_at timestamptz not null default now(),
+        primary key (actor_id, device_id)
+      )`,
+      `create unique index push_target_handle on push_target (handle)`,
+      `create table actor_seen (
+        actor_id text primary key,
+        seen_post_at timestamptz,
+        seen_activity_at timestamptz,
+        updated_at timestamptz not null default now()
+      )`,
+    ],
+  },
 ];
 
 export const MIGRATION_TABLE = `create table if not exists migration (

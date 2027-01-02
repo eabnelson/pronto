@@ -6,8 +6,10 @@
 
 mod background;
 mod badge;
+mod clipboard;
 mod display_link;
 mod paste;
+mod push;
 mod retina;
 mod scene;
 mod video;
@@ -15,8 +17,10 @@ mod video;
 fn main() {
     background::install();
     badge::install_badge_clear();
+    clipboard::install_ios_clipboard();
     display_link::install_common_modes_fix();
     paste::install_system_paste();
+    push::install_ios_push();
     retina::install_scale_sync();
     scene::install_scene_delegate();
     video::install_ios_video();

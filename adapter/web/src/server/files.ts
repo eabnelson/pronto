@@ -140,14 +140,17 @@ export type FileDetails = {
  */
 const RESOLVED_FILE_TTL_MS = 45_000;
 const RESOLVED_FILE_MAX = 256;
-const resolvedFileCache = new Map<string, { details: FileDetails; from: string; expiresAt: number }>();
+const resolvedFileCache = new Map<
+  string,
+  { workspaceId: string; details: FileDetails; from: string; expiresAt: number }
+>();
 
-function cacheResolvedFile(key: string, details: FileDetails, from: string): void {
-  if (resolvedFileCache.size >= RESOLVED_FILE_MAX) {
+function cacheResolvedFile(key: string, workspaceId: string, details: FileDetails, from: string): void {
+  if (!resolvedFileCache.has(key) && resolvedFileCache.size >= RESOLVED_FILE_MAX) {
     const oldest = resolvedFileCache.keys().next().value;
     if (oldest !== undefined) resolvedFileCache.delete(oldest);
   }
-  resolvedFileCache.set(key, { details, from, expiresAt: Date.now() + RESOLVED_FILE_TTL_MS });
+  resolvedFileCache.set(key, { workspaceId, details, from, expiresAt: Date.now() + RESOLVED_FILE_TTL_MS });
 }
 
 async function fetchStoreBytes(from: string, range: string | null): Promise<Response | null> {
@@ -159,9 +162,39 @@ async function fetchStoreBytes(from: string, range: string | null): Promise<Resp
   return content && (content.ok || content.status === 206) ? content : null;
 }
 
+/** Resolves as soon as the first workspace returns a non-null result, without waiting for slower Clouds. */
+async function firstFound<T>(
+  items: readonly string[],
+  probe: (workspaceId: string) => Promise<T | null>,
+): Promise<T | null> {
+  if (items.length === 0) return null;
+  if (items.length === 1) return probe(items[0]!).catch(() => null);
+  return new Promise<T | null>((resolve) => {
+    let remaining = items.length;
+    let settled = false;
+    for (const item of items) {
+      probe(item)
+        .then((value) => {
+          if (settled) return;
+          if (value !== null) {
+            settled = true;
+            resolve(value);
+          } else if (--remaining === 0) {
+            resolve(null);
+          }
+        })
+        .catch(() => {
+          if (settled) return;
+          if (--remaining === 0) resolve(null);
+        });
+    }
+  });
+}
+
 /**
- * One file, if the signed-in person may see its Post. A file's address names
- * no workspace, so each of the person's workspaces is asked in parallel.
+ * One file, if the signed-in person may see its Post. When `options.workspaceId` names one of the
+ * person's ready Clouds, only that Cloud is queried first; otherwise all Clouds race with early
+ * resolution so a slow or cold Cloud never stalls media from a warm Cloud.
  * `bytes` fetches the file itself, passing `range` on for video seeking.
  */
 export async function findFile(
@@ -169,18 +202,25 @@ export async function findFile(
   artifactId: string,
   bytes?: { range: string | null },
   variant?: "preview",
-  options?: { appUrl?: boolean },
+  options?: { appUrl?: boolean; workspaceId?: string | undefined },
 ): Promise<{ details: FileDetails; content: Response | null } | null> {
   const workspaces = LOCAL
     ? LOCAL_SESSION.workspaces.map((workspace) => workspace.id)
     : (session?.workspaces ?? []).filter((workspace) => workspace.host).map((workspace) => workspace.id);
+  const preferred =
+    options?.workspaceId && workspaces.includes(options.workspaceId) ? options.workspaceId : undefined;
   const cacheKey =
     !LOCAL && bytes && !options?.appUrl && session?.person.id
-      ? `${session.person.id}:${artifactId}:${variant ?? ""}:${workspaces.join(",")}`
+      ? `${session.person.id}:${preferred ?? ""}:${artifactId}:${variant ?? ""}`
       : null;
   if (cacheKey && bytes) {
     const cached = resolvedFileCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
+    if (
+      cached &&
+      cached.expiresAt > Date.now() &&
+      workspaces.includes(cached.workspaceId) &&
+      (!preferred || cached.workspaceId === preferred)
+    ) {
       const content = await fetchStoreBytes(cached.from, bytes.range);
       if (content) return { details: cached.details, content };
       resolvedFileCache.delete(cacheKey);
@@ -188,24 +228,31 @@ export async function findFile(
       resolvedFileCache.delete(cacheKey);
     }
   }
-  const results = await Promise.all(
-    workspaces.map(async (workspaceId) =>
-      dataOf<FileDetails & { address?: string }>(
-        await act(session, workspaceId, {
-          actionId: "cloud.artifact.read",
-          input: {
-            artifactId,
-            ...(bytes ? { address: true } : {}),
-            ...(options?.appUrl ? { appUrl: true } : {}),
-            ...(variant ? { variant } : {}),
-          },
-        }),
-      ),
-    ),
-  );
-  const found = results.find((entry): entry is FileDetails & { address?: string } => entry !== null);
-  if (!found) return null;
-  const { address, ...details } = found;
+  const probe = async (workspaceId: string) => {
+    const file = dataOf<FileDetails & { address?: string }>(
+      await act(session, workspaceId, {
+        actionId: "cloud.artifact.read",
+        input: {
+          artifactId,
+          ...(bytes ? { address: true } : {}),
+          ...(options?.appUrl ? { appUrl: true } : {}),
+          ...(variant ? { variant } : {}),
+        },
+      }),
+    );
+    return file ? { workspaceId, file } : null;
+  };
+
+  let hit: { workspaceId: string; file: FileDetails & { address?: string } } | null = null;
+  if (preferred) {
+    hit = await probe(preferred).catch(() => null);
+  }
+  if (!hit) {
+    const rest = preferred ? workspaces.filter((id) => id !== preferred) : workspaces;
+    hit = await firstFound(rest, probe);
+  }
+  if (!hit) return null;
+  const { address, ...details } = hit.file;
   if (!bytes) return { details, content: null };
   if (LOCAL) {
     const { files } = await local();
@@ -214,7 +261,7 @@ export async function findFile(
   }
   const from = storeAddress(address);
   if (!from) return null;
-  if (cacheKey) cacheResolvedFile(cacheKey, details, from);
+  if (cacheKey) cacheResolvedFile(cacheKey, hit.workspaceId, details, from);
   const content = await fetchStoreBytes(from, bytes.range);
   return content ? { details, content } : null;
 }

@@ -14,6 +14,7 @@ const MOST = 2_000;
 type Kept = { at: number; ids: string[] };
 const globals = globalThis as typeof globalThis & { zoFeedSeenAgents?: Map<string, Kept> };
 const kept = (globals.zoFeedSeenAgents ??= new Map<string, Kept>());
+// Bounded single-flight coalescing; every request carries a hard timeout and clears in finally.
 const pending = new Map<string, Promise<string[]>>();
 
 export function cachedAgents(personId: string, workspaceId: string): string[] | undefined {
@@ -22,6 +23,7 @@ export function cachedAgents(personId: string, workspaceId: string): string[] | 
 }
 
 async function ask(accessToken: string, workspaceId: string): Promise<string[]> {
+  const signal = AbortSignal.timeout(10_000);
   const ids: string[] = [];
   let cursor: string | undefined;
   do {
@@ -35,6 +37,7 @@ async function ask(accessToken: string, workspaceId: string): Promise<string[]> 
       "zo.agent.list",
       { workspace_id: workspaceId },
       { limit: PAGE, ...(cursor ? { cursor } : {}) },
+      signal,
     );
     for (const agent of page.agents ?? page.resources ?? []) ids.push(agent.id);
     cursor = page.next_cursor ?? undefined;

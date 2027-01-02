@@ -71,6 +71,7 @@ export async function tokenRequest(fields: Record<string, string>): Promise<Toke
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: new URLSearchParams({ client_id: CLIENT_ID, resource: ZO_RESOURCE, ...fields }).toString(),
     cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
   });
   const body = (await response.json().catch(() => ({}))) as Partial<TokenSet> & { error?: string };
   if (!response.ok || !body.access_token || !body.refresh_token || !body.id_token)
@@ -88,6 +89,7 @@ export async function revoke(refreshToken: string): Promise<void> {
       token_type_hint: "refresh_token",
     }).toString(),
     cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
   }).catch(() => undefined);
 }
 
@@ -102,6 +104,7 @@ export async function zoSession(accessToken: string): Promise<ZoSession> {
   const response = await fetch(`${ZO_API}${ZO_SESSION_PATH}`, {
     headers: { authorization: `Bearer ${accessToken}` },
     cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new ZoError(response.status, "session_failed", "Zo did not return the sign-in's Clouds.");
   return (await response.json()) as ZoSession;

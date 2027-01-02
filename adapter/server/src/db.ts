@@ -54,27 +54,50 @@ export class SqlError extends Error {
   }
 }
 
-/** Applies the migrations that have not run yet. Safe to call on every start. */
+const MIGRATION_LOCK_SQL = `select 'true'::text as data from (select pg_advisory_xact_lock(7419882311)) _lock`;
+
+/** Applies the migrations that have not run yet. Safe to call concurrently on every start. */
 export async function migrate(db: Db): Promise<string[]> {
-  let applied: string[];
-  try {
-    [applied] = (await db.run([{ sql: `select coalesce(json_agg(name), '[]')::text as data from migration` }])) as [
+  const readApplied = async (): Promise<string[]> => {
+    const [list] = (await db.run([{ sql: `select coalesce(json_agg(name), '[]')::text as data from migration` }])) as [
       string[],
     ];
+    return list;
+  };
+  let applied: string[];
+  try {
+    applied = await readApplied();
   } catch (error) {
     // 42P01: the table does not exist yet, so nothing has been applied.
     if (!(error instanceof SqlError) || error.sqlstate !== "42P01") throw error;
-    await db.migrate([{ sql: MIGRATION_TABLE }]);
-    applied = [];
+    await db.migrate([{ sql: MIGRATION_LOCK_SQL }, { sql: MIGRATION_TABLE }]);
+    applied = await readApplied();
   }
   const done: string[] = [];
   for (const migration of MIGRATIONS) {
     if (applied.includes(migration.name)) continue;
-    await db.migrate([
-      ...migration.statements.map((sql) => ({ sql })),
-      { sql: `insert into migration (name) values ($1)`, params: [migration.name] },
-    ]);
-    done.push(migration.name);
+    try {
+      await db.migrate([
+        { sql: MIGRATION_LOCK_SQL },
+        ...migration.statements.map((sql) => ({ sql })),
+        { sql: `insert into migration (name) values ($1)`, params: [migration.name] },
+      ]);
+      done.push(migration.name);
+      applied.push(migration.name);
+    } catch (error) {
+      // Another overlapping starter may have applied this migration while we waited on the lock.
+      if (
+        error instanceof SqlError &&
+        (error.sqlstate === "42P07" ||
+          error.sqlstate === "42701" ||
+          error.sqlstate === "42P16" ||
+          error.sqlstate === "23505")
+      ) {
+        applied = await readApplied();
+        if (applied.includes(migration.name)) continue;
+      }
+      throw error;
+    }
   }
   return done;
 }

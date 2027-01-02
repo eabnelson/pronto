@@ -414,6 +414,7 @@ pub struct MediaItem {
     pub url: String,
     pub name: String,
     pub is_video: bool,
+    pub mime_type: Option<String>,
     pub poster: Option<String>,
 }
 
@@ -2099,6 +2100,8 @@ fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t:
     let name = item.name.as_str();
     let open_raw = item.url.clone();
     let can_open = crate::download::open_original_url(s, &open_raw).is_some();
+    let copy_target = crate::media_copy::CopyTarget::from_media_item(item);
+    let stage_target = copy_target.clone();
 
     let stage = if item.is_video {
         crate::post::lightbox_video_stage(s, item, t)
@@ -2113,7 +2116,10 @@ fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t:
             .grow(1.0)
             .center()
             .child(text("Loading image…").font(t.ty.body).color(Color::WHITE))
-    };
+    }
+    .on_secondary_press(move |s: &mut State, press, tx| {
+        crate::media_copy::open_menu(s, stage_target.clone(), press, tx);
+    });
 
     let top_pad = vp.top + 12.0;
     let bottom_pad = vp.bottom.max(16.0);
@@ -2146,13 +2152,37 @@ fn media_lightbox(s: &State, items: &[MediaItem], index: usize, vp: Viewport, t:
                 ),
         );
     }
+    let compact = vp.width < 460.0;
+    {
+        let copy_label = copy_target.kind.copy_label();
+        let copy_btn_target = copy_target.clone();
+        let mut copy_btn = row()
+            .key("lightbox/copy")
+            .h(34.0)
+            .px(if compact { 10.0 } else { 12.0 })
+            .gap(6.0)
+            .radius(17.0)
+            .center()
+            .fill(Color::WHITE.alpha(0.14))
+            .hover_fill(Color::WHITE.alpha(0.24))
+            .role("button")
+            .label(copy_label)
+            .focusable(true)
+            .on_press_tx(move |s: &mut State, tx| {
+                crate::media_copy::copy_media(s, &copy_btn_target, tx);
+            })
+            .child(icon(&glyphs::COPY, 16.0).color(Color::WHITE));
+        if !compact {
+            copy_btn = copy_btn.child(text("Copy").font(t.ty.small_strong).color(Color::WHITE));
+        }
+        top_bar = top_bar.child(copy_btn);
+    }
     let dl_item = crate::download::DownloadItem {
         url: item.url.clone(),
         name: item.name.clone(),
         is_video: item.is_video,
     };
     if crate::download::original_download_url(s, &dl_item.url).is_some() {
-        let compact = vp.width < 460.0;
         let mut dl_btn = row()
             .key("lightbox/download")
             .h(34.0)

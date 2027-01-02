@@ -397,6 +397,7 @@ mod tests {
         Reply {
             status: 200,
             token: None,
+            server_timing: None,
             body: json!({"ok":true,"value":{"data":data}}).to_string(),
         }
     }
@@ -515,6 +516,7 @@ mod tests {
         let denied = Reply {
             status: 404,
             token: None,
+            server_timing: None,
             body: json!({"ok":false,"message":"Unavailable"}).to_string(),
         };
         on_read(&mut s, &scope, ticket, Ok(denied));

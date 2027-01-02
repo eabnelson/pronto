@@ -9,6 +9,7 @@
 
 #![deny(unsafe_code)]
 
+mod clipboard;
 mod notify;
 mod video;
 
@@ -20,6 +21,7 @@ fn in_app_bundle() -> bool {
 }
 
 fn main() {
+    clipboard::install_mac_clipboard();
     notify::install_mac_notifications();
     video::install_mac_video();
     let sample = std::env::var_os("ZO_FEED_SAMPLE").is_some();
