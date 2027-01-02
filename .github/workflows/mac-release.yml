@@ -1,9 +1,13 @@
 name: Mac release
 
-# Dispatch on a version tag or a workflow retry tag such as v0.1.2006-build.2.
+# Runs automatically when a v0.1.* release tag is pushed, and supports manual
+# workflow_dispatch for retries (e.g. v0.1.2006-build.2).
 # Always build the original release tag, including on an approved retry.
 # This bundle has a separate identity from the older Sparkle distribution.
 on:
+  push:
+    tags:
+      - "v0.1.*"
   workflow_dispatch:
 
 permissions:
